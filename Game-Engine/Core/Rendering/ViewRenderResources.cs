@@ -17,7 +17,7 @@ public sealed class ViewRenderResources : IDisposable
     public GlobalUniforms? Globals { get; private set; }
 
     public ShaderProgram? Standard, Depth, Sky, Terrain, Particle, Water;
-    public ShaderProgram? PlanetTerrain, PlanetWater, PlanetAtmosphere, PlanetCloud, PlanetForestCanopy, PostProcess, DepthOfField;
+    public ShaderProgram? PlanetTerrain, PlanetWater, PlanetAtmosphere, PlanetRings, PlanetCloud, PlanetForestCanopy, PostProcess, DepthOfField;
     public ShaderProgram? GBuffer, DeferredLight, Ssao, SsaoBlur, Ssr, VolFog, TaaResolve, DepthCopy;
     public ShaderProgram? Grid, Wireframe;
 
@@ -81,7 +81,7 @@ public sealed class ViewRenderResources : IDisposable
         Cache = new ResourceCache(g);
         GpuCompressionCaps.Initialize(g);
         if (_includeDeferred)
-            TiledLights = new TiledLightTextureSystem(g);
+        TiledLights = new TiledLightTextureSystem(g);
         Shadow = new ShadowMapGPU(g, shadowResolution, shadowResolution);
 #if !XBOX_UWP
         if (csmResolution > 0)
@@ -156,6 +156,9 @@ public sealed class ViewRenderResources : IDisposable
 
         if (logProgress) Game_Engine.Core.Log.Info("[Shader] planet-cloud");
         PlanetCloud = lib.GetBuiltin(ShaderSources.Paths.PlanetCloudsVert, ShaderSources.Paths.PlanetCloudsFrag, throwOnInitialError: false);
+
+        if (logProgress) Game_Engine.Core.Log.Info("[Shader] planet-rings");
+        PlanetRings = lib.GetBuiltin(ShaderSources.Paths.PlanetRingsVert, ShaderSources.Paths.PlanetRingsFrag, throwOnInitialError: false);
 
         if (logProgress) Game_Engine.Core.Log.Info("[Shader] planet-forest-canopy");
         PlanetForestCanopy = lib.GetBuiltin(ShaderSources.Paths.PlanetForestCanopyVert, ShaderSources.Paths.PlanetForestCanopyFrag, throwOnInitialError: false);
@@ -245,7 +248,7 @@ public sealed class ViewRenderResources : IDisposable
         Shaders = null;
 
         Standard = Depth = Sky = Terrain = Particle = Water = null;
-        PlanetTerrain = PlanetWater = PlanetAtmosphere = PlanetCloud = PlanetForestCanopy = PostProcess = DepthOfField = null;
+        PlanetTerrain = PlanetWater = PlanetAtmosphere = PlanetRings = PlanetCloud = PlanetForestCanopy = PostProcess = DepthOfField = null;
         GBuffer = DeferredLight = Ssao = SsaoBlur = Ssr = VolFog = TaaResolve = DepthCopy = null;
         Grid = Wireframe = null;
     }

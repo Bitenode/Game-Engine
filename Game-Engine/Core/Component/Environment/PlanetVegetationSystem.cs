@@ -420,6 +420,8 @@ public sealed class PlanetVegetationSystem : Behavior
         float _highCamSeconds;
         int _highCamTick = -1;
     int _carpetReseatCursor;
+    /// <summary>How far <see cref="DropCarpetOnChangedGround"/> got through the carpet. Zero when idle.</summary>
+    int _groundDropCursor;
     /// <summary>Last <see cref="QuadNode.VisibleEpoch"/> this system looked at.</summary>
     int _vegSurfaceEpoch = -1;
     /// <summary>Anchor height each local tree / saved-placement tree was planted at.</summary>
@@ -660,10 +662,20 @@ public sealed class PlanetVegetationSystem : Behavior
             ? 1.0 / 60.0
             : (nowTicks - _lastStreamWallTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
         int frame = Time.frameCount;
-        if (frame == _lastStreamFrame && wallElapsedSec < 0.010)
+        bool sameFrame = frame == _lastStreamFrame && wallElapsedSec < 0.010;
+        bool surfaceMoved = QuadNode.VisibleEpoch != _vegSurfaceEpoch;
+        // The render tick follows the LOD update in the same frame as Update. Run the
+        // ground drop so grass follows that mesh, but do not plant the carpet a second time.
+        if (sameFrame && !surfaceMoved)
             return;
         _lastStreamFrame = frame;
         _lastStreamWallTicks = nowTicks;
+        if (sameFrame)
+        {
+            _streamTick++;
+            NoteSurfaceEpoch(cameraPos);
+            return;
+        }
         _streamTick++;
 
         float dt = Math.Max(0f, deltaSeconds);
@@ -675,7 +687,7 @@ public sealed class PlanetVegetationSystem : Behavior
         EnsurePrebuiltWholePlanetTrees();
 
         RefreshClearZones(dt, Math.Max(1.7f, ResolveGpuGrassHeight(1f) * 0.38f));
-        NoteSurfaceEpoch();
+        NoteSurfaceEpoch(cameraPos);
         // Carpet must run every frame. The asset-stream interval (0.10s+)
         // is what made walking grass trickle in.
         TickLocalGpuGrassCarpet(cameraPos, dt);
@@ -692,7 +704,7 @@ public sealed class PlanetVegetationSystem : Behavior
         if (SceneRenderer.BiomeTexturesStreaming)
             return;
 #endif
-        if (UseGpuInstancedTrees && _prebuiltTreesReady)
+        if (UseGpuInstancedTrees && (_prebuiltTreesReady || _prebuildTreeSteps != null))
         {
             var camLocalT = _terrain.WorldToLocal(cameraPos);
             if (camLocalT.LengthSquared() > 1e-6f)
@@ -705,6 +717,7 @@ public sealed class PlanetVegetationSystem : Behavior
         {
             TickLocalTrees(cameraPos, dt);
         }
+        ReseatQueuedTrees(ConsoleTight ? 4 : 16);
         ReseatQueuedAssets();
         TickUnderwaterCoral(cameraPos, dt);
 
@@ -1730,10 +1743,10 @@ public sealed class PlanetVegetationSystem : Behavior
         float rendR = _terrain!.SampleRenderedCrustLocal(dir).Length();
         if (rendR <= 1f)
             return crust;
-        // Hills from a LOD swap can sit well off the cubemap. Follow that mesh
-        // unless the sample is garbage (cave/sky), so grass resets with the ground.
-        float slack = Math.Max(12f, _terrain.WorldToLocalLength(64f));
-        if (MathF.Abs(rendR - crust) <= slack)
+        // Sit on the mesh that is drawn. A 64 m cap left the clump on the cubemap
+        // while the last LOD refine moved the hill, which is the floating grass.
+        float limit = Math.Max(_terrain.WorldToLocalLength(400f), crust * 0.45f);
+        if (crust <= 1f || MathF.Abs(rendR - crust) <= limit)
             return rendR;
         return crust;
     }
@@ -1820,8 +1833,8 @@ public sealed class PlanetVegetationSystem : Behavior
         // chunks whose mesh just changed are queued and checked first. The rolling slice
         // behind it covers anything a change did not announce.
         ReseatQueuedCarpet(
-            checkBudget: ConsoleTight ? 48 : 128,
-            fixBudget: ConsoleTight ? 8 : 24,
+            checkBudget: ConsoleTight ? 48 : 160,
+            fixBudget: ConsoleTight ? 8 : (_reseatNear.Count > 24 ? 48 : 24),
             h);
         ReseatDriftedCarpet(
             checkBudget: ConsoleTight ? (moving ? 8 : 12) : (moving ? 16 : 48),
@@ -2268,7 +2281,14 @@ public sealed class PlanetVegetationSystem : Behavior
         AccumulateDensity(table, idx.Y, wt.Y, ref sum, ref dens);
         AccumulateDensity(table, idx.Z, wt.Z, ref sum, ref dens);
         AccumulateDensity(table, idx.W, wt.W, ref sum, ref dens);
-        return sum > 1e-4f ? Math.Clamp(dens / sum, 0f, 1f) : 0f;
+        float d = sum > 1e-4f ? Math.Clamp(dens / sum, 0f, 1f) : 0f;
+        if (d > 0.001f && _terrain.Config?.Clearings is { Length: > 0 })
+        {
+            float clear = PlanetSurfaceUtility.SampleClearingMask(_terrain.Config, dir, _terrain.BiomeMap, out bool keepGrass);
+            if (clear > 0.01f && !keepGrass)
+                d *= 1f - clear;
+        }
+        return d;
     }
 
     /// <summary>
@@ -2277,6 +2297,7 @@ public sealed class PlanetVegetationSystem : Behavior
     /// </summary>
     float CarpetTreeDensity(SN.Vector3 dir)
     {
+        float d;
         var table = TreeDensityTable();
         if (_terrain!.TrySampleSurfaceBiomeBlend(dir, out var idx, out var wt))
         {
@@ -2286,10 +2307,20 @@ public sealed class PlanetVegetationSystem : Behavior
             AccumulateDensity(table, idx.Y, wt.Y, ref sum, ref dens);
             AccumulateDensity(table, idx.Z, wt.Z, ref sum, ref dens);
             AccumulateDensity(table, idx.W, wt.W, ref sum, ref dens);
-            return sum > 1e-4f ? Math.Clamp(dens / sum, 0f, 1f) : 0f;
+            d = sum > 1e-4f ? Math.Clamp(dens / sum, 0f, 1f) : 0f;
         }
-        var b = SampleBiomeAtDir(dir);
-        return b != null ? Math.Clamp(b.TreeDensity, 0f, 1f) : 0f;
+        else
+        {
+            var b = SampleBiomeAtDir(dir);
+            d = b != null ? Math.Clamp(b.TreeDensity, 0f, 1f) : 0f;
+        }
+        if (d > 0.001f && _terrain.Config?.Clearings is { Length: > 0 })
+        {
+            float clear = PlanetSurfaceUtility.SampleClearingMask(_terrain.Config, dir, _terrain.BiomeMap, out _);
+            if (clear > 0.01f)
+                d *= 1f - clear;
+        }
+        return d;
     }
 
     static void AccumulateDensity(float[] table, float index, float weight, ref float sum, ref float dens)
@@ -2637,9 +2668,31 @@ public sealed class PlanetVegetationSystem : Behavior
     {
         string? tex = PlanetGrassTextureCache.TryPickReady(token);
         bool singleCard = _carpetBands[Math.Min(CarpetTokenBand(token), _carpetBands.Length - 1)].SingleCard;
-        if (string.IsNullOrWhiteSpace(tex)
-            || !TryPrepareCarpetClump(dir, out var center, out var upLocal, out var surfN)
-            || PlanetGpuGrass.RegisterPatch(this, token, center, upLocal, height, seat.Yaw,
+        if (string.IsNullOrWhiteSpace(tex))
+        {
+            RemoveCarpetPatch(token);
+            return;
+        }
+
+        // The shell that is on screen. TryPrepare can refuse a steep refine and used to
+        // leave the clump at the height it was planted, which is the float.
+        dir = SafeNormalize(dir, SN.Vector3.UnitY);
+        float shell = _terrain?.ChunkManager?.SampleVisibleLocalRadius(dir) ?? 0f;
+        bool prepared = TryPrepareCarpetClump(dir, out var center, out var upLocal, out var surfN);
+        if (shell > 1f)
+            center = dir * shell - dir * (_terrain!.WorldToLocalLength(0.04f));
+        else if (!prepared)
+        {
+            RemoveCarpetPatch(token);
+            return;
+        }
+        if (!prepared)
+        {
+            upLocal = dir;
+            surfN = dir;
+        }
+
+        if (PlanetGpuGrass.RegisterPatch(this, token, center, upLocal, height, seat.Yaw,
                 SlopePatchRadius(seat.PatchR, dir, surfN), seat.Blades, tex, surfN, singleCard) <= 0)
         {
             RemoveCarpetPatch(token);
@@ -2663,15 +2716,22 @@ public sealed class PlanetVegetationSystem : Behavior
     readonly Queue<int> _reseatNear = new();
     readonly Queue<int> _reseatFar = new();
     readonly HashSet<int> _reseatQueued = new();
+    readonly Queue<int> _reseatTrees = new();
+    readonly HashSet<int> _reseatTreesQueued = new();
     readonly Queue<int> _reseatAssets = new();
     readonly HashSet<int> _reseatAssetsQueued = new();
 
-    void NoteSurfaceEpoch()
+    void NoteSurfaceEpoch(SN.Vector3 cameraPos)
     {
         int epoch = QuadNode.VisibleEpoch;
         int since = _vegSurfaceEpoch;
         if (epoch == since)
+        {
+            // A large refine is sampled a few clumps at a time so it does not hitch.
+            if (_groundDropCursor > 0)
+                DropCarpetOnChangedGround(false, default, 1f);
             return;
+        }
         _vegSurfaceEpoch = epoch;
         // Nothing was planted against the ground before the first look.
         if (since < 0 || _terrain?.Config == null)
@@ -2680,46 +2740,49 @@ public sealed class PlanetVegetationSystem : Behavior
             return;
 
         _surfaceChanges.Clear();
-        if (QuadNode.TryReadVisibleChanges(since, _surfaceChanges))
+        bool overflow = !QuadNode.TryReadVisibleChanges(since, _surfaceChanges);
+        if (!overflow)
         {
-            Array.Clear(_changedCells);
+            // Keep rects still being scanned. Clearing them stranded the cursor
+            // and the next pass sampled the wrong ground.
+            if (_groundDropCursor <= 0)
+                Array.Clear(_changedCells);
             for (int i = 0; i < _surfaceChanges.Count; i++)
                 MarkChangedCells(_surfaceChanges[i]);
         }
         else
         {
-            // More changes than the log holds. Treat the whole planet as changed.
+            // More changes than the log holds. Do not synchronously enqueue tens of thousands
+            // of distant patches; let rolling drift checks handle grass and queue only near trees.
             Array.Fill(_changedCells, ulong.MaxValue);
         }
 
         float radius = Math.Max(1f, _terrain.Config.EffectiveWorldRadius);
-        Span<float> invCells = stackalloc float[4];
-        for (int b = 0; b < 4; b++)
-            invCells[b] = 1f / CarpetCellsPerEdge(radius, _carpetBands[Math.Min(b, _carpetBands.Length - 1)].Spacing);
+        var camLocal = _terrain.WorldToLocal(cameraPos);
+        bool haveCam = camLocal.LengthSquared() > 1e-6f;
+        var camDir = haveCam ? SN.Vector3.Normalize(camLocal) : SN.Vector3.UnitY;
+        float nearTreeAng = Math.Clamp(420f / radius, 0.02f, 1.5f);
+        float nearTreeChordSq = nearTreeAng * nearTreeAng;
 
-        foreach (var kv in _carpetDirs)
-        {
-            // The token is the patch's cell on the same face/UV grid the chunks use.
-            int token = kv.Key;
-            int band = CarpetTokenBand(token);
-            int face = (token >> 24) & 7;
-            float u = (((token >> 12) & 0xFFF) + 0.5f) * invCells[band];
-            float v = ((token & 0xFFF) + 0.5f) * invCells[band];
-            if (!CellChanged(face, u, v) || !_reseatQueued.Add(token))
-                continue;
-            (band == 0 ? _reseatNear : _reseatFar).Enqueue(token);
-        }
+        // Pause/play looks correct because it deletes the carpet and plants it again on
+        // the mesh that is now showing. Moving the old instance kept the planted height.
+        // Drop the clumps on the changed ground and let the normal planter rebuild them.
+        DropCarpetOnChangedGround(overflow, camDir, radius);
 
-        // Few enough to move right away.
+        // Queue only nearby trees (capped per frame in ReseatQueuedTrees) instead of synchronously
+        // reseating up to 12,000 prebuilt whole-planet GPU trees in one frame (~136 ms spike).
         foreach (var kv in _carpetTreeDirs)
         {
-            var (face, u, v) = CubeSphereMath.SphereToCubeExact(kv.Value);
-            if (!CellChanged(face, u, v))
+            if (haveCam && (kv.Value - camDir).LengthSquared() > nearTreeChordSq)
                 continue;
-            if (_carpetTrees.TryGetValue(kv.Key, out var go))
-                SlideOntoVisibleGround(go, kv.Value, kv.Key, _treeShellR);
-            else if (_gpuCarpetTrees.TryGetValue(kv.Key, out var rec))
-                ReseatGpuCarpetTree(kv.Key, rec);
+            if (!overflow)
+            {
+                var (face, u, v) = CubeSphereMath.SphereToCubeExact(kv.Value);
+                if (!CellChanged(face, u, v))
+                    continue;
+            }
+            if (_reseatTreesQueued.Add(kv.Key))
+                _reseatTrees.Enqueue(kv.Key);
         }
 
         foreach (var kv in _assetActive)
@@ -2727,10 +2790,94 @@ public sealed class PlanetVegetationSystem : Behavior
             var d = kv.Value.SurfaceDir;
             if (d.LengthSquared() < 1e-8f)
                 continue;
-            var (face, u, v) = CubeSphereMath.SphereToCubeExact(SN.Vector3.Normalize(d));
-            if (CellChanged(face, u, v) && _reseatAssetsQueued.Add(kv.Key))
+            if (!overflow)
+            {
+                var (face, u, v) = CubeSphereMath.SphereToCubeExact(SN.Vector3.Normalize(d));
+                if (!CellChanged(face, u, v))
+                    continue;
+            }
+            if (_reseatAssetsQueued.Add(kv.Key))
                 _reseatAssets.Enqueue(kv.Key);
         }
+    }
+
+    void ReseatQueuedTrees(int budget)
+    {
+        if (_reseatTrees.Count == 0 || _terrain == null)
+            return;
+        long deadline = System.Diagnostics.Stopwatch.GetTimestamp()
+            + (long)(System.Diagnostics.Stopwatch.Frequency * 0.001);
+        while (budget-- > 0 && _reseatTrees.Count > 0)
+        {
+            int token = _reseatTrees.Dequeue();
+            _reseatTreesQueued.Remove(token);
+            if (!_carpetTreeDirs.TryGetValue(token, out var dir))
+                continue;
+            if (_carpetTrees.TryGetValue(token, out var go))
+                SlideOntoVisibleGround(go, dir, token, _treeShellR);
+            else if (_gpuCarpetTrees.TryGetValue(token, out var rec))
+                ReseatGpuCarpetTree(token, rec);
+            if (System.Diagnostics.Stopwatch.GetTimestamp() > deadline)
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Remove carpet grass whose ground height actually changed, so the planter builds
+    /// it again on the mesh now on screen. A parent chunk's rectangle also covers the
+    /// player, and an overflow used to delete that grass when a far chunk refined.
+    /// </summary>
+    void DropCarpetOnChangedGround(bool overflow, SN.Vector3 camDir, float radius)
+    {
+        _ = camDir;
+        _ = radius;
+        // The change log overflowed, so we no longer know which chunk moved.
+        // Wiping the nearby carpet is what reset the grass around the player.
+        if (overflow || _carpetDirs.Count == 0)
+            return;
+
+        float tol = CarpetSeatTolerance();
+        _carpetStale.Clear();
+        // One shell sample is a mesh lookup. Doing that for every clump on a large
+        // parent rectangle was a 20 ms hitch. Finish the rest over the next frames.
+        int samples = 0;
+        const int maxSamples = 20;
+        int seen = 0;
+        int visited = 0;
+        bool resumed = _groundDropCursor > 0;
+        bool finished = true;
+        foreach (var kv in _carpetDirs)
+        {
+            int index = seen++;
+            if (resumed && index < _groundDropCursor)
+                continue;
+            _groundDropCursor = index + 1;
+            if (++visited >= 600)
+            {
+                finished = false;
+                break;
+            }
+            var (face, u, v) = CubeSphereMath.SphereToCubeExact(kv.Value);
+            if (!CellChanged(face, u, v))
+                continue;
+            if (!_carpetSeatR.TryGetValue(kv.Key, out var seat))
+                continue;
+            float shell = _terrain?.ChunkManager?.SampleVisibleLocalRadius(kv.Value) ?? 0f;
+            samples++;
+            // Still sitting on the mesh that is drawn. A neighboring refine must not touch it.
+            if (shell <= 1f || MathF.Abs(shell - seat.R) > tol)
+                _carpetStale.Add(kv.Key);
+            if (samples >= maxSamples)
+            {
+                finished = false;
+                break;
+            }
+        }
+        if (finished)
+            _groundDropCursor = 0;
+
+        for (int i = 0; i < _carpetStale.Count; i++)
+            RemoveCarpetPatch(_carpetStale[i]);
     }
 
     void MarkChangedCells(in QuadNode.VisibleChange change)
@@ -2766,9 +2913,14 @@ public sealed class PlanetVegetationSystem : Behavior
             return;
         float tol = CarpetSeatTolerance();
         int fixes = 0;
+        // Near clumps finish in this frame. A count cap left the last refine floating
+        // until the queue caught up, which is what the screenshots show.
+        long nearDeadline = System.Diagnostics.Stopwatch.GetTimestamp()
+            + (long)(System.Diagnostics.Stopwatch.Frequency * (ConsoleTight ? 0.0015 : 0.003));
         while (checkBudget > 0)
         {
-            var queue = _reseatNear.Count > 0 ? _reseatNear : _reseatFar;
+            bool near = _reseatNear.Count > 0;
+            var queue = near ? _reseatNear : _reseatFar;
             if (queue.Count == 0)
                 break;
             int token = queue.Peek();
@@ -2780,15 +2932,18 @@ public sealed class PlanetVegetationSystem : Behavior
                 continue;
             }
             checkBudget--;
-            float expect = ResolveCarpetSeatRadius(dir, out _);
+            float expect = _terrain.ChunkManager?.SampleVisibleLocalRadius(dir) ?? 0f;
+            if (expect <= 1f)
+                expect = ResolveCarpetSeatRadius(dir, out _);
             if (expect <= 1f || MathF.Abs(expect - seat.R) <= tol)
             {
                 queue.Dequeue();
                 _reseatQueued.Remove(token);
                 continue;
             }
-            // It moved, but this frame's re-seats are spent. It stays at the front for the next frame.
-            if (fixes >= fixBudget)
+            if (!near && fixes >= fixBudget)
+                break;
+            if (near && fixes >= 8 && System.Diagnostics.Stopwatch.GetTimestamp() > nearDeadline)
                 break;
             queue.Dequeue();
             _reseatQueued.Remove(token);
@@ -3030,16 +3185,45 @@ public sealed class PlanetVegetationSystem : Behavior
         var biomes = config.Biomes ?? Array.Empty<BiomeDefinition>();
         ulong dh = ComputeTreeDensityHash(biomes);
 
-        if (_prebuiltTreesReady
-            && _prebuiltTreeHeightVer == hv
-            && _prebuiltTreeSplatVer == sv
-            && _prebuiltTreeRecipeHash == rh
-            && _prebuiltTreeDensityHash == dh
-            && !_carpetUsedFallbackTrees)
+        // A rebuild in progress keeps going one frame slice at a time until it lands.
+        if (_prebuildTreeSteps == null)
         {
-            return;
+            if (_prebuiltTreesReady
+                && _prebuiltTreeHeightVer == hv
+                && _prebuiltTreeSplatVer == sv
+                && _prebuiltTreeRecipeHash == rh
+                && _prebuiltTreeDensityHash == dh
+                && !_carpetUsedFallbackTrees)
+            {
+                return;
+            }
+            _prebuildTreeSteps = PrebuildWholePlanetTreesSteps(cubemap, config, biomes, hv, sv, rh, dh);
         }
 
+        // Play Mode spreads the rebuild across frames so it cannot stall one frame for ~100 ms.
+        // Scene View finishes in one call, as before.
+        _prebuildSliceDeadline = SceneService.PlayMode
+            ? System.Diagnostics.Stopwatch.GetTimestamp()
+              + (long)(System.Diagnostics.Stopwatch.Frequency * PrebuildSliceSeconds)
+            : long.MaxValue;
+        bool stillBuilding;
+        try { stillBuilding = _prebuildTreeSteps.MoveNext(); }
+        catch { _prebuildTreeSteps = null; throw; }
+        if (!stillBuilding)
+            _prebuildTreeSteps = null;
+    }
+
+    /// <summary>Frame slice (seconds) for the resumable whole-planet tree build in Play Mode.</summary>
+    const double PrebuildSliceSeconds = 0.003;
+    IEnumerator<bool>? _prebuildTreeSteps;
+    long _prebuildSliceDeadline = long.MaxValue;
+
+    /// <summary>
+    /// Resumable body of <see cref="EnsurePrebuiltWholePlanetTrees"/>. Yields <c>true</c> when the
+    /// frame slice is used up and the build continues next frame; the enumerator finishing means done.
+    /// </summary>
+    IEnumerator<bool> PrebuildWholePlanetTreesSteps(PlanetSurfaceCubemap cubemap, PlanetConfig config, BiomeDefinition[] biomes, int hv, int sv, ulong rh, ulong dh)
+    {
         // Clear any prior tree instances before rebuilding deterministically.
         foreach (var go in _carpetTrees.Values)
             ReleaseSpawned(go);
@@ -3050,6 +3234,8 @@ public sealed class PlanetVegetationSystem : Behavior
         _carpetTreeDirs.Clear();
         _carpetProceduralTreeTokens.Clear();
         _treeShellR.Clear();
+        _reseatTrees.Clear();
+        _reseatTreesQueued.Clear();
         _carpetUsedFallbackTrees = false;
 
         // Build per-splat-slot biome specs matching PlanetCubemapBaker.WriteNormalizedSplat.
@@ -3088,7 +3274,7 @@ public sealed class PlanetVegetationSystem : Behavior
             _prebuiltTreeRecipeHash = rh;
             _prebuiltTreeDensityHash = dh;
             _prebuiltTreesReady = true;
-            return;
+            yield break;
         }
 
         int res = cubemap.Resolution;
@@ -3137,6 +3323,10 @@ public sealed class PlanetVegetationSystem : Behavior
             {
                 for (int gx = 0; gx < cells && count < maxTrees; gx++)
                 {
+                    // Out of frame slice: resume at this same cell next frame.
+                    if (SceneService.PlayMode && System.Diagnostics.Stopwatch.GetTimestamp() > _prebuildSliceDeadline)
+                        yield return true;
+
                     int token = unchecked((int)0xC0000000) | ((TreeCellBand & 3) << 27) | ((face & 7) << 24) | ((gx & 0xFFF) << 12) | (gy & 0xFFF);
                     if (_felledCarpet.Contains(token))
                         continue;
@@ -3479,6 +3669,8 @@ public sealed class PlanetVegetationSystem : Behavior
         _carpetTreeDirs.Clear();
         _carpetProceduralTreeTokens.Clear();
         _treeShellR.Clear();
+        _reseatTrees.Clear();
+        _reseatTreesQueued.Clear();
         _carpetUsedFallbackTrees = false;
         _prebuiltTreesReady = false;
         _prebuiltTreeHeightVer = -1;
@@ -4050,11 +4242,11 @@ public sealed class PlanetVegetationSystem : Behavior
 
         _treeImportWaitSec += Math.Max(1f / 60f, (float)Time.deltaTime);
         // A synchronous FBX import on the game thread is a multi-second freeze at
-        // scene start. Only fall back to it once the background loader has gone
-        // idle without producing a template (i.e. it actually failed).
-        if (_treeImportWaitSec >= 4f && Volatile.Read(ref s_templateLoaderRunning) == 0 && s_pendingTemplateLoads.IsEmpty)
+        // scene start. Only fall back to it at most once if the background loader went idle.
+        if (!_forcedMainThreadTreeLoadOnce && _treeImportWaitSec >= 4f && Volatile.Read(ref s_templateLoaderRunning) == 0 && s_pendingTemplateLoads.IsEmpty)
         {
             _treeImportWaitSec = 0f;
+            _forcedMainThreadTreeLoadOnce = true;
 #if !XBOX_UWP
             // Importing an FBX here runs on the game thread. On the Xbox player that
             // call does not return and the frame stops after the background loads finish.
@@ -4260,6 +4452,12 @@ public sealed class PlanetVegetationSystem : Behavior
             colGo.Transform.Position = new Vector3(localPos.X, localPos.Y, localPos.Z);
     }
 
+    bool _forcedMainThreadTreeLoadOnce;
+    SN.Vector3 _lastColliderPoolDir = new(float.NaN);
+    readonly List<(int Token, float DistSq)> _nearTreeColliderScratch = new(32);
+    readonly HashSet<int> _wantedTreeColliderScratch = new();
+    readonly List<int> _coralDropScratch = new(16);
+
     /// <summary>
     /// Maintain a lightweight pool of up to 20 invisible trunk-collider GameObjects around the
     /// player in Play Mode so trunk collision and tree chopping still work with GPU-instanced trees.
@@ -4273,17 +4471,27 @@ public sealed class PlanetVegetationSystem : Behavior
             return;
         }
 
+        // Skip scanning all prebuilt GPU trees until the player actually moves ~2.5 m.
+        float invR = 1f / MathF.Max(1f, radius);
+        float moveThresh = 2.5f * invR;
+        if (!float.IsNaN(_lastColliderPoolDir.X)
+            && (_lastColliderPoolDir - camDir).LengthSquared() < moveThresh * moveThresh
+            && _pooledTreeColliders.Count > 0)
+            return;
+
         // Update every few stream ticks to keep overhead near zero.
         if (++_colliderPoolTick % 4 != 0 && _pooledTreeColliders.Count > 0)
             return;
+        _lastColliderPoolDir = camDir;
 
         const int maxColliders = 20;
         const float colliderRangeM = 36f;
-        float rangeDir = colliderRangeM / MathF.Max(1f, radius);
+        float rangeDir = colliderRangeM * invR;
         float rangeDirSq = rangeDir * rangeDir;
 
-        // Collect nearby GPU trees sorted by distance.
-        var near = new List<(int Token, float DistSq)>(32);
+        // Collect nearby GPU trees sorted by distance (reusable scratch buffers, zero GC).
+        var near = _nearTreeColliderScratch;
+        near.Clear();
         foreach (var kv in _gpuCarpetTrees)
         {
             float d2 = (kv.Value.Dir - camDir).LengthSquared();
@@ -4297,7 +4505,8 @@ public sealed class PlanetVegetationSystem : Behavior
             near.RemoveRange(maxColliders, near.Count - maxColliders);
         }
 
-        var wanted = new HashSet<int>(near.Count);
+        var wanted = _wantedTreeColliderScratch;
+        wanted.Clear();
         for (int i = 0; i < near.Count; i++)
             wanted.Add(near[i].Token);
 
@@ -4521,7 +4730,8 @@ public sealed class PlanetVegetationSystem : Behavior
 
         float keep = 90f;
         float maxDirDeltaSq = (keep / radius) * (keep / radius);
-        var drop = new List<int>();
+        var drop = _coralDropScratch;
+        drop.Clear();
         foreach (var kv in _coralPatches)
         {
             var dir = RadialDirFromLocalPosition(new SN.Vector3(
@@ -4544,12 +4754,17 @@ public sealed class PlanetVegetationSystem : Behavior
         CarpetTangentBasis(camDir, out var t, out var b);
         float probe = 14f;
         int added = 0;
+        int probes = 0;
+        long coralDeadline = System.Diagnostics.Stopwatch.GetTimestamp()
+            + (long)(System.Diagnostics.Stopwatch.Frequency * 0.0015);
         float seaTop = CoralSeaTop(out float carveMax);
-        for (int ring = 1; ring <= 6 && added < 2 && _coralPatches.Count < cap; ring++)
+        for (int ring = 1; ring <= 6 && added < 1 && _coralPatches.Count < cap; ring++)
         {
             int perim = ring * 6;
-            for (int k = 0; k < perim && added < 2; k++)
+            for (int k = 0; k < perim && added < 1; k++)
             {
+                if (++probes > 32 || System.Diagnostics.Stopwatch.GetTimestamp() > coralDeadline)
+                    return;
                 float ang = (k + ring * 0.37f) / perim * MathF.Tau;
                 float dist = ring * probe;
                 var dir = SafeNormalize(camDir * radius + t * (MathF.Cos(ang) * dist) + b * (MathF.Sin(ang) * dist), camDir);
@@ -7842,7 +8057,12 @@ public sealed class PlanetVegetationSystem : Behavior
         if (water.Mask >= 0.18f && water.Kind != PlanetWaterKind.Lava && crust < water.Radius - shorePad)
             return false;
 
-        if (PlanetSurfaceUtility.SampleVolcanoRockMask(_terrain.Config, dir) > 0.22f)
+        if (PlanetSurfaceUtility.SampleVolcanoRockMask(_terrain.Config, dir) > 0.15f
+            || PlanetSurfaceUtility.SampleMagmaBowl(_terrain.Config, dir) > 0.05f)
+            return false;
+
+        if (_terrain.Config.LavaRivers is { Length: > 0 }
+            && PlanetSurfaceUtility.SampleLavaRiverMask(_terrain.Config, dir, _terrain.BiomeMap) > 0.12f)
             return false;
 
         return IsAboveSea(dir);

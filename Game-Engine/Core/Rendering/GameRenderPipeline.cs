@@ -98,10 +98,11 @@ public static class GameRenderPipeline
         if (!lightIsPoint && res.CascadedShadow != null)
         {
             ExtractNearFar(in proj, out float nearP, out float farP);
-            res.CascadedShadow.Update(sunShineDir, in view, in proj, nearP, farP);
+            int cascadeMask = res.CascadedShadow.NextStaggeredCascadeMask();
+            res.CascadedShadow.Update(sunShineDir, in view, in proj, nearP, farP, cascadeMask: cascadeMask);
             g.Enable(EnableCap.DepthTest);
             g.DepthFunc(DepthFunction.Less);
-            SceneRenderer.RenderCascadedShadowPass(g, res.Depth, res.Cache, res.CascadedShadow, restoreFb);
+            SceneRenderer.RenderCascadedShadowPass(g, res.Depth, res.Cache, res.CascadedShadow, restoreFb, cascadeMask);
             g.Viewport(0, 0, (uint)viewportW, (uint)viewportH);
             activeCsm = res.CascadedShadow;
             shadowFbo = res.CascadedShadow.Cascades[0].FBO;
@@ -219,6 +220,8 @@ public static class GameRenderPipeline
                 var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetAtmosphere(g, res.PlanetAtmosphere, res.Cache, view, proj, planet, atmo, camPos, pc);
+                if (res.PlanetRings != null)
+                    SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache, view, proj, planet, atmo, camPos, pc);
             }
         }
 

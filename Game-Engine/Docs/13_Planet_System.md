@@ -202,17 +202,20 @@ See **Planet water** below for mesh generation, rendering, and underwater rules.
   - profile selector + `New/Save/Delete/Reload`
   - editable grass/tree type lists with per-item mesh path, weight, density multiplier, and min/max scale
 
-### Life / scatter / climate nodes
+### Node Palette & Runtime-Wired Recipe Tables
 
-The palette also includes authoring nodes that compile into `BiomeGraphResult` / `PlanetRecipe` tables (not evaluated per-voxel at runtime):
+The Biome Graph palette (`BiomeNodeRegistry`) provides **68 addable node types** (69 total including `Output`), searchable by name, category, or tags in the **+ Add Node** picker. Scalar subgraphs compile into `CompiledScalarGraph` (with per-node `Mask` slots evaluated at runtime via `PlanetSurfaceUtility.SampleNodeMask`).
 
-| Category | Nodes | Compiled tables |
-|----------|-------|-----------------|
-| Geology | `Continent`, `Crater`, `Volcano`, `Cliff`, `DomainWarp` | `Continents`, `Craters`, `Volcanoes`, `Cliffs`, `DomainWarps` (+ `MacroFrequency` from Continent) |
-| Climate | `Climate`, `RainShadow`, `Season`, `LatitudeBand` | `ClimateNodes`, `RainShadows`, `Seasons`, `LatitudeBands` |
-| Life | `FloraLayer`, `ScatterLayer`, `FaunaLayer`, `UnderwaterLife`, `ResourceVein` | `FloraLayers`, `ScatterLayers`, `FaunaLayers`, `UnderwaterLife`, `ResourceVeins` |
-| Atmosphere | `Atmosphere`, `WeatherProfile`, `CloudLayer` | `AtmosphereNodes`, `WeatherProfiles`, `CloudLayers` |
-| Water extras | `IceSheet`, `Wetland` | `IceSheets`, `Wetlands` — applied at runtime (polar ice preference / crust raise; wetland moisture + flora boost + shallow flood bias) |
+| Category | Nodes | Runtime / Compiled Tables |
+|----------|-------|---------------------------|
+| Math & Shaping | `Blend`, `Math`, `Remap`, `Curve`, `Clamp`, `Invert`, `Smoothstep` | Compiled into `CompiledScalarGraph` for per-node masks and height shaping |
+| Noise & Masks | `Noise`, `CellularNoise` (3D Voronoi/Worley), `DomainWarp`, `Mask`, `HeightBand`, `SlopeCurvature` | Compiled into `CompiledScalarGraph` (`GeologyCellular` + `SimplexNoise`) |
+| Landforms & Geology | `Continent`, `MountainRange`, `Canyon`, `Plateau`, `Terrace`, `Archipelago`, `SandDunes`, `Glacier`, `TectonicPlates`, `Crater`, `Volcano`, `Cliff`, `Erosion`, `Cave`, `CaveBiome`, `SnowDrift` | `Continents`, `MountainRanges` (also feeds rain shadow), `Canyons`, `Plateaus`, `Terraces`, `Archipelagos` (raises ocean land), `SandDunes`, `Glaciers`, `TectonicPlates`, `Craters`, `Volcanoes`, `Cliffs`, `CaveBiomes` (depth-band cave modulation in `CrustCaveSampler` & `PlanetDensitySampler`), `SnowDrifts` |
+| Water & Hydrology | `WaterBody`, `WaterPath`, `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring`, `Geyser`, `LavaRiver`, `CoralReef` | `WaterBodies`, `WaterPaths`, `IceSheets`, `Wetlands`, `WaterfallSprings` (plunge pools + mist emitters), `Geysers` (mineral bowls + travertine rims + steam plumes), `LavaRivers` (`PlanetWaterKind.Lava` + charred banks + vegetation clearing), `CoralReefs` (shallow coastal shelves + tropical tint + coral/fish boost) |
+| Climate | `Temperature`, `Moisture`, `Climate`, `RainShadow`, `Season`, `LatitudeBand`, `Ecotone` | `ClimateNodes`, `RainShadows`, `Seasons`, `LatitudeBands`, `Ecotones` (edge noise & blend sharpness overrides in `BiomeMap.GetBiomes`) |
+| Life & Ecosystems | `FloraLayer`, `ScatterLayer`, `FaunaLayer`, `UnderwaterLife`, `ResourceVein`, `LandmarkPOI`, `Clearing`, `AmbientSoundscape` | `FloraLayers`, `ScatterLayers`, `FaunaLayers`, `UnderwaterLife`, `ResourceVeins`, `LandmarkPois` (deterministic pad flattening + `.prefab`/`.fbx` streaming), `Clearings` (tree suppression with optional `KeepGrass`), `AmbientSoundscapes` (`PlanetAmbientAudio` biome/day/night/underwater crossfader) |
+| Atmosphere & Physics | `Atmosphere`, `WeatherProfile`, `CloudLayer`, `PlanetaryRings`, `Aurora`, `PlanetPhysics` | `AtmosphereNodes`, `WeatherProfiles`, `CloudLayers`, `PlanetaryRings` (`PlanetRings.vert/frag.glsl` annular bands + planet shadow), `Auroras` (polar nightside curtain ribbons in `PlanetAtmosphere.frag.glsl`), `PlanetPhysics` (`SampleSurfaceGravity` / `SampleAirDragMultiplier` / `SampleJumpHeightScale` read by `Rigidbody`, `CharacterController`, `ParticleEmitter`) |
+| Utilities | `GraphMerge` | 4-input merge (`A`–`D`) across `Life`, `Scatter`, `Climate`, `Atmosphere`, or `Height` channels |
 
 `BiomeLayer` remains the ground material. Flora/Scatter attach via **Output.Life** / **Output.Scatter** / **Output.Atmosphere** (float hooks on the Output node, typically wired from constants or math nodes). When connected, compile stores multipliers on `PlanetConfig`:
 
@@ -224,14 +227,15 @@ The palette also includes authoring nodes that compile into `BiomeGraphResult` /
 
 `FloraLayer` can push profile id, densities, **Bush Density**, patchiness, grass min/max scale, and growth/treeline ranges onto matching layers by `TargetBiome`. **Season** nodes write `SeasonPhase` (weather sine offset) and snow/growth fields. **Weather profile** ids on biome layers select compiled weather tables. **Cloud layer** nodes push cloud detail/softness/speed onto matching atmosphere layers. **Wetland** nodes apply a shallow flood dip via crust editing.
 
-Runtime companions (optional on the planet GameObject):
-- `PlanetLifeStreaming` — face/UV cell keys + fauna/underwater/vein recipe bind. Fauna keeps one animal of each species per cell and drops animals that leave the camera cell ring.
+Runtime companions (optional on the planet GameObject; some auto-added on compile):
+- `PlanetLifeStreaming` — face/UV cell keys + fauna/underwater/vein/**landmark POI** recipe bind. Streams deterministic prefab/FBX landmarks with smoothed terrain pads. Fauna keeps one animal of each species per cell and drops animals that leave the camera cell ring.
 - `PlanetScatterRenderer` — stores scatter recipes and renders planet scatter rocks via GPU instancing (`GPUMesh.DrawInstanced` + `Standard.vert.glsl` `uInstanced = 1`, 48-byte `(posScale, upYaw, tint)` instance buffer keyed per `ResourceCache` with CPU frustum culling and `XBOX_UWP` 64-instance chunked draws). Eliminates per-rock `GameObject` overhead for model-based rocks and lifts the old 96-rock Xbox cap to `512` (`1024` default on desktop).
 - `PlanetFloraSpawner` — unique imported-mesh cap for trees
+- `PlanetAmbientAudio` — **auto-added** when `AmbientSoundscape` nodes compile; crossfades biome/day/night/underwater loops
 
 `PlanetVegetationSystem` keeps streaming plants; `UseUniversalLandVegetation` defaults to **false** so per-biome `VegetationProfileId` matters. It honors `VegetationPatchiness`, growth temperature/moisture, and tree slope/altitude reject.
 
-On `ApplyGraphResult`, `PlanetTerrain` binds compiled tables onto companions when they exist: `PlanetFloraSpawner.ApplyRecipes`, `PlanetScatterRenderer.ApplyRecipes`, `PlanetFaunaTableBehavior.Bind`, and `PlanetLifeStreaming.BindRecipe`. If the graph defines **FaunaLayer** recipes but no `PlanetFaunaTableBehavior` is attached yet, one is **auto-added** to the planet root. Atmosphere / CloudLayer recipes push onto `PlanetAtmosphere` when present.
+On `ApplyGraphResult`, `PlanetTerrain` binds compiled tables onto companions when they exist: `PlanetFloraSpawner.ApplyRecipes`, `PlanetScatterRenderer.ApplyRecipes`, `PlanetFaunaTableBehavior.Bind`, and `PlanetLifeStreaming.BindRecipe`. If the graph defines **FaunaLayer** recipes but no `PlanetFaunaTableBehavior` is attached yet, one is **auto-added** to the planet root. **LandmarkPOI** recipes attach `PlanetLifeStreaming` when needed; **AmbientSoundscape** recipes add **`PlanetAmbientAudio`** and call `ApplyRecipes`. **Clearing** masks feed `PlanetConfig.Clearings` (tree suppression in `PlanetVegetationSystem` / `PlanetWholePlanetForest`). **PlanetaryRings** / **Aurora** push ring and aurora params onto `PlanetAtmosphere`. **PlanetPhysics** lands on `PlanetConfig` for gravity/drag/jump sampling. Atmosphere / CloudLayer recipes also push onto `PlanetAtmosphere` when present.
 
 ### Fauna runtime (`PlanetFaunaTableBehavior`)
 
@@ -539,7 +543,7 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 | `PlanetDensityRaycast.cs` | `Raycast` / `Spherecast` / local isosurface / penetration |
 | `PlanetVoxelEditStore.cs` / `PlanetVoxelEditAsset.cs` | Cave strokes + sidecar DTO (v3 sparse height deltas) |
 | `PlanetManipulationApi.cs` | Static `DigSphere` / `BuildSphere` helpers |
-| `PlanetSurfaceUtility.cs` | Height accumulation, continent/crater/volcano/cliff geology, lava-lake query |
+| `PlanetSurfaceUtility.cs` | Height accumulation, geology/water/hydrology masks, clearing/landmark helpers, `CompiledScalarGraph` per-node `SampleNodeMask` |
 | `PlanetChunkMeshCache.cs` | RecipeHash-keyed in-memory mesh cache |
 | `PlanetWater.cs` | Orbit-only uniform sea-level shell (atmosphere proxy mesh) |
 | `PlanetWaterTypes.cs` | `PlanetWaterBody` / `PlanetWaterPath` / `PlanetWaterSurfaceSample` (`Lava = 5`) |
@@ -554,6 +558,7 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 |------|---------|
 | `SimplexNoise.cs` | Deterministic seeded 2D/3D simplex noise source |
 | `FractalNoise.cs` | FBM/ridged/billow fractal wrapper with octaves/lacunarity/persistence/domain warp |
+| `CellularNoise.cs` | 3D Voronoi / Worley (F1, F2−F1, cell id) for `CellularNoise` graph nodes |
 
 ### Voxel folder (`Core/Voxel/`)
 
@@ -569,9 +574,12 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 |------|---------|
 | `BiomeMap.cs` | Altitude-aware blends, lapse / moisture / rain shadow, shore climate weight, optional `UseSelectClassifier` |
 | `BiomeGraph.cs` | Compile to `BiomeGraphResult` + `PlanetRecipe` + `RecipeHash` |
-| `BiomeGraphEvaluator.cs` | Compile-time float walk (`BiomeEvalContext`) — not per-voxel at runtime |
-| `PlanetRecipe.cs` | Climate / geology / classifier / cave / life-scatter-atmosphere tables |
-| `BiomeNode.cs` | Layer, water, geology, climate, life, atmosphere node types |
+| `BiomeNodeRegistry.cs` | Searchable palette metadata (68 addable types + `Output`) |
+| `CompiledScalarGraph.cs` | Runtime scalar program (height bands, noise, merges) for masks and shaping |
+| `BiomeGraphEvaluator.cs` | Compile-time float walk (`BiomeEvalContext`) plus scalar-port preview evaluation |
+| `BiomeGraphSmokeChecks.cs` | Dev validation: registry counts, compile round-trip, runtime mask/physics samples |
+| `PlanetRecipe.cs` | Climate / geology / classifier / cave / life-scatter-atmosphere / rings / physics tables |
+| `BiomeNode.cs` | All biome graph node types (landforms, hydrology, life, atmosphere, utilities) |
 
 ---
 
@@ -583,7 +591,7 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 
 - Finds nearest active planet each fixed tick (`FindNearestPlanetCached` — rebind after **~48 m** move or planet-count change)
 - Computes `LocalUp` from planet center to body position
-- Applies gravity along `-LocalUp` when on a planet (fallback: world `-Y`)
+- Applies gravity along `-LocalUp` when on a planet (fallback: world `-Y`). Compiled **`PlanetPhysics`** nodes set zone-weighted `SampleSurfaceGravity` / `SampleAirDragMultiplier` (also used by `CharacterController` jump scale and `ParticleEmitter` drag)
 - **Surface mode** (`RefreshPlanetSurfaceMode`): walk the outer crust stand radius when radial ≥ crust − **6 m**; leave when radial < crust − **10 m** or `CameraBelowCrust`. Surface mode snaps to `SampleStandWorldRadius`. Interior / cave motion uses density probes
 - Grounds with `SpherecastGameplay` / `RaycastDensityGameplay` along `-LocalUp` and `ResolveDensityPenetration` (cave floors, walls, ceilings)
 - Keeps tangent velocity when grounded (removes into-surface component)

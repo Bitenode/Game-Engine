@@ -507,6 +507,9 @@ public sealed class PlanetDensitySampler
         float mouth = Smooth01(12f, 36f, below);
         float depthFrac = Math.Clamp(below / MathF.Max(1f, surfaceRadius - 24f), 0f, 1f);
 
+        CrustCaveSampler.SampleCaveBiomeModifiers(_config, _biomeMap, sphereDir, below,
+            out float tunnelFreqScale, out float cavernScale, out float opennessScale);
+
         var warp = new SN.Vector3(
             _noise.CaveDetailNoise.Sample3D(localPos.X * 0.0014f + 11f, localPos.Y * 0.0014f, localPos.Z * 0.0014f),
             _noise.CaveDetailNoise.Sample3D(localPos.X * 0.0014f, localPos.Y * 0.0014f + 19f, localPos.Z * 0.0014f),
@@ -514,28 +517,32 @@ public sealed class PlanetDensitySampler
         var p = localPos + warp * 28f;
 
         // Small tunnels — higher frequency, present at every depth.
-        float smallN = _noise.CaveWormNoise.Sample3D(p.X * 0.0052f, p.Y * 0.0052f, p.Z * 0.0052f);
+        float smallFreq = 0.0052f * tunnelFreqScale;
+        float smallN = _noise.CaveWormNoise.Sample3D(p.X * smallFreq, p.Y * smallFreq, p.Z * smallFreq);
         float small = Smooth01(0.50f, 0.74f, smallN);
 
         // Medium passages — same scale as the old near-surface worms.
-        float medN = _noise.CaveWormNoise.Sample3D(p.X * 0.0028f + 17f, p.Y * 0.0028f, p.Z * 0.0028f);
+        float medFreq = 0.0028f * tunnelFreqScale;
+        float medN = _noise.CaveWormNoise.Sample3D(p.X * medFreq + 17f, p.Y * medFreq, p.Z * medFreq);
         float medium = Smooth01(0.48f, 0.70f, medN);
 
         // Large caverns — throughout, a bit more open toward the core.
-        float cavernN = _noise.CaveCavernNoise.Sample3D(p.X * 0.0009f, p.Y * 0.0009f, p.Z * 0.0009f);
+        float cavFreq = 0.0009f / MathF.Max(0.25f, cavernScale);
+        float cavernN = _noise.CaveCavernNoise.Sample3D(p.X * cavFreq, p.Y * cavFreq, p.Z * cavFreq);
         cavernN = Math.Clamp(cavernN * 0.5f + 0.5f, 0f, 1f);
         float caverns = Smooth01(0.50f, 0.66f, cavernN);
         caverns *= 0.72f + 0.45f * depthFrac;
 
         // Sparse huge chambers, mostly in the inner half.
-        float hugeN = _noise.CaveCavernNoise.Sample3D(p.X * 0.00042f + 63f, p.Y * 0.00042f, p.Z * 0.00042f);
+        float hugeFreq = 0.00042f / MathF.Max(0.25f, cavernScale);
+        float hugeN = _noise.CaveCavernNoise.Sample3D(p.X * hugeFreq + 63f, p.Y * hugeFreq, p.Z * hugeFreq);
         hugeN = Math.Clamp(hugeN * 0.5f + 0.5f, 0f, 1f);
         float huge = Smooth01(0.60f, 0.76f, hugeN) * Smooth01(0.28f, 0.62f, depthFrac);
 
         float open = MathF.Max(small * 0.82f, MathF.Max(medium * 0.75f, MathF.Max(caverns, huge)));
-        open *= Math.Clamp(0.65f + blendedCaveDensity * 0.45f, 0.65f, 1.1f);
+        open *= Math.Clamp(0.65f + blendedCaveDensity * 0.45f, 0.65f, 1.1f) * opennessScale;
         float detail = _noise.CaveDetailNoise.Sample3D(p.X * 0.018f, p.Y * 0.018f, p.Z * 0.018f);
-        open = Math.Clamp(open + detail * 0.06f * open, 0f, 1.15f);
+        open = Math.Clamp(open + detail * 0.06f * open, 0f, 1.35f);
         open *= mouth;
 
         if (open > 0.16f)

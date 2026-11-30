@@ -128,6 +128,7 @@ public sealed class PlanetTerrain : Behavior
 
     public PlanetConfig? Config => _config;
     public BiomeMap? Map => _biomeMap;
+    public BiomeMap? BiomeMap => _biomeMap;
     public PlanetClimateAtlas? ClimateAtlas => _climateAtlas;
     public PlanetSurfaceCubemap? SurfaceCubemap => _surfaceCubemap;
     public PlanetChunkManager? ChunkManager => _chunkManager;
@@ -514,6 +515,7 @@ public sealed class PlanetTerrain : Behavior
             // Bind climate coupling before atlas bake so lapse / water / rain-shadow land in the LUT.
             _biomeMap.BindClimateCoupling(_config, _riverNoisePrimary, _riverNoiseMeander, _ridgeNoise);
             _config.GeologyNoise = new Noise.SimplexNoise(seed + 11000);
+            _config.GeologyCellular = _noiseCache.GeologyCellular;
             _densitySampler = new PlanetDensitySampler(_config, _biomeMap, _noiseCache, _voxelEditStore);
             // Keep live sculpt while a graph rebake is in flight.
             if (_surfaceCubemap != null)
@@ -1080,6 +1082,13 @@ public sealed class PlanetTerrain : Behavior
     }
 
     /// <summary>
+    /// The chunk on screen will not be replaced by a finer LOD. Grass planted earlier floats
+    /// when that last refine lands.
+    /// </summary>
+    public bool IsTerrainFinalForVegetation(SN.Vector3 sphereDir)
+        => _chunkManager?.IsFinalForVegetation(sphereDir) ?? false;
+
+    /// <summary>
     /// Undug crust (base cubemap, no digs, no live water carve). Used to keep
     /// land pits dry while ocean basins still swim.
     /// </summary>
@@ -1175,7 +1184,11 @@ public sealed class PlanetTerrain : Behavior
         if (_vegCrustCache.TryGetValue(key, out var cached))
             return cached;
 
-        SN.Vector3 local = SampleLocalCrustPoint(sphereDir);
+        // The drawn chunk, not the cubemap. A refine moves the mesh off the heightfield;
+        // plants that stay on the cubemap are the ones left floating.
+        SN.Vector3 local = SampleRenderedCrustLocal(sphereDir);
+        if (local.LengthSquared() < 1f)
+            local = SampleLocalCrustPoint(sphereDir);
         _vegCrustCache[key] = local;
         return local;
     }
@@ -2536,14 +2549,40 @@ public sealed class PlanetTerrain : Behavior
         _config.WaterBodies = CloneWaterBodies(result.WaterBodies);
         _config.WaterPaths = CloneWaterPaths(result.WaterPaths);
         _config.RecipeHash = result.RecipeHash;
+        _config.ScalarGraph = result.Recipe?.ScalarGraph;
+        _config.HeightProgramSlot = result.Recipe?.HeightProgramSlot ?? -1;
+        _config.NodeMaskSlots = result.Recipe?.NodeMaskSlots ?? new Dictionary<string, int>(StringComparer.Ordinal);
         _config.Continents = result.Continents ?? Array.Empty<Biome.Graph.ContinentRecipe>();
         _config.Craters = result.Craters ?? Array.Empty<Biome.Graph.CraterRecipe>();
         _config.Volcanoes = result.Volcanoes ?? Array.Empty<Biome.Graph.VolcanoRecipe>();
         _config.Cliffs = result.Cliffs ?? Array.Empty<Biome.Graph.CliffRecipe>();
         _config.DomainWarps = result.DomainWarps ?? Array.Empty<Biome.Graph.DomainWarpRecipe>();
+        _config.MountainRanges = result.MountainRanges ?? Array.Empty<Biome.Graph.MountainRangeRecipe>();
+        _config.Canyons = result.Canyons ?? Array.Empty<Biome.Graph.CanyonRecipe>();
+        _config.Plateaus = result.Plateaus ?? Array.Empty<Biome.Graph.PlateauRecipe>();
+        _config.Terraces = result.Terraces ?? Array.Empty<Biome.Graph.TerraceRecipe>();
+        _config.Archipelagos = result.Archipelagos ?? Array.Empty<Biome.Graph.ArchipelagoRecipe>();
+        _config.SandDunes = result.SandDunes ?? Array.Empty<Biome.Graph.SandDunesRecipe>();
+        _config.Glaciers = result.Glaciers ?? Array.Empty<Biome.Graph.GlacierRecipe>();
+        _config.TectonicPlates = result.TectonicPlates ?? Array.Empty<Biome.Graph.TectonicPlatesRecipe>();
         _config.LatitudeBands = result.LatitudeBands ?? Array.Empty<Biome.Graph.LatitudeBandRecipe>();
         _config.IceSheets = result.IceSheets ?? Array.Empty<Biome.Graph.IceSheetRecipe>();
         _config.Wetlands = result.Wetlands ?? Array.Empty<Biome.Graph.WetlandRecipe>();
+        _config.WaterfallSprings = result.WaterfallSprings ?? Array.Empty<Biome.Graph.WaterfallSpringRecipe>();
+        _config.Geysers = result.Geysers ?? Array.Empty<Biome.Graph.GeyserRecipe>();
+        _config.LavaRivers = result.LavaRivers ?? Array.Empty<Biome.Graph.LavaRiverRecipe>();
+        _config.CoralReefs = result.CoralReefs ?? Array.Empty<Biome.Graph.CoralReefRecipe>();
+        _config.CaveBiomes = result.CaveBiomes ?? Array.Empty<Biome.Graph.CaveBiomeRecipe>();
+        _config.Ecotones = result.Ecotones ?? Array.Empty<Biome.Graph.EcotoneRecipe>();
+        _config.LandmarkPois = result.LandmarkPois ?? Array.Empty<Biome.Graph.LandmarkPoiRecipe>();
+        _config.Clearings = result.Clearings ?? Array.Empty<Biome.Graph.ClearingRecipe>();
+        _config.SnowDrifts = result.SnowDrifts ?? Array.Empty<Biome.Graph.SnowDriftRecipe>();
+        _config.PlanetaryRings = result.PlanetaryRings ?? Array.Empty<Biome.Graph.PlanetaryRingsRecipe>();
+        _config.Auroras = result.Auroras ?? Array.Empty<Biome.Graph.AuroraRecipe>();
+        _config.PlanetPhysics = result.PlanetPhysics ?? Array.Empty<Biome.Graph.PlanetPhysicsRecipe>();
+        _config.AmbientSoundscapes = result.AmbientSoundscapes ?? Array.Empty<Biome.Graph.AmbientSoundscapeRecipe>();
+
+        ApplyCoralReefOverrides(result);
 
         // Climate coupling from compiled recipe / Climate+RainShadow nodes.
         var climate = result.Recipe?.Climate;
@@ -2745,6 +2784,8 @@ public sealed class PlanetTerrain : Behavior
         BindAttachedFauna();
         var life = GetComponent<PlanetLifeStreaming>();
         life?.BindRecipe(result.Recipe);
+        var ambientAudio = GetComponent<PlanetAmbientAudio>();
+        ambientAudio?.ApplyRecipes(result.AmbientSoundscapes);
 
         SceneRenderer.ResetBiomeTexDebug();
         // Never rewrite .planet during scene deserialize — that stalls the UI for no benefit.
@@ -2761,17 +2802,24 @@ public sealed class PlanetTerrain : Behavior
         DropExtraCompanions<PlanetScatterRenderer>();
         DropExtraCompanions<PlanetLifeStreaming>();
         DropExtraCompanions<PlanetFaunaTableBehavior>();
+        DropExtraCompanions<PlanetAmbientAudio>();
         bool needFlora = result.FloraLayers is { Length: > 0 };
         bool needScatter = result.ScatterLayers is { Length: > 0 };
         bool needLife = result.UnderwaterLife is { Length: > 0 }
             || result.ResourceVeins is { Length: > 0 }
-            || result.FaunaLayers is { Length: > 0 };
+            || result.FaunaLayers is { Length: > 0 }
+            || result.Geysers is { Length: > 0 }
+            || result.WaterfallSprings is { Length: > 0 }
+            || result.LandmarkPois is { Length: > 0 };
+        bool needAudio = result.AmbientSoundscapes is { Length: > 0 };
         if (needFlora && GetComponent<PlanetFloraSpawner>() == null)
             gameObject.AddBehavior(new PlanetFloraSpawner());
         if (needScatter && GetComponent<PlanetScatterRenderer>() == null)
             gameObject.AddBehavior(new PlanetScatterRenderer());
         if (needLife && GetComponent<PlanetLifeStreaming>() == null)
             gameObject.AddBehavior(new PlanetLifeStreaming());
+        if (needAudio && GetComponent<PlanetAmbientAudio>() == null)
+            gameObject.AddBehavior(new PlanetAmbientAudio());
     }
 
     void DropExtraCompanions<T>() where T : Behavior
@@ -3036,6 +3084,76 @@ public sealed class PlanetTerrain : Behavior
             atmo.RayleighStrength = Math.Clamp(atmo.RayleighStrength * atmoScale, 0.05f, 4f);
             atmo.MieStrength = Math.Clamp(atmo.MieStrength * atmoScale, 0f, 4f);
             atmo.CloudCoverage = Math.Clamp(atmo.CloudCoverage * atmoScale, 0f, 1f);
+        }
+
+        //  Aurora
+        if (result.Auroras is { Length: > 0 })
+        {
+            var au = result.Auroras[0];
+            atmo.EnableAurora = true;
+            atmo.AuroraMinLatitude = Math.Clamp(au.MinLatitude, 0f, 0.98f);
+            atmo.AuroraIntensity = Math.Clamp(au.Intensity, 0f, 2f);
+            atmo.AuroraAltitude = MathF.Max(10f, au.Altitude);
+            atmo.AuroraSpeed = MathF.Max(0.01f, au.Speed);
+            atmo.AuroraCurtainScale = MathF.Max(0.5f, au.CurtainScale);
+            atmo.AuroraColorAR = au.ColorAR;
+            atmo.AuroraColorAG = au.ColorAG;
+            atmo.AuroraColorAB = au.ColorAB;
+            atmo.AuroraColorBR = au.ColorBR;
+            atmo.AuroraColorBG = au.ColorBG;
+            atmo.AuroraColorBB = au.ColorBB;
+        }
+
+        //  Planetary Rings
+        if (result.PlanetaryRings is { Length: > 0 })
+        {
+            var pr = result.PlanetaryRings[0];
+            atmo.EnableRings = true;
+            atmo.RingInnerRadiusMul = MathF.Max(1.02f, pr.InnerRadiusMul);
+            atmo.RingOuterRadiusMul = MathF.Max(atmo.RingInnerRadiusMul + 0.08f, pr.OuterRadiusMul);
+            atmo.RingTiltDeg = pr.TiltDeg;
+            atmo.RingRollDeg = pr.RollDeg;
+            atmo.RingBandFrequency = MathF.Max(1f, pr.BandFrequency);
+            atmo.RingOpacity = Math.Clamp(pr.Opacity, 0f, 1f);
+            atmo.RingColorR = pr.ColorR;
+            atmo.RingColorG = pr.ColorG;
+            atmo.RingColorB = pr.ColorB;
+        }
+    }
+
+    /// <summary>
+    /// Apply CoralReef shallow-tint onto Ocean water body and boost matching
+    /// UnderwaterLife coral/fish density on compile.
+    /// </summary>
+    void ApplyCoralReefOverrides(Biome.Graph.BiomeGraphResult result)
+    {
+        if (result.CoralReefs is not { Length: > 0 }) return;
+        var reef = result.CoralReefs[0];
+
+        if (_config?.WaterBodies is { Length: > 0 })
+        {
+            for (int i = 0; i < _config.WaterBodies.Length; i++)
+            {
+                var wb = _config.WaterBodies[i];
+                if (wb.Kind != PlanetWaterBodyKind.Ocean) continue;
+                wb.ShallowR = reef.ShallowTintR;
+                wb.ShallowG = reef.ShallowTintG;
+                wb.ShallowB = reef.ShallowTintB;
+            }
+        }
+
+        if (result.UnderwaterLife is { Length: > 0 })
+        {
+            for (int i = 0; i < result.UnderwaterLife.Length; i++)
+            {
+                var u = result.UnderwaterLife[i];
+                if (!string.IsNullOrWhiteSpace(reef.ProfileId)
+                    && !string.IsNullOrWhiteSpace(u.ProfileId)
+                    && !string.Equals(u.ProfileId, reef.ProfileId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                u.CoralDensity = Math.Clamp(MathF.Max(u.CoralDensity, reef.CoralDensity), 0f, 1f);
+                u.FishDensity = Math.Clamp(u.FishDensity * MathF.Max(1f, reef.FishBoost), 0f, 1f);
+            }
         }
     }
 

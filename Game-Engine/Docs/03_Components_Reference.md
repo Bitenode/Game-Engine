@@ -17,7 +17,7 @@ Components are assigned to categories using the `[ComponentCategory("Name")]` at
 | **Animation** | Animator, IKConstraint | `Core/Component/Animation/` |
 | **Audio** | AudioSource, AudioListener, ReverbZone | `Core/Component/Audio/` |
 | **Effects** | Decal, ParticleEmitter, PostProcessVolume | `Core/Component/Effects/` |
-| **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, VegetationClearZone, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
+| **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, PlanetAmbientAudio, VegetationClearZone, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
 | **Gameplay** | PlanetPlayerSpawner, PlanetTool | `Core/Component/Gameplay/` (PlanetTool ships in Standard Assets) |
 | **Navigation** | NavMeshAgent | `Core/Component/Navigation/` |
 | **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator | `Core/Component/Networking/` |
@@ -368,7 +368,7 @@ Called from `FixedUpdate`. Performs the full physics simulation step:
 - CCD max iterations: `4`
 - Skin thickness: `radius * 0.2f` (minimum `0.01f`)
 
-**Planet walking:** uses the same **surface mode** hysteresis as `Rigidbody` (`RefreshPlanetSurfaceMode`: enter when radial ≥ crust − 6 m, leave when radial < crust − 10 m or `CameraBelowCrust`). On the outer crust it stands on `PlanetTerrain.SampleStandWorldRadius` (height cubemap + dig deltas; prefers fresh visible leaf shell on peaks). Caves use `SpherecastGameplay` / `RaycastDensityGameplay` (32 steps / 4 refine), not the editor 96-step pick.
+**Planet walking:** uses the same **surface mode** hysteresis as `Rigidbody` (`RefreshPlanetSurfaceMode`: enter when radial ≥ crust − 6 m, leave when radial < crust − 10 m or `CameraBelowCrust`). On the outer crust it stands on `PlanetTerrain.SampleStandWorldRadius` (height cubemap + dig deltas; prefers fresh visible leaf shell on peaks). Caves use `SpherecastGameplay` / `RaycastDensityGameplay` (32 steps / 4 refine), not the editor 96-step pick. With compiled **`PlanetPhysics`** recipes, effective gravity and jump height scale via `PlanetConfig.SampleSurfaceGravity` / `SampleJumpHeightScale`.
 
 **Requires:** CapsuleCollider (auto-added via `[Require]`)
 
@@ -438,7 +438,7 @@ Physics body component with force/impulse integration, trigger events, collider 
 
 **Planet integration:**
 - Finds nearest active `PlanetTerrain` (`FindNearestPlanetCached` — rebind after ~48 m or planet-count change)
-- Applies gravity along `-LocalUp`
+- Applies gravity along `-LocalUp`; with **`PlanetPhysics`** graph nodes, uses `SampleSurfaceGravity` / `SampleAirDragMultiplier` for magnitude and drag
 - **Surface mode** on the outer crust (enter crust − 6 m, leave crust − 10 m or `CameraBelowCrust`); caves stay on density probes
 - Grounds with `SpherecastGameplay` / `RaycastDensityGameplay` along `-LocalUp` and `ResolveDensityPenetration` (floors, walls, ceilings throughout the interior)
 - Uses `UnderwaterQuery` for post FX (camera under the local water table). Planet swim movement is `RigidbodyPlayer.SwimOnPlanet()`; caves, dry slopes, and surface float stay dry
@@ -523,7 +523,7 @@ Planet terrain component for cube-sphere worlds with a **height-cubemap shell**,
 - Planet chunk child GameObjects are not spawned; terrain is rendered from chunk-manager leaf mesh caches (`PlanetChunkMeshCache` keyed by `RecipeHash` + edit stamp).
 - **Planet water (two-tier):** chunk `GeneratedWaterMesh` patches are **always preferred**. The uniform `WaterGO` orbit shell is a far-orbit silhouette only (no chunk patches, camera farther than ~1.6× radius, not inside crust). Inland lakes sit in the hole; oceans skip continent land; volcano calderas can be lava (slot 6).
 - Water is drawn after planet atmosphere and clouds; depth write off, `DepthFunc.Lequal`.
-- Graph compile bakes a `PlanetClimateAtlas` and binds flora/scatter/fauna companions when present.
+- Graph compile bakes a `PlanetClimateAtlas` and binds flora/scatter/fauna companions when present; auto-adds **`PlanetAmbientAudio`** when `AmbientSoundscape` nodes compile, and attaches **`PlanetLifeStreaming`** landmark streaming when `LandmarkPOI` recipes exist. **`Clearing`** masks suppress trees in forest (optionally keeping grass) via `PlanetVegetationSystem` / `PlanetWholePlanetForest`.
 - Interior cave lighting skips atmosphere below crust, applies cavity AO, and planet leaves participate in the shadow depth pass.
 
 See the Planet System doc for full pipeline details.
@@ -777,6 +777,7 @@ Billboard particle system with emission shapes, sub-emitters, and preset configu
   - **`SetCameraFrustumSpawn(...)`** — spawn across the active camera frustum (origin/forward/right/up, FOV, aspect, near/far, lift along planet-up). Used by `PlanetWeatherController` for biome rain/snow layers
   - **`SetViewProjectionSpawn(...)`** — alternate spawn path from view/projection matrices (coverage from projection `M11`/`M22`)
   - rain streak mode: `StretchAlongVelocity` + `StretchLength` elongate billboards along fall direction
+  - when the nearest planet has compiled **`PlanetPhysics`** recipes, gravity and air-drag multipliers follow `PlanetConfig.SampleSurfaceGravity` / `SampleAirDragMultiplier` (same as `Rigidbody`)
 
 ### Presets
 | Preset   | Description                                |
@@ -2111,6 +2112,15 @@ Key design rule:
 | `CloudShadowColorR/G/B` | `float` | `(0.36, 0.44, 0.58)` | Shadowed underside and night-side ambient cloud tint |
 | `CloudStepCount` | `int` | `16` | Raymarch steps (clamped to `<= 24` desktop, `<= 10` on ES 3.0 / Xbox) |
 
+### Aurora and planetary rings
+
+Graph **Aurora** / **PlanetaryRings** nodes push defaults onto these inspector fields at compile; you can tweak them per planet afterward.
+
+| Property group | Key fields | Notes |
+|----------------|------------|-------|
+| **Aurora** | `EnableAurora`, `AuroraMinLatitude`, `AuroraIntensity`, `AuroraAltitude`, `AuroraSpeed`, `AuroraCurtainScale`, `AuroraColorA/B` RGB | Nightside polar ribbons in `PlanetAtmosphere.frag.glsl` |
+| **Rings** | `EnableRings`, `RingInnerRadiusMul`, `RingOuterRadiusMul`, `RingTiltDeg`, `RingRollDeg`, `RingBandFrequency`, `RingOpacity`, `RingColorR/G/B` | Rendered by `PlanetRings.vert/frag.glsl` after the atmosphere pass (alpha, planet shadow) |
+
 ---
 
 ## PlanetWeatherController
@@ -2225,13 +2235,31 @@ Profile-backed data source:
 
 ## PlanetLifeStreaming / PlanetFloraSpawner / PlanetScatterRenderer / PlanetFaunaTableBehavior / PlanetVeinDeposit
 
-Optional Environment companions on the planet root. Graph compile binds flora/scatter/fauna tables when the components exist.
+Optional Environment companions on the planet root. Graph compile binds flora/scatter/fauna tables when the components exist. `PlanetAmbientAudio` is **auto-added** when `AmbientSoundscape` nodes compile.
 
 | Type | Role |
 |------|------|
-| `PlanetLifeStreaming` | Shared 18×18 face/UV cell keys with vegetation. `BindRecipe` holds fauna / underwater-life / vein tables for later consumers |
+| `PlanetLifeStreaming` | Shared 18×18 face/UV cell keys with vegetation. `BindRecipe` holds fauna / underwater-life / vein / **landmark POI** tables; streams deterministic `.prefab`/`.fbx` landmarks with smoothed terrain pads near the camera |
 | `PlanetFloraSpawner` | Caps unique imported tree mesh paths (`MaxUniqueMeshes`, default 24) so the FBX template cache does not thrash |
 | `PlanetScatterRenderer` | Stores scatter recipes and renders model rocks via GPU instancing (`GPUMesh.DrawInstanced`, `Standard.vert.glsl` `uInstanced = 1`, 48-byte packed instance buffer). `PlanetVegetationSystem` registers spawned rocks on the GPU path (no per-rock `GameObject` when a model is available). Caps: `512` on Xbox UWP / `1024` default on desktop (`MaxInstances` up to `2048` on desktop). Legacy `Instances` / `TryAddInstance` remain for prefab fallbacks; `RemoveNearest` / `RemoveGpuInstance` drop bookkeeping when rocks despawn |
 | `PlanetFaunaTableBehavior` | Play-mode fauna spawner: imports `{Species}_Rig.fbx`, binds Idle/Walk clips, places herds on the stand surface by biome layer density. One animal of each species per streaming cell; animals outside the camera cell ring are removed. `UnderwaterLife.FishDensity` scales aquatic spawns. Locomotion uses `StandRadiusGrid`, never density marches |
 | `PlanetVeinDeposit` | Marker on a spawned vein. `ResourceId`, `Amount` (default 4), and `TryHarvest`. An empty marker is removed. Harvest does not dig the crust |
 | `VegetationClearZone` | Clears GPU grass and streamed trees in a world-space circle around the object (campfires, buildings). `Radius` 0.25–100 m; bumps `Version` when resized |
+| `PlanetAmbientAudio` | Biome/day/night/underwater looping ambient crossfade from `AmbientSoundscape` graph recipes (dual `AudioSource`, 0.25 s polls) |
+
+---
+
+## PlanetAmbientAudio
+
+Auto-attached companion on the planet root when biome graph compile produces `AmbientSoundscape` recipes (`PlanetTerrain.ApplyGraphResult`). Duplicate manual adds remove themselves in `OnEnable`.
+
+| Property / state | Type | Description |
+|------------------|------|-------------|
+| `Soundscapes` | `AmbientSoundscapeRecipe[]` | Read-only compiled table (`ApplyRecipes` from graph compile) |
+
+**Behavior:**
+- Polls every **0.25 s** for local biome, underwater state, and day/night
+- Selects the best-matching soundscape and crossfades between two looping voices (recipe `CrossfadeDuration`, default **2.5 s**)
+- Chooses among biome, day, night, and underwater clip paths on the matched recipe
+
+Graph **`AmbientSoundscape`** nodes define biome filters, volume, crossfade, and project-relative audio clip paths.

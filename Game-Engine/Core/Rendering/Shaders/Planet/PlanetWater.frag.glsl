@@ -178,18 +178,28 @@ void main()
         waterColor = mix(waterColor, texCol, 0.15);
     }
 
-    float lavaPulse = 0.55 + 0.45 * sin(uTime * 1.8 + tCoord * 0.07 + bCoord * 0.05);
     if (isLava)
     {
-        vec3 lavaHot = vec3(1.0, 0.72, 0.16);
-        waterColor = mix(deepestCol.rgb, mix(deepCol.rgb, lavaHot, lavaPulse), 0.55 + apparentDepth * 0.35);
-        waterColor += lavaHot * (0.18 + 0.14 * lavaPulse);
+        // Animated self-illuminated molten magma with dark cooling basalt crust veins
+        float w1 = sin(tCoord * 0.14 + uTime * 0.9) * cos(bCoord * 0.12 - uTime * 0.7);
+        float w2 = sin((tCoord * 0.27 - bCoord * 0.21) + uTime * 1.35 + w1 * 1.4);
+        float w3 = cos((tCoord * 0.45 + bCoord * 0.39) - uTime * 0.65);
+        float magmaFlow = clamp(0.52 + 0.32 * w2 + 0.18 * w3, 0.0, 1.0);
+        float crust = smoothstep(0.28, 0.72, magmaFlow);
+        vec3 crustCol = vec3(0.22, 0.03, 0.01);
+        vec3 moltenMid = vec3(1.15, 0.28, 0.02);
+        vec3 moltenHot = vec3(2.40, 1.25, 0.22);
+        vec3 lavaColor = mix(crustCol, moltenMid, crust);
+        lavaColor = mix(lavaColor, moltenHot, smoothstep(0.55, 0.95, magmaFlow));
+        // Emissive lava does not dim to muddy brown in shadow and has no water foam
+        lavaColor += evalAtmosphere(vWorldPos, V, radialDir) * 0.25;
+        lavaColor = lavaColor / (lavaColor + vec3(1.0));
+        FragColor = vec4(lavaColor, 0.98);
+        return;
     }
 
     // Fresnel: strong reflection at grazing angles
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), uFresnelPower);
-    if (isLava)
-        fresnel *= 0.18;
 
     vec3 R = reflect(-V, N);
     float skyFactor = clamp(dot(R, radialDir) * 0.5 + 0.5, 0.0, 1.0);
@@ -226,8 +236,6 @@ void main()
 
     float alpha = mix(uTransparency, 0.98, fresnel * 0.6);
     alpha *= mix(0.75, 1.0, shoreWetness);
-    if (isLava)
-        alpha = 0.96;
     if (alpha < 0.02) discard;
     FragColor = vec4(color, alpha);
 }

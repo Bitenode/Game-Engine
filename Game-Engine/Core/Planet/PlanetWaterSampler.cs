@@ -244,6 +244,29 @@ public static class PlanetWaterSampler
                 height -= config.FlowRiverDepth * Smooth01(0f, 1f, flow);
         }
 
+        //  LavaRiver troughs, WaterfallSpring plunge pools, Geyser mineral bowls
+        if (config.LavaRivers is { Length: > 0 })
+        {
+            float lavaMask = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out float lavaDepth, out _);
+            if (lavaMask > 0.005f)
+                height -= MathF.Max(0.5f, lavaDepth) * Smooth01(0f, 1f, lavaMask);
+        }
+
+        if (config.WaterfallSprings is { Length: > 0 })
+        {
+            float alt = biomeMap.NormalizeAltitude(height);
+            float springMask = PlanetSurfaceUtility.SampleWaterfallSpringMask(config, sphereDir, alt, out float plungeDepth);
+            if (springMask > 0.005f)
+                height -= MathF.Max(0.5f, plungeDepth) * Smooth01(0f, 1f, springMask);
+        }
+
+        if (config.Geysers is { Length: > 0 })
+        {
+            float geyserMask = PlanetSurfaceUtility.SampleGeyserPoolMask(config, sphereDir, biomeMap, out float poolDepth);
+            if (geyserMask > 0.005f)
+                height -= MathF.Max(0.5f, poolDepth) * Smooth01(0f, 1f, geyserMask);
+        }
+
         var bodies = config.WaterBodies;
         if (bodies is { Length: > 0 })
         {
@@ -283,8 +306,8 @@ public static class PlanetWaterSampler
 
         sphereDir = SN.Vector3.Normalize(sphereDir);
         if (PlanetSurfaceUtility.TryGetLavaLake(config, sphereDir, terrainRadius, out float lavaR, out float magma, out string? lavaBiome)
-            && magma > 0.12f
-            && lavaR > terrainRadius + 0.06f)
+            && magma > 0.05f
+            && lavaR > terrainRadius + 0.05f)
         {
             int shoreIdx = resolveBiomeIndex(string.IsNullOrWhiteSpace(lavaBiome) ? "Volcanic" : lavaBiome!);
             if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Volcanic");
@@ -293,6 +316,51 @@ public static class PlanetWaterSampler
             if (shoreIdx < 0) shoreIdx = 0;
             return new PlanetWaterSurfaceSample(
                 lavaR, Math.Clamp(magma, 0.4f, 1f), shoreIdx, PlanetWaterKind.Lava, 6);
+        }
+
+        // LavaRiver channels
+        if (config.LavaRivers is { Length: > 0 })
+        {
+            float lavaMask = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out float lavaDepth, out string lavaTargetBiome);
+            if (lavaMask > 0.12f)
+            {
+                int shoreIdx = resolveBiomeIndex(lavaTargetBiome);
+                if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Volcanic");
+                if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Mountains");
+                if (shoreIdx < 0) shoreIdx = 0;
+                float lavaSurfR = terrainRadius + MathF.Max(0.45f, lavaDepth * 0.25f * lavaMask);
+                return new PlanetWaterSurfaceSample(
+                    lavaSurfR, Math.Clamp(lavaMask, 0.35f, 1f), shoreIdx, PlanetWaterKind.Lava, 6);
+            }
+        }
+
+        //  Geyser warm pools & WaterfallSpring plunge pools
+        if (config.Geysers is { Length: > 0 })
+        {
+            float gyMask = PlanetSurfaceUtility.SampleGeyserPoolMask(config, sphereDir, biomeMap, out float poolDepth);
+            if (gyMask > 0.18f)
+            {
+                int shoreIdx = resolveBiomeIndex("Volcanic");
+                if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Beach");
+                if (shoreIdx < 0) shoreIdx = 0;
+                float poolR = terrainRadius + MathF.Max(0.35f, poolDepth * 0.45f * gyMask);
+                return new PlanetWaterSurfaceSample(
+                    poolR, Math.Clamp(gyMask, 0.35f, 1f), shoreIdx, PlanetWaterKind.Pond, 0);
+            }
+        }
+
+        if (config.WaterfallSprings is { Length: > 0 })
+        {
+            float altSpring = biomeMap.NormalizeAltitude(terrainRadius - config.Radius);
+            float spMask = PlanetSurfaceUtility.SampleWaterfallSpringMask(config, sphereDir, altSpring, out float plungeDepth);
+            if (spMask > 0.15f)
+            {
+                int shoreIdx = resolveBiomeIndex("Beach");
+                if (shoreIdx < 0) shoreIdx = 0;
+                float poolR = terrainRadius + MathF.Max(0.4f, plungeDepth * 0.35f * spMask);
+                return new PlanetWaterSurfaceSample(
+                    poolR, Math.Clamp(spMask, 0.35f, 1f), shoreIdx, PlanetWaterKind.River, 0);
+            }
         }
 
         // Altitude matters: Ocean is MaxAltitude ~0.2. Ignoring it classifies wet
@@ -540,6 +608,29 @@ public static class PlanetWaterSampler
             float seaShoreW = Smooth01(0.2f, 1f, 1f - Math.Clamp(dist / band, 0f, 1f));
             if (SpawnWaterWeight(blends) > 0.05f)
                 bestW = MathF.Max(bestW, seaShoreW);
+        }
+
+        //  Charred volcanic banks along LavaRiver channels
+        if (config.LavaRivers is { Length: > 0 })
+        {
+            float core = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out _, out string lavaBiome, 1f);
+            float charMul = 1f;
+            for (int i = 0; i < config.LavaRivers.Length; i++)
+            {
+                var lr = config.LavaRivers[i];
+                if (lr.Width > 1e-4f && lr.BankCharWidth > lr.Width)
+                    charMul = MathF.Max(charMul, lr.BankCharWidth / lr.Width);
+            }
+            float bank = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out _, out _, MathF.Max(1.4f, charMul));
+            float charW = MathF.Max(0f, bank - core * 0.6f);
+            if (charW > bestW)
+            {
+                bestW = charW;
+                int vIdx = resolveBiomeIndex(lavaBiome);
+                if (vIdx < 0) vIdx = resolveBiomeIndex("Volcanic");
+                if (vIdx < 0) vIdx = resolveBiomeIndex("Mountains");
+                if (vIdx >= 0) bestIdx = vIdx;
+            }
         }
 
         if (bestW <= 0.02f)

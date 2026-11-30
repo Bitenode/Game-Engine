@@ -132,16 +132,28 @@ public sealed class BiomeMap
         float temperature = GetTemperature(sphereDir, altitude);
         float moisture = GetMoisture(sphereDir, altitude);
 
+        // Ecotone edge noise override
+        float edgeAmp = _edgeDistortionAmp;
+        var ecotones = _config?.Ecotones;
+        if (ecotones is { Length: > 0 })
+        {
+            for (int e = 0; e < ecotones.Length; e++)
+            {
+                if (ecotones[e].EdgeNoiseAmp > edgeAmp)
+                    edgeAmp = ecotones[e].EdgeNoiseAmp;
+            }
+        }
+
         // Noise-distorted edges
-        if (_edgeDistortionAmp > 0f)
+        if (edgeAmp > 0f)
         {
             float edgeScale = _edgeDistortionFreq * _noiseScale * 10f;
             float tOff = _edgeNoise.Noise3D(sphereDir.X * edgeScale,
                                               sphereDir.Y * edgeScale,
-                                              sphereDir.Z * edgeScale) * _edgeDistortionAmp;
+                                              sphereDir.Z * edgeScale) * edgeAmp;
             float mOff = _edgeNoise.Noise3D(sphereDir.X * edgeScale + 100f,
                                               sphereDir.Y * edgeScale + 100f,
-                                              sphereDir.Z * edgeScale + 100f) * _edgeDistortionAmp;
+                                              sphereDir.Z * edgeScale + 100f) * edgeAmp;
             temperature = Math.Clamp(temperature + tOff, 0f, 1f);
             moisture = Math.Clamp(moisture + mOff, 0f, 1f);
         }
@@ -208,11 +220,38 @@ public sealed class BiomeMap
 
         // Sharper weighting: use squared inverse distance so the closest biome
         // dominates strongly, preventing all biomes from blending into mud.
+        // Ecotone overrides can adjust BlendSharpness between matching biome pairs.
+        float sharpnessExp = 2f;
+        if (ecotones is { Length: > 0 } && count >= 2)
+        {
+            string n0 = candidates[0].biome.Name;
+            string n1 = candidates[1].biome.Name;
+            for (int e = 0; e < ecotones.Length; e++)
+            {
+                var ec = ecotones[e];
+                bool matchAB =
+                    (string.IsNullOrWhiteSpace(ec.BiomeA) || string.Equals(ec.BiomeA, n0, StringComparison.OrdinalIgnoreCase))
+                    && (string.IsNullOrWhiteSpace(ec.BiomeB) || string.Equals(ec.BiomeB, n1, StringComparison.OrdinalIgnoreCase));
+                bool matchBA =
+                    (string.IsNullOrWhiteSpace(ec.BiomeA) || string.Equals(ec.BiomeA, n1, StringComparison.OrdinalIgnoreCase))
+                    && (string.IsNullOrWhiteSpace(ec.BiomeB) || string.Equals(ec.BiomeB, n0, StringComparison.OrdinalIgnoreCase));
+                if (matchAB || matchBA)
+                {
+                    float mask = _config != null
+                        ? PlanetSurfaceUtility.SampleNodeMask(_config, ec.NodeId, sphereDir, altitude >= 0f ? altitude : 0.5f)
+                        : 1f;
+                    float targetExp = Math.Clamp(ec.BlendSharpness, 0.25f, 6f) * (2f / 1.5f);
+                    sharpnessExp = 2f + (targetExp - 2f) * mask;
+                    break;
+                }
+            }
+        }
+
         float totalInvDist = 0f;
         for (int i = 0; i < count; i++)
         {
             float invDist = 1f / (candidates[i].dist + 0.01f);
-            invDist *= invDist;
+            invDist = MathF.Abs(sharpnessExp - 2f) < 1e-3f ? invDist * invDist : MathF.Pow(invDist, sharpnessExp);
             results[i] = new BiomeBlend { Biome = candidates[i].biome, Weight = invDist };
             totalInvDist += invDist;
         }
@@ -382,7 +421,8 @@ public sealed class BiomeMap
 
         float strength = Math.Clamp(_config.RainShadowStrength, 0f, 1.5f);
         float ridge = Math.Max(0f, _config.RidgeStrength);
-        if (strength <= 1e-4f || (ridge <= 1e-4f && _ridgeNoise == null))
+        bool hasMountains = _config.MountainRanges is { Length: > 0 };
+        if (strength <= 1e-4f || (ridge <= 1e-4f && _ridgeNoise == null && !hasMountains))
             return 0f;
 
         // Prevailing wind along +X in tangent space (constant planet wind for bake cost).
@@ -401,9 +441,10 @@ public sealed class BiomeMap
         float hUp = RoughOrographicHeight(SN.Vector3.Normalize(dir - windTan * step), altitude);
         float hDown = RoughOrographicHeight(SN.Vector3.Normalize(dir + windTan * step), altitude);
 
-        // Lee side: downhill along wind (hUp > hHere > hDown) with a ridge nearby.
+        // Lee side: downhill along wind (hUp > hHere > hDown) with a ridge or MountainRange nearby.
         float drop = Math.Clamp((hUp - hDown) * 0.5f, 0f, 1f);
-        float ridgePresence = Math.Clamp(ridge * 0.35f + hHere * 0.65f, 0f, 1f);
+        float mountainHere = hasMountains ? PlanetSurfaceUtility.SampleMountainRangeRidgeMask(_config, dir) : 0f;
+        float ridgePresence = Math.Clamp(MathF.Max(ridge * 0.35f + hHere * 0.65f, mountainHere), 0f, 1f);
         // Wider authored shadows stretch the lee influence gently.
         float widthScale = Math.Clamp(0.65f + width * 2.5f, 0.65f, 1.6f);
         return drop * ridgePresence * strength * widthScale;
@@ -425,6 +466,12 @@ public sealed class BiomeMap
             // Fallback: large-scale moisture noise as a stand-in ridge field.
             float n = _moistNoise.Noise3D(dir.X * 1.7f, dir.Y * 1.7f, dir.Z * 1.7f);
             h = Math.Clamp(h * 0.5f + (n * 0.5f + 0.5f) * 0.5f, 0f, 1f);
+        }
+
+        if (_config?.MountainRanges is { Length: > 0 })
+        {
+            float mRidge = PlanetSurfaceUtility.SampleMountainRangeRidgeMask(_config, dir);
+            if (mRidge > h) h = mRidge;
         }
         return h;
     }

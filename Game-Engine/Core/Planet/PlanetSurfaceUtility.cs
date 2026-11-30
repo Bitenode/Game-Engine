@@ -1,5 +1,6 @@
 using System;
 using Game_Engine.Core.Biome;
+using Game_Engine.Core.Biome.Graph;
 using Game_Engine.Core.Noise;
 using SN = System.Numerics;
 
@@ -7,6 +8,35 @@ namespace Game_Engine.Core.Planet;
 
 public static class PlanetSurfaceUtility
 {
+    static readonly CellularNoise s_fallbackCellular = new(11500);
+
+    /// <summary>
+    /// Evaluate a node's compiled Mask input from <see cref="PlanetConfig.ScalarGraph"/>.
+    /// Returns 1f when the node is unmasked. Thread-safe and allocation-free.
+    /// </summary>
+    public static float SampleNodeMask(PlanetConfig config, string nodeId, SN.Vector3 sphereDir, float normalizedAlt)
+    {
+        var graph = config.ScalarGraph;
+        var slots = config.NodeMaskSlots;
+        if (graph == null || slots == null || slots.Count == 0 || string.IsNullOrEmpty(nodeId))
+            return 1f;
+        if (!slots.TryGetValue(nodeId, out int slot) || slot < 0)
+            return 1f;
+
+        float lat = Math.Clamp(sphereDir.Y, -1f, 1f);
+        float lon = MathF.Atan2(sphereDir.Z, sphereDir.X) / MathF.PI;
+        var ctx = new BiomeEvalContext
+        {
+            Latitude = lat,
+            Longitude = lon,
+            Altitude = Math.Clamp(normalizedAlt, 0f, 1f),
+            SphereX = sphereDir.X,
+            SphereY = sphereDir.Y,
+            SphereZ = sphereDir.Z,
+            Seed = config.Seed,
+        };
+        return Math.Clamp(graph.Evaluate(slot, in ctx), 0f, 1f);
+    }
     public static float SampleHeight(
         PlanetConfig config,
         BiomeMap biomeMap,
@@ -74,7 +104,7 @@ public static class PlanetSurfaceUtility
             height -= basin * config.BasinStrength * 18f;
         }
 
-        height = ApplyGraphGeology(config, sphereDir, height);
+        height = ApplyGraphGeology(config, sphereDir, height, biomeMap);
         height = ApplyIceSheetRaise(config, sphereDir, height, biomeMap);
         height = ApplyWetlandFloodDip(config, sphereDir, height, biomeMap);
         return height;
@@ -141,16 +171,20 @@ public static class PlanetSurfaceUtility
     }
 
     /// <summary>
-    /// Continent shelves, craters, volcanoes, and coastal cliffs from the biome graph.
+    /// Continent shelves, craters, volcanoes, coastal cliffs, and landforms from the biome graph.
     /// Ocean water then sits in the carved basins instead of a sphere over the land.
     /// </summary>
     public static float ApplyGraphGeology(PlanetConfig config, SN.Vector3 sphereDir, float height)
+        => ApplyGraphGeology(config, sphereDir, height, biomeMap: null);
+
+    public static float ApplyGraphGeology(PlanetConfig config, SN.Vector3 sphereDir, float height, BiomeMap? biomeMap)
     {
         if (sphereDir.LengthSquared() < 1e-12f)
             return height;
         sphereDir = SN.Vector3.Normalize(sphereDir);
 
         var n = config.GeologyNoise;
+        float baseContinentLand = SampleBaseContinentLand(config, sphereDir, n);
         float land = SampleContinentLand(config, sphereDir, n);
         float oceanFloor = -10f;
         if (config.Continents is { Length: > 0 })
@@ -164,59 +198,90 @@ public static class PlanetSurfaceUtility
 
         if (n != null && land > 0.42f)
         {
-            float inland = Smooth01(0.48f, 0.76f, land);
-            float r1 = 1f - MathF.Abs(n.Noise3D(
-                sphereDir.X * 2.3f + 1.4f, sphereDir.Y * 2.3f, sphereDir.Z * 2.3f - 0.7f));
-            float r2 = 1f - MathF.Abs(n.Noise3D(
-                sphereDir.X * 6.1f - 4.2f, sphereDir.Y * 6.1f + 2.1f, sphereDir.Z * 6.1f));
-            float ranges = r1 * r1 * (0.5f + 0.5f * r2 * r2);
-            height += ranges * inland * 42f;
+            // When explicit MountainRange nodes are authored, keep the built-in continent
+            // relief gentle and broad so it never stacks spiky ridges on top of real ranges.
+            bool hasAuthoredRanges = config.MountainRanges is { Length: > 0 };
+            float legacyScale = hasAuthoredRanges ? 0.26f : 0.72f;
+            float inland = Smooth01(0.48f, 0.78f, land);
+            float r1 = SoftRidge(n.Noise3D(
+                sphereDir.X * 2.1f + 1.4f, sphereDir.Y * 2.1f, sphereDir.Z * 2.1f - 0.7f), 0.045f);
+            float r2 = SoftRidge(n.Noise3D(
+                sphereDir.X * 4.8f - 4.2f, sphereDir.Y * 4.8f + 2.1f, sphereDir.Z * 4.8f), 0.055f);
+            float ranges = r1 * (0.62f + 0.38f * r2);
+            height += ranges * inland * 34f * legacyScale;
 
             // Inland massifs + strata. Keep this off the coastal band so LOD
             // does not turn high-frequency ridges into pyramid teeth.
-            float massif = inland * Smooth01(0.22f, 0.62f, ranges);
+            float massif = inland * Smooth01(0.28f, 0.70f, ranges);
             if (massif > 0.04f)
             {
-                float m0 = 1f - MathF.Abs(n.Noise3D(
-                    sphereDir.X * 1.08f - 3.1f, sphereDir.Y * 1.08f + 0.6f, sphereDir.Z * 1.08f + 2.2f));
-                m0 *= m0;
-                float m1 = 1f - MathF.Abs(n.Noise3D(
-                    sphereDir.X * 3.55f + 8.4f, sphereDir.Y * 3.55f - 1.7f, sphereDir.Z * 3.55f));
-                float crag = m0 * (0.58f + 0.42f * m1 * m1);
-                height += crag * massif * 34f;
+                float m0 = SoftRidge(n.Noise3D(
+                    sphereDir.X * 1.08f - 3.1f, sphereDir.Y * 1.08f + 0.6f, sphereDir.Z * 1.08f + 2.2f), 0.05f);
+                float m1 = SoftRidge(n.Noise3D(
+                    sphereDir.X * 3.1f + 8.4f, sphereDir.Y * 3.1f - 1.7f, sphereDir.Z * 3.1f), 0.06f);
+                float crag = m0 * (0.65f + 0.35f * m1);
+                height += crag * massif * 24f * legacyScale;
 
                 float terrace = n.Noise3D(
-                    sphereDir.X * 4.6f + 19f, sphereDir.Y * 4.6f, sphereDir.Z * 4.6f - 6f) * 0.5f + 0.5f;
+                    sphereDir.X * 4.2f + 19f, sphereDir.Y * 4.2f, sphereDir.Z * 4.2f - 6f) * 0.5f + 0.5f;
                 float step = MathF.Floor(terrace * 6f) / 6f;
-                height += (step - 0.5f) * 8f * massif * crag;
-
-                float fine = 1f - MathF.Abs(n.Noise3D(
-                    sphereDir.X * 8.4f - 11f, sphereDir.Y * 8.4f + 4.1f, sphereDir.Z * 8.4f));
-                height += fine * fine * crag * massif * 8f;
+                height += (step - 0.5f) * 5f * massif * crag * legacyScale;
             }
         }
 
-        // Volcanoes before craters so impact bowls cannot replace the caldera,
-        // and so lava / cliff protection share one influence field.
+        // Evaluate volcano footprint and height contribution up front so craters,
+        // cliffs, plateaus, canyons, terraces, and POIs all yield to the cone/caldera,
+        // while leveling the pedestal and adding volcanoAdd at the end guarantees a
+        // symmetrical level crater rim and flat-bottomed caldera even on steep hillsides.
         float volcanoInfluence = 0f;
+        float volcanoAdd = 0f;
+        float volcanoPedestalBlend = 0f;
+        float volcanoPedestalH = 0f;
         bool insideVolcanoCone = false;
         var volcanoes = config.Volcanoes;
         if (volcanoes != null && n != null)
         {
+            float columnFade = VolcanoColumnFade(land);
             for (int i = 0; i < volcanoes.Length; i++)
             {
                 var v = volcanoes[i];
                 if (!TryMatchInlandVolcano(config, n, sphereDir, v, i, out float t, out var hit))
                     continue;
                 insideVolcanoCone = true;
-                float peak = VolcanoHeightShape(t, v.CalderaRadius, v.Radius);
-                float columnFade = VolcanoColumnFade(land);
-                float add = v.Height * peak * hit.Inland * columnFade;
-                height += add;
-                if (peak * hit.Inland > volcanoInfluence)
-                    volcanoInfluence = peak * hit.Inland;
+                float caldera = VolcanoCalderaFraction(v.CalderaRadius, v.Radius);
+                float peak = VolcanoHeightShape(t, v.CalderaRadius, v.Radius, sphereDir, n);
+
+                // Keep the entire caldera and crater rim at full constant inland scale so
+                // coastal columnFade never tilts the rim; only fade the outer skirt.
+                float skirtFade = t <= caldera
+                    ? 1f
+                    : 1f + (columnFade - 1f) * Smooth01(caldera, 1f, t);
+                volcanoAdd += v.Height * peak * hit.Inland * skirtFade;
+
+                // Level the underlying hillside to a constant pedestal elevation across the
+                // caldera, rim, and upper flanks, blending smoothly back to surrounding terrain
+                // on the lower outer apron.
+                float pedRaw = t <= 0.65f
+                    ? 1f
+                    : 1f - Smooth01(0.65f, 1f, t);
+                float ped = pedRaw * hit.Inland * skirtFade;
+                if (ped > volcanoPedestalBlend)
+                {
+                    volcanoPedestalBlend = ped;
+                    volcanoPedestalH = hit.CenterBaseHeight;
+                }
+
+                // Full influence across the entire caldera floor and rim, with smooth
+                // falloff down the outer stratovolcano apron.
+                float coneMask = t <= caldera
+                    ? 1f
+                    : MathF.Max(0f, 1f - (t - caldera) / MathF.Max(1e-4f, 1f - caldera));
+                float infl = coneMask * hit.Inland;
+                if (infl > volcanoInfluence)
+                    volcanoInfluence = infl;
             }
         }
+        float volcanoLandformFade = 1f - Smooth01(0.05f, 0.45f, volcanoInfluence);
 
         var craters = config.Craters;
         if (craters != null && n != null)
@@ -279,10 +344,795 @@ public static class PlanetSurfaceUtility
             }
         }
 
+        // ── Landforms & Geology (all respect SampleNodeMask) ──
+        bool hasContinents = config.Continents is { Length: > 0 };
+        float inlandFactor = hasContinents ? Smooth01(0.46f, 0.68f, land) : 1f;
+        float normAlt = biomeMap != null
+            ? biomeMap.NormalizeAltitude(height)
+            : Math.Clamp(height / 100f, 0f, 1f);
+
+        // Track positive landform uplift so stacked TectonicPlates + MountainRange + Plateau
+        // blend through a C1-smooth soft-cap instead of exploding into jagged vertical walls.
+        float geologyUplift = 0f;
+
+        // 1. Tectonic Plates (Voronoi plate boundaries: convergent uplift + subduction trenches)
+        var plates = config.TectonicPlates;
+        if (plates is { Length: > 0 })
+        {
+            var cell = config.GeologyCellular ?? s_fallbackCellular;
+            for (int i = 0; i < plates.Length; i++)
+            {
+                var tp = plates[i];
+                float mask = SampleNodeMask(config, tp.NodeId, sphereDir, normAlt);
+                if (mask <= 0.001f) continue;
+
+                float scale = MathF.Sqrt(Math.Clamp(tp.PlateCount, 2, 128)) * 0.65f;
+                float seedOff = (tp.Seed & 1023) * 0.37f + i * 5.3f;
+                var (f1, f2, hash) = cell.Sample3D(
+                    sphereDir.X * scale + seedOff,
+                    sphereDir.Y * scale - seedOff * 0.6f,
+                    sphereDir.Z * scale + seedOff * 0.4f,
+                    Math.Clamp(tp.Jitter, 0f, 1f),
+                    CellularDistanceMode.Euclidean);
+
+                float edge = MathF.Max(0f, f2 - f1);
+                float beltWidth = MathF.Max(0.035f, tp.BoundaryWidth * 1.45f);
+                float bRaw = 1f - Smooth01(0f, beltWidth, edge);
+                // Smooth S-curve cross-section so plate margins form wide cordilleras, not thin walls.
+                float boundary = bRaw * bRaw * (3f - 2f * bRaw);
+                float plateBias = (CellularNoise.HashToUnitFloat(hash) - 0.5f) * 8f;
+                // Convergent vs divergent boundary based on deterministic cell parity + broad noise sign.
+                float polarity = n != null
+                    ? n.Noise3D(sphereDir.X * scale * 0.8f + seedOff, sphereDir.Y * scale * 0.8f, sphereDir.Z * scale * 0.8f)
+                    : ((hash & 1) == 0 ? 0.5f : -0.5f);
+                float beltMod = n != null
+                    ? 0.62f + 0.38f * (n.Noise3D(sphereDir.X * scale * 1.7f - seedOff, sphereDir.Y * scale * 1.7f, sphereDir.Z * scale * 1.7f + 4.1f) * 0.5f + 0.5f)
+                    : 1f;
+                float bDelta = polarity >= 0f
+                    ? boundary * beltMod * tp.UpliftHeight * (0.35f + 0.65f * MathF.Min(1f, polarity * 2f))
+                    : -boundary * beltMod * tp.TrenchDepth * (0.35f + 0.65f * MathF.Min(1f, -polarity * 2f));
+                float totalDelta = (bDelta + plateBias * 0.35f) * mask * volcanoLandformFade;
+                if (totalDelta > 0f)
+                    geologyUplift += totalDelta;
+                else
+                    height += totalDelta;
+            }
+        }
+
+        // 2. Archipelagos (ocean island chains & ring-shaped atolls)
+        var archipelagos = config.Archipelagos;
+        if (archipelagos is { Length: > 0 } && n != null)
+        {
+            for (int i = 0; i < archipelagos.Length; i++)
+            {
+                var ar = archipelagos[i];
+                if (ar.OceanOnly && baseContinentLand > 0.58f) continue;
+                float mask = SampleNodeMask(config, ar.NodeId, sphereDir, normAlt);
+                if (mask <= 0.001f) continue;
+
+                float oceanEnv = ar.OceanOnly ? (1f - Smooth01(0.46f, 0.58f, baseContinentLand)) : 1f;
+                SampleArchipelagoPoint(n, config.Radius, sphereDir, ar, i, out float islandMask, out float heightProfile);
+                if (heightProfile > 0.001f)
+                    height += heightProfile * ar.MaxHeight * oceanEnv * mask;
+            }
+        }
+
+        // 3. Mountain Ranges (warped multi-octave eroded ridged ranges with foothills)
+        var mountains = config.MountainRanges;
+        if (mountains is { Length: > 0 } && n != null && inlandFactor > 0.005f)
+        {
+            for (int i = 0; i < mountains.Length; i++)
+            {
+                var mr = mountains[i];
+                float mask = SampleNodeMask(config, mr.NodeId, sphereDir, normAlt);
+                if (mask <= 0.001f) continue;
+
+                float ridge = SampleSingleMountainRangeRidge(n, config.Radius, sphereDir, mr, i);
+                if (ridge > 0.001f)
+                    geologyUplift += ridge * mr.Height * inlandFactor * mask * volcanoLandformFade;
+            }
+        }
+
+        // 4. Plateaus (flat-topped mesas & tablelands with smooth rims)
+        var plateaus = config.Plateaus;
+        if (plateaus is { Length: > 0 } && n != null && inlandFactor > 0.005f && volcanoLandformFade > 0.005f)
+        {
+            for (int i = 0; i < plateaus.Length; i++)
+            {
+                var pl = plateaus[i];
+                float mask = SampleNodeMask(config, pl.NodeId, sphereDir, normAlt);
+                if (mask <= 0.001f) continue;
+
+                float freq = MathF.Max(0.0002f, pl.Frequency) * config.Radius;
+                float seedOff = (pl.Seed & 1023) * 0.23f + i * 11.7f + 29.3f;
+                float raw = n.Noise3D(
+                    sphereDir.X * freq + seedOff,
+                    sphereDir.Y * freq - seedOff * 0.5f,
+                    sphereDir.Z * freq + seedOff * 0.8f) * 0.5f + 0.5f;
+                float rimHalf = MathF.Max(0.075f, 0.28f / Math.Clamp(pl.RimSteepness, 0.5f, 6f));
+                float pMask = Smooth01(pl.Threshold - rimHalf, pl.Threshold + rimHalf, raw);
+                if (pMask > 0.001f)
+                {
+                    float flat = Math.Clamp(pl.TopFlatness, 0f, 1f);
+                    float mesa = pMask * flat + MathF.Pow(pMask, 1.35f) * (1f - flat);
+                    geologyUplift += mesa * pl.Height * inlandFactor * mask * volcanoLandformFade;
+                }
+            }
+        }
+
+        if (geologyUplift > 0f)
+        {
+            float upliftCap = MathF.Max(95f, config.Radius * 0.115f);
+            height += SoftCapPositive(geologyUplift, upliftCap);
+        }
+
+        // 5. Canyons (meandering steep-walled gorges with sedimentary terrace benches)
+        var canyons = config.Canyons;
+        if (canyons is { Length: > 0 } && n != null && inlandFactor > 0.005f && volcanoLandformFade > 0.005f)
+        {
+            for (int i = 0; i < canyons.Length; i++)
+            {
+                var cy = canyons[i];
+                float mask = SampleNodeMask(config, cy.NodeId, sphereDir, normAlt);
+                if (mask <= 0.001f) continue;
+
+                float freq = MathF.Max(0.0002f, cy.Frequency) * config.Radius;
+                float seedOff = (cy.Seed & 1023) * 0.31f + i * 9.4f + 43.1f;
+                float wx = sphereDir.X * freq + seedOff;
+                float wy = sphereDir.Y * freq - seedOff * 0.4f;
+                float wz = sphereDir.Z * freq + seedOff * 0.7f;
+                if (cy.Meander > 1e-4f)
+                {
+                    float m = cy.Meander * 0.85f;
+                    wx += n.Noise3D(wx * 0.55f + 13.1f, wy * 0.55f, wz * 0.55f) * m;
+                    wy += n.Noise3D(wx * 0.55f, wy * 0.55f + 7.4f, wz * 0.55f) * m;
+                    wz += n.Noise3D(wx * 0.55f, wy * 0.55f, wz * 0.55f + 19.3f) * m;
+                }
+                float dist = MathF.Abs(n.Noise3D(wx, wy, wz));
+                float t = 1f - Smooth01(0f, MathF.Max(0.008f, cy.Width), dist);
+                if (t > 0.001f)
+                {
+                    float wall = MathF.Pow(t, 1f / Math.Clamp(cy.WallSteepness, 0.5f, 3.5f));
+                    wall = wall * wall * (3f - 2f * wall);
+                    if (cy.TerraceSteps > 1 && wall > 0.01f && wall < 0.99f)
+                    {
+                        float stepped = MathF.Floor(wall * cy.TerraceSteps) / cy.TerraceSteps;
+                        wall = wall * 0.48f + stepped * 0.52f;
+                    }
+                    height -= wall * cy.Depth * inlandFactor * mask * volcanoLandformFade;
+                }
+            }
+        }
+
+        // 6. Sand Dunes (wind-aligned asymmetric ripples targeted to arid biomes)
+        var dunes = config.SandDunes;
+        if (dunes is { Length: > 0 } && n != null && inlandFactor > 0.05f)
+        {
+            float duneAlt = biomeMap != null ? biomeMap.NormalizeAltitude(height) : normAlt;
+            BiomeBlend[]? duneBlends = null;
+            for (int i = 0; i < dunes.Length; i++)
+            {
+                var sd = dunes[i];
+                float mask = SampleNodeMask(config, sd.NodeId, sphereDir, duneAlt);
+                if (mask <= 0.001f) continue;
+
+                float biomeWeight = 1f;
+                if (biomeMap != null && !string.IsNullOrWhiteSpace(sd.TargetBiome))
+                {
+                    duneBlends ??= biomeMap.GetBiomes(sphereDir, duneAlt);
+                    biomeWeight = 0f;
+                    for (int b = 0; b < duneBlends.Length && b < 4; b++)
+                    {
+                        if (string.Equals(duneBlends[b].Biome.Name, sd.TargetBiome, StringComparison.OrdinalIgnoreCase))
+                            biomeWeight += duneBlends[b].Weight;
+                    }
+                    if (biomeWeight <= 0.01f) continue;
+                }
+
+                // Local tangent wind projection on the unit sphere.
+                var up = MathF.Abs(sphereDir.Y) < 0.92f ? SN.Vector3.UnitY : SN.Vector3.UnitX;
+                var east = SN.Vector3.Normalize(SN.Vector3.Cross(up, sphereDir));
+                var north = SN.Vector3.Cross(sphereDir, east);
+                float rad = sd.WindDirectionDeg * (MathF.PI / 180f);
+                var windDir = east * MathF.Cos(rad) + north * MathF.Sin(rad);
+                float waveFreq = 1f / MathF.Max(0.002f, sd.Wavelength);
+                float seedOff = (sd.Seed & 1023) * 0.19f + i * 6.3f;
+                float crossWarp = n.Noise3D(
+                    sphereDir.X * 14f + seedOff,
+                    sphereDir.Y * 14f - seedOff,
+                    sphereDir.Z * 14f) * 1.4f;
+                float coord = SN.Vector3.Dot(sphereDir * config.Radius, windDir) * (waveFreq / MathF.Max(1f, config.Radius)) * 12f
+                            + (sphereDir.X * MathF.Cos(rad) + sphereDir.Z * MathF.Sin(rad)) * waveFreq * 0.5f
+                            + crossWarp;
+                float f = coord - MathF.Floor(coord);
+                float asym = Math.Clamp(sd.Asymmetry, 0.1f, 0.9f);
+                float wave = f < asym ? (f / asym) : (1f - (f - asym) / (1f - asym));
+                wave = wave * wave * (3f - 2f * wave);
+                height += (wave * 2f - 1f) * sd.Amplitude * biomeWeight * inlandFactor * mask * volcanoLandformFade;
+            }
+        }
+
+        // 7. Glaciers (high-latitude U-shaped glacial valleys & coastal fjords carved below sea level)
+        var glaciers = config.Glaciers;
+        if (glaciers is { Length: > 0 } && n != null && volcanoLandformFade > 0.005f)
+        {
+            float glAlt = biomeMap != null ? biomeMap.NormalizeAltitude(height) : normAlt;
+            float temp = biomeMap != null ? biomeMap.GetTemperature(sphereDir, glAlt) : (1f - MathF.Abs(sphereDir.Y));
+            for (int i = 0; i < glaciers.Length; i++)
+            {
+                var gl = glaciers[i];
+                float latMask = Smooth01(gl.MinLatitude - 0.08f, gl.MinLatitude + 0.08f, MathF.Abs(sphereDir.Y));
+                float coldMask = Smooth01(0.45f, 0.12f, temp);
+                float climateEnv = MathF.Max(latMask, coldMask * Math.Clamp(gl.IceBias, 0f, 1f));
+                if (climateEnv <= 0.01f) continue;
+
+                float mask = SampleNodeMask(config, gl.NodeId, sphereDir, glAlt);
+                if (mask <= 0.001f) continue;
+
+                float freq = MathF.Max(0.0003f, gl.Frequency) * config.Radius;
+                float seedOff = (gl.Seed & 1023) * 0.29f + i * 8.1f + 61.5f;
+                float d = MathF.Abs(n.Noise3D(
+                    sphereDir.X * freq + seedOff,
+                    sphereDir.Y * freq - seedOff * 0.5f,
+                    sphereDir.Z * freq + seedOff * 0.3f));
+                float u = 1f - Smooth01(0f, MathF.Max(0.005f, gl.Width), d);
+                if (u > 0.001f)
+                {
+                    float uValley = u * u;
+                    // Coastal fjord band: carve deeper below sea level so ocean water enters fjords.
+                    float coastBand = hasContinents
+                        ? Smooth01(0.40f, 0.56f, land) * (1f - Smooth01(0.64f, 0.80f, land))
+                        : Smooth01(0.25f, 0.0f, glAlt);
+                    float carve = (gl.Depth * inlandFactor + gl.FjordCarveDepth * coastBand) * uValley * climateEnv * mask * volcanoLandformFade;
+                    height -= carve;
+                }
+            }
+        }
+
+        // 8. Terraces (clean altitude-band step quantization applied after additive landforms)
+        var terraces = config.Terraces;
+        if (terraces is { Length: > 0 } && volcanoLandformFade > 0.005f)
+        {
+            for (int i = 0; i < terraces.Length; i++)
+            {
+                var tr = terraces[i];
+                float strength = Math.Clamp(tr.Strength, 0f, 1f);
+                if (strength <= 0.001f) continue;
+
+                float tAlt = biomeMap != null ? biomeMap.NormalizeAltitude(height) : Math.Clamp(height / 100f, 0f, 1f);
+                float band = CompiledScalarGraph.EvalHeightBand(tAlt, tr.MinAltitude, tr.MaxAltitude, 0.05f);
+                if (band <= 0.001f) continue;
+
+                float mask = SampleNodeMask(config, tr.NodeId, sphereDir, tAlt);
+                if (mask <= 0.001f) continue;
+
+                int steps = Math.Clamp(tr.StepCount, 2, 64);
+                float span = MathF.Max(0.05f, tr.MaxAltitude - tr.MinAltitude);
+                float localU = Math.Clamp((tAlt - tr.MinAltitude) / span, 0f, 1f);
+                float s = localU * steps;
+                float fl = MathF.Floor(s);
+                float fr = s - fl;
+                float sharp = Math.Clamp(tr.Sharpness, 0f, 0.99f);
+                float rs = sharp * 0.5f;
+                float re = 1f - rs;
+                float qFr = re > rs + 1e-4f ? Smooth01(rs, re, fr) : (fr >= 0.5f ? 1f : 0f);
+                float quantU = (fl + qFr) / steps;
+                float deltaAlt = (quantU - localU) * span;
+                float heightScale = biomeMap != null
+                    ? (config.AltitudeMaxHeight > 1.001f ? config.AltitudeMaxHeight : 50f)
+                    : 100f;
+                height += deltaAlt * heightScale * strength * band * mask * volcanoLandformFade;
+            }
+        }
+
+        // ── CoralReef shelf raise & Geyser travertine rims ──
+        var reefs = config.CoralReefs;
+        if (reefs is { Length: > 0 } && n != null)
+        {
+            float oceanFillH = PlanetWaterSampler.GetOceanFillRadius(config) - config.Radius;
+            float depthBelowOcean = oceanFillH - height;
+            if (depthBelowOcean > 0.25f)
+            {
+                for (int i = 0; i < reefs.Length; i++)
+                {
+                    var rf = reefs[i];
+                    float minD = MathF.Max(0.25f, rf.MinDepth);
+                    float maxD = MathF.Max(minD + 1f, rf.MaxDepth);
+                    if (depthBelowOcean < minD * 0.5f || depthBelowOcean > maxD * 1.35f)
+                        continue;
+                    float depthW = Smooth01(minD * 0.5f, minD, depthBelowOcean)
+                                 * (1f - Smooth01(maxD, maxD * 1.35f, depthBelowOcean));
+                    if (depthW <= 0.001f) continue;
+
+                    float mask = SampleNodeMask(config, rf.NodeId, sphereDir, 0f);
+                    if (mask <= 0.001f) continue;
+
+                    float sOff = (rf.Seed & 1023) * 0.37f + i * 19.1f;
+                    float patch = n.Noise3D(sphereDir.X * 18f + sOff, sphereDir.Y * 18f, sphereDir.Z * 18f) * 0.5f + 0.5f;
+                    float reefW = Smooth01(0.35f, 0.78f, patch) * depthW * mask;
+                    height += MathF.Max(0f, rf.ShelfRaise) * reefW;
+                }
+            }
+        }
+
+        var geysers = config.Geysers;
+        if (geysers is { Length: > 0 } && n != null && land > 0.45f)
+        {
+            for (int i = 0; i < geysers.Length; i++)
+            {
+                var gy = geysers[i];
+                float mask = SampleNodeMask(config, gy.NodeId, sphereDir,
+                    biomeMap != null ? biomeMap.NormalizeAltitude(height) : 0.5f);
+                if (mask <= 0.001f) continue;
+                if (!MatchesTargetBiome(gy.TargetBiome, sphereDir, biomeMap)) continue;
+
+                var dirs = GetGeyserAnchors(config, gy, i);
+                float basinAng = Math.Clamp(gy.BasinRadius, 0.002f, 0.12f);
+                float rimOuter = basinAng * 2.1f;
+                for (int k = 0; k < dirs.Length; k++)
+                {
+                    float dot = Math.Clamp(SN.Vector3.Dot(sphereDir, dirs[k]), -1f, 1f);
+                    float ang = MathF.Acos(dot);
+                    if (ang >= rimOuter) continue;
+                    // Subtle travertine rim mound peaking around 1.25 * BasinRadius
+                    float rimT = (ang - basinAng * 0.85f) / MathF.Max(1e-4f, basinAng * 0.65f);
+                    if (rimT > 0f && rimT < 2f)
+                    {
+                        float rim = MathF.Sin(Math.Clamp(rimT * 0.5f, 0f, 1f) * MathF.PI);
+                        height += rim * rim * 1.4f * mask;
+                    }
+                }
+            }
+        }
+
+        // ──  SnowDrift wind-sculpted accumulation ──
+        var snowDrifts = config.SnowDrifts;
+        if (snowDrifts is { Length: > 0 } && n != null)
+        {
+            float sAlt = biomeMap != null ? biomeMap.NormalizeAltitude(height) : Math.Clamp(height / 100f, 0f, 1f);
+            for (int i = 0; i < snowDrifts.Length; i++)
+            {
+                var sd = snowDrifts[i];
+                if (sd.DriftDepth <= 0.01f) continue;
+                float altW = Smooth01(sd.SnowLineAltitude - 0.06f, sd.SnowLineAltitude + 0.06f, sAlt);
+                if (altW <= 0.001f) continue;
+
+                // Estimate local slope proxy from geology noise gradient so steep cliffs shed snow
+                float eps = 0.004f;
+                float n0 = n.Noise3D(sphereDir.X * 12f, sphereDir.Y * 12f, sphereDir.Z * 12f);
+                float nx = n.Noise3D((sphereDir.X + eps) * 12f, sphereDir.Y * 12f, sphereDir.Z * 12f);
+                float slopeDeg = MathF.Min(85f, MathF.Abs(nx - n0) / eps * 22f);
+                float slopeW = 1f - Smooth01(sd.MaxSlopeDeg * 0.65f, MathF.Max(sd.MaxSlopeDeg, 5f), slopeDeg);
+                if (slopeW <= 0.001f) continue;
+
+                float rad = sd.WindDirectionDeg * (MathF.PI / 180f);
+                float freq = MathF.Max(0.001f, sd.Frequency) * config.Radius;
+                float sOff = (sd.Seed & 1023) * 0.43f + i * 11.7f;
+                float wx = sphereDir.X * MathF.Cos(rad) + sphereDir.Z * MathF.Sin(rad);
+                float wy = sphereDir.Y;
+                float wz = -sphereDir.X * MathF.Sin(rad) + sphereDir.Z * MathF.Cos(rad);
+                float driftN = n.Noise3D(wx * freq * 0.45f + sOff, wy * freq * 0.8f, wz * freq * 1.4f) * 0.5f + 0.5f;
+                height += driftN * sd.DriftDepth * altW * slopeW * volcanoLandformFade;
+            }
+        }
+
+        // ──  LandmarkPOI smooth pad flattening ──
+        var pois = config.LandmarkPois;
+        if (pois is { Length: > 0 } && n != null && land > 0.45f && !insideVolcanoCone)
+        {
+            float invR = 1f / MathF.Max(1f, config.Radius);
+            for (int i = 0; i < pois.Length; i++)
+            {
+                var poi = pois[i];
+                if (poi.FlattenRadius <= 0.5f) continue;
+                var anchors = GetLandmarkPoiAnchors(config, poi, i);
+                float flatAng = poi.FlattenRadius * invR;
+                float outerAng = flatAng * 1.85f;
+                for (int k = 0; k < anchors.Length; k++)
+                {
+                    float dot = Math.Clamp(SN.Vector3.Dot(sphereDir, anchors[k]), -1f, 1f);
+                    float ang = MathF.Acos(dot);
+                    if (ang >= outerAng) continue;
+                    // Smoothly blend terrain toward a level local pad height (gentle quantized elevation)
+                    float padW = 1f - Smooth01(flatAng * 0.6f, outerAng, ang);
+                    float targetPadH = MathF.Round(height * 0.25f) * 4f;
+                    height = height + (targetPadH - height) * padW * 0.85f;
+                }
+            }
+        }
+
+        // Level the volcano pedestal and apply stratovolcano cones + calderas last so
+        // hillsides, SoftCapPositive, Plateaus, Canyons, Terraces, Glaciers, and
+        // LandmarkPOIs can never tilt, flatten, or shear the cone/caldera.
+        if (volcanoPedestalBlend > 0f)
+            height += (volcanoPedestalH - height) * volcanoPedestalBlend;
+        if (volcanoAdd != 0f)
+            height += volcanoAdd;
+
         return height;
     }
 
-    public static float SampleContinentLand(PlanetConfig config, SN.Vector3 sphereDir, SimplexNoise? noise = null)
+    static bool MatchesTargetBiome(string? targetBiome, SN.Vector3 sphereDir, BiomeMap? biomeMap)
+    {
+        if (string.IsNullOrWhiteSpace(targetBiome) || biomeMap == null)
+            return true;
+        var blends = biomeMap.GetBiomes(sphereDir);
+        for (int b = 0; b < blends.Length; b++)
+        {
+            if (blends[b].Weight > 0.2f
+                && string.Equals(blends[b].Biome.Name, targetBiome, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Samples lava-river intensity in [0, 1] across all compiled <see cref="PlanetConfig.LavaRivers"/>.
+    /// Thread-safe and allocation-free. Used by water carving, surface sampling, and vegetation clearing.
+    /// </summary>
+    public static float SampleLavaRiverMask(
+        PlanetConfig config,
+        SN.Vector3 sphereDir,
+        BiomeMap? biomeMap,
+        float widthMultiplier = 1f)
+        => SampleLavaRiverMask(config, sphereDir, biomeMap, out _, out _, widthMultiplier);
+
+    public static float SampleLavaRiverMask(
+        PlanetConfig config,
+        SN.Vector3 sphereDir,
+        BiomeMap? biomeMap,
+        out float depth,
+        out string targetBiome,
+        float widthMultiplier = 1f)
+    {
+        depth = 0f;
+        targetBiome = "Volcanic";
+        var rivers = config.LavaRivers;
+        var n = config.GeologyNoise;
+        if (rivers is not { Length: > 0 } || n == null || sphereDir.LengthSquared() < 1e-12f)
+            return 0f;
+
+        sphereDir = SN.Vector3.Normalize(sphereDir);
+        float best = 0f;
+        for (int i = 0; i < rivers.Length; i++)
+        {
+            var lr = rivers[i];
+            float mask = SampleNodeMask(config, lr.NodeId, sphereDir, 0.5f);
+            if (mask <= 0.001f) continue;
+
+            float biomeW = 1f;
+            if (!string.IsNullOrWhiteSpace(lr.TargetBiome) && biomeMap != null)
+            {
+                var blends = biomeMap.GetBiomes(sphereDir);
+                float w = 0f;
+                for (int b = 0; b < blends.Length; b++)
+                {
+                    if (string.Equals(blends[b].Biome.Name, lr.TargetBiome, StringComparison.OrdinalIgnoreCase))
+                        w += blends[b].Weight;
+                }
+                biomeW = Math.Clamp(w * 1.5f, 0f, 1f);
+                if (biomeW <= 0.01f) continue;
+            }
+
+            float freq = MathF.Max(0.0002f, lr.Frequency) * config.Radius;
+            float sOff = (lr.Seed & 1023) * 0.31f + i * 29.3f;
+            float n1 = n.Noise3D(sphereDir.X * freq + sOff, sphereDir.Y * freq, sphereDir.Z * freq);
+            float n2 = n.Noise3D(sphereDir.X * freq * 1.85f + 31.4f + sOff, sphereDir.Y * freq * 1.85f + 17.2f, sphereDir.Z * freq * 1.85f);
+            float line = MathF.Abs(n1 + n2 * Math.Clamp(lr.Meander, 0f, 2f));
+            float wEff = MathF.Max(0.002f, lr.Width * MathF.Max(0.1f, widthMultiplier));
+            float m = (1f - Math.Clamp(line / wEff, 0f, 1f)) * mask * biomeW;
+            if (m > best)
+            {
+                best = m;
+                depth = lr.Depth;
+                targetBiome = string.IsNullOrWhiteSpace(lr.TargetBiome) ? "Volcanic" : lr.TargetBiome;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Samples forest/biome clearing suppression mask in [0, 1] across <see cref="PlanetConfig.Clearings"/>.
+    /// Thread-safe and allocation-free.
+    /// </summary>
+    public static float SampleClearingMask(
+        PlanetConfig config,
+        SN.Vector3 sphereDir,
+        BiomeMap? biomeMap,
+        out bool keepGrass)
+    {
+        keepGrass = true;
+        var clearings = config.Clearings;
+        var n = config.GeologyNoise;
+        if (clearings is not { Length: > 0 } || n == null || sphereDir.LengthSquared() < 1e-12f)
+            return 0f;
+
+        sphereDir = SN.Vector3.Normalize(sphereDir);
+        float best = 0f;
+        for (int i = 0; i < clearings.Length; i++)
+        {
+            var cl = clearings[i];
+            float mask = SampleNodeMask(config, cl.NodeId, sphereDir, 0.5f);
+            if (mask <= 0.001f) continue;
+
+            float biomeW = 1f;
+            if (!string.IsNullOrWhiteSpace(cl.TargetBiome) && biomeMap != null)
+            {
+                var blends = biomeMap.GetBiomes(sphereDir);
+                float w = 0f;
+                for (int b = 0; b < blends.Length; b++)
+                {
+                    if (string.Equals(blends[b].Biome.Name, cl.TargetBiome, StringComparison.OrdinalIgnoreCase))
+                        w += blends[b].Weight;
+                }
+                biomeW = Math.Clamp(w * 1.5f, 0f, 1f);
+                if (biomeW <= 0.01f) continue;
+            }
+
+            float freq = MathF.Max(0.0005f, cl.Frequency) * config.Radius;
+            float sOff = (cl.Seed & 1023) * 0.41f + i * 37.7f;
+            float v = n.Noise3D(sphereDir.X * freq + sOff, sphereDir.Y * freq - sOff * 0.5f, sphereDir.Z * freq) * 0.5f + 0.5f;
+            float thresh = 1f - Math.Clamp(cl.ClearingSize, 0.05f, 0.92f);
+            float soft = MathF.Max(0.01f, cl.EdgeSoftness);
+            float m = Smooth01(thresh - soft, thresh + soft, v) * mask * biomeW;
+            if (m > best)
+            {
+                best = m;
+                keepGrass = cl.KeepGrass;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>Deterministic sphere directions for a <see cref="GeyserRecipe"/>.</summary>
+    public static SN.Vector3[] GetGeyserAnchors(PlanetConfig config, GeyserRecipe gy, int index = 0)
+    {
+        var n = config.GeologyNoise;
+        if (n == null) return Array.Empty<SN.Vector3>();
+        int count = Math.Clamp((int)MathF.Round(gy.Density * 42f), 2, 48);
+        float offset = (gy.Seed & 1023) * 0.19f + 211.3f + index * 17.9f;
+        return FeatureDirs(n, count, offset);
+    }
+
+    /// <summary>Deterministic sphere directions for a <see cref="WaterfallSpringRecipe"/>.</summary>
+    public static SN.Vector3[] GetWaterfallSpringAnchors(PlanetConfig config, WaterfallSpringRecipe ws, int index = 0)
+    {
+        var n = config.GeologyNoise;
+        if (n == null) return Array.Empty<SN.Vector3>();
+        int count = Math.Clamp((int)MathF.Round(ws.SpringDensity * 36f), 2, 40);
+        float offset = (ws.Seed & 1023) * 0.23f + 317.7f + index * 23.1f;
+        return FeatureDirs(n, count, offset);
+    }
+
+    /// <summary>Deterministic sphere directions for a <see cref="LandmarkPoiRecipe"/>.</summary>
+    public static SN.Vector3[] GetLandmarkPoiAnchors(PlanetConfig config, LandmarkPoiRecipe poi, int index = 0)
+    {
+        var n = config.GeologyNoise;
+        if (n == null) return Array.Empty<SN.Vector3>();
+        int count = Math.Clamp(poi.MaxCount, 1, 64);
+        float offset = (poi.Seed & 1023) * 0.29f + 419.1f + index * 31.3f;
+        return FeatureDirs(n, count, offset);
+    }
+
+    /// <summary>Samples geyser basin depression mask in [0, 1] and pool depth.</summary>
+    public static float SampleGeyserPoolMask(
+        PlanetConfig config,
+        SN.Vector3 sphereDir,
+        BiomeMap? biomeMap,
+        out float poolDepth)
+    {
+        poolDepth = 0f;
+        var geysers = config.Geysers;
+        if (geysers is not { Length: > 0 } || config.GeologyNoise == null)
+            return 0f;
+
+        float best = 0f;
+        for (int i = 0; i < geysers.Length; i++)
+        {
+            var gy = geysers[i];
+            float mask = SampleNodeMask(config, gy.NodeId, sphereDir, 0.5f);
+            if (mask <= 0.001f) continue;
+            if (!MatchesTargetBiome(gy.TargetBiome, sphereDir, biomeMap)) continue;
+
+            var dirs = GetGeyserAnchors(config, gy, i);
+            float rAng = Math.Clamp(gy.BasinRadius, 0.002f, 0.12f);
+            for (int k = 0; k < dirs.Length; k++)
+            {
+                float dot = Math.Clamp(SN.Vector3.Dot(sphereDir, dirs[k]), -1f, 1f);
+                float ang = MathF.Acos(dot);
+                if (ang >= rAng) continue;
+                float m = (1f - Smooth01(rAng * 0.25f, rAng, ang)) * mask;
+                if (m > best)
+                {
+                    best = m;
+                    poolDepth = gy.PoolDepth;
+                }
+            }
+        }
+        return best;
+    }
+
+    /// <summary>Samples waterfall spring plunge-pool & channel mask in [0, 1].</summary>
+    public static float SampleWaterfallSpringMask(
+        PlanetConfig config,
+        SN.Vector3 sphereDir,
+        float normalizedAlt,
+        out float plungeDepth)
+    {
+        plungeDepth = 0f;
+        var springs = config.WaterfallSprings;
+        if (springs is not { Length: > 0 } || config.GeologyNoise == null)
+            return 0f;
+
+        float best = 0f;
+        for (int i = 0; i < springs.Length; i++)
+        {
+            var ws = springs[i];
+            float altEnv = Smooth01(ws.MinAltitude - 0.12f, ws.MinAltitude + 0.04f, normalizedAlt);
+            if (altEnv <= 0.001f) continue;
+            float mask = SampleNodeMask(config, ws.NodeId, sphereDir, normalizedAlt);
+            if (mask <= 0.001f) continue;
+
+            var dirs = GetWaterfallSpringAnchors(config, ws, i);
+            float rAng = Math.Clamp(ws.ChannelWidth, 0.003f, 0.10f);
+            for (int k = 0; k < dirs.Length; k++)
+            {
+                float dot = Math.Clamp(SN.Vector3.Dot(sphereDir, dirs[k]), -1f, 1f);
+                float ang = MathF.Acos(dot);
+                if (ang >= rAng) continue;
+                float m = (1f - Smooth01(rAng * 0.2f, rAng, ang)) * altEnv * mask;
+                if (m > best)
+                {
+                    best = m;
+                    plungeDepth = ws.PlungePoolDepth;
+                }
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Samples peak mountain-range ridge intensity in [0, 1] for orographic rain shadow in <see cref="BiomeMap"/>.
+    /// Thread-safe and allocation-free.
+    /// </summary>
+    public static float SampleMountainRangeRidgeMask(PlanetConfig config, SN.Vector3 sphereDir)
+    {
+        var mountains = config.MountainRanges;
+        var n = config.GeologyNoise;
+        if (mountains is not { Length: > 0 } || n == null)
+            return 0f;
+        if (sphereDir.LengthSquared() < 1e-12f)
+            return 0f;
+        sphereDir = SN.Vector3.Normalize(sphereDir);
+
+        float best = 0f;
+        for (int i = 0; i < mountains.Length; i++)
+        {
+            var mr = mountains[i];
+            float mask = SampleNodeMask(config, mr.NodeId, sphereDir, 0.5f);
+            if (mask <= 0.001f) continue;
+            float r = SampleSingleMountainRangeRidge(n, config.Radius, sphereDir, mr, i) * mask;
+            if (r > best) best = r;
+        }
+        return Math.Clamp(best, 0f, 1f);
+    }
+
+    static float SampleSingleMountainRangeRidge(
+        SimplexNoise n, float planetRadius, SN.Vector3 dir, MountainRangeRecipe mr, int index)
+    {
+        float freq = MathF.Max(0.0001f, mr.Frequency) * planetRadius;
+        float seedOff = (mr.Seed & 1023) * 0.27f + index * 13.3f + 5.7f;
+        float wx = dir.X * freq + seedOff;
+        float wy = dir.Y * freq - seedOff * 0.6f;
+        float wz = dir.Z * freq + seedOff * 0.4f;
+
+        if (mr.WarpStrength > 1e-4f)
+        {
+            float ws = mr.WarpStrength * 1.25f;
+            float ox = n.Noise3D(wx * 0.42f + 5.2f, wy * 0.42f, wz * 0.42f) * ws;
+            float oy = n.Noise3D(wx * 0.42f, wy * 0.42f + 9.1f, wz * 0.42f) * ws;
+            float oz = n.Noise3D(wx * 0.42f, wy * 0.42f, wz * 0.42f + 3.7f) * ws;
+            wx += ox; wy += oy; wz += oz;
+        }
+
+        // 1. Broad, sweeping mountain-belt & foothill envelope (low-frequency warped ridge belt).
+        float beltNoise = n.Noise3D(wx * 0.48f - 3.7f, wy * 0.48f + 2.1f, wz * 0.48f - 1.9f);
+        float beltRidge = SoftRidge(beltNoise, 0.055f);
+        float belt = Smooth01(0.24f, 0.86f, beltRidge);
+        if (belt <= 0.001f)
+            return 0f;
+
+        // 2. Swiss/Jordan-style eroded ridged multifractal:
+        //    Each finer octave is weighted by the lower octave's elevation so upper peaks
+        //    gain crisp secondary spurs while valleys stay broad and U-shaped.
+        int oct = Math.Clamp(mr.RidgeCount, 2, 6);
+        float sum = 0f, amp = 1f, norm = 0f, fMul = 1f;
+        float weight = 1f;
+        for (int o = 0; o < oct; o++)
+        {
+            float k = 0.028f + o * 0.012f;
+            float r = SoftRidge(n.Noise3D(wx * fMul, wy * fMul, wz * fMul), k);
+            float shaped = r * (0.65f + 0.35f * r);
+            float contrib = shaped * weight;
+            sum += contrib * amp;
+            norm += amp;
+            weight = Math.Clamp(shaped * 1.35f + 0.14f, 0.18f, 1f);
+            amp *= 0.48f;
+            fMul *= 1.98f;
+        }
+        float multifractal = norm > 1e-6f ? Math.Clamp(sum / norm, 0f, 1f) : 0f;
+
+        // 3. Blend gentle rolling foothill apron under the main alpine ridges,
+        //    with soft peak rounding to prevent single-vertex needle cones at medium LOD.
+        float foothill = Smooth01(0.06f, 0.54f, belt) * 0.24f;
+        float effSharp = 0.78f + (Math.Clamp(mr.Sharpness, 0.5f, 4.5f) - 0.5f) * 0.30f;
+        float peaks = MathF.Pow(multifractal, effSharp) * belt * 0.76f;
+        float h = Math.Clamp(foothill + peaks, 0f, 1f);
+        return Math.Clamp((h * 1.18f) / (1f + 0.18f * h), 0f, 1f);
+    }
+
+    static void SampleArchipelagoPoint(
+        SimplexNoise n, float planetRadius, SN.Vector3 dir, ArchipelagoRecipe ar, int index,
+        out float islandMask, out float heightProfile)
+    {
+        float freq = MathF.Max(0.0004f, ar.IslandScale) * planetRadius;
+        float seedOff = (ar.Seed & 1023) * 0.41f + index * 17.9f + 23.1f;
+        // Macro cluster envelope groups islands into chains rather than uniform polka dots.
+        float cluster = n.Noise3D(
+            dir.X * freq * 0.30f + seedOff,
+            dir.Y * freq * 0.30f - seedOff,
+            dir.Z * freq * 0.30f) * 0.5f + 0.5f;
+        float raw = n.Noise3D(
+            dir.X * freq + seedOff * 1.3f,
+            dir.Y * freq + seedOff * 0.5f,
+            dir.Z * freq - seedOff * 0.7f) * 0.5f + 0.5f;
+        float combined = raw * (0.64f + 0.36f * cluster);
+        float thresh = 1f - Math.Clamp(ar.Density, 0.05f, 0.95f) * 0.62f;
+
+        // Broad coastal shelf/beach transition and smooth rounded island dome (no traffic cones).
+        islandMask = Smooth01(thresh - 0.09f, thresh + 0.24f, combined);
+        if (islandMask <= 0.001f)
+        {
+            heightProfile = 0f;
+            return;
+        }
+
+        float dome = islandMask * (1.34f - 0.34f * islandMask);
+        float hillN = n.Noise3D(
+            dir.X * freq * 1.85f - seedOff * 0.4f,
+            dir.Y * freq * 1.85f + seedOff * 0.9f,
+            dir.Z * freq * 1.85f + seedOff * 0.2f) * 0.5f + 0.5f;
+        heightProfile = dome * (0.76f + 0.24f * hillN);
+
+        float atoll = Math.Clamp(ar.AtollRingBias, 0f, 1f);
+        if (atoll > 0.01f && islandMask > 0.50f)
+        {
+            float lagoon = Smooth01(0.54f, 0.90f, islandMask);
+            heightProfile *= (1f - lagoon * atoll * 0.72f);
+            // Depress lagoon landMask slightly so ocean water fills the atoll ring interior.
+            islandMask = Math.Clamp(islandMask - lagoon * atoll * 0.42f, 0f, 1f);
+        }
+    }
+
+    static float SoftRidge(float v, float k)
+    {
+        float top = MathF.Sqrt(k);
+        float d = MathF.Sqrt(v * v + k) - top;
+        float inv = 1f / MathF.Max(1e-4f, 1f - top);
+        return Math.Clamp(1f - d * inv, 0f, 1f);
+    }
+
+    static float SoftCapPositive(float x, float cap)
+    {
+        if (cap <= 1e-4f) return x;
+        float knee = cap * 0.62f;
+        if (x <= knee) return x;
+        float excess = x - knee;
+        float headroom = cap - knee;
+        return knee + headroom * excess / (headroom + excess);
+    }
+
+    static float SampleBaseContinentLand(PlanetConfig config, SN.Vector3 sphereDir, SimplexNoise? noise)
     {
         var continents = config.Continents;
         if (continents == null || continents.Length == 0)
@@ -309,6 +1159,33 @@ public static class PlanetSurfaceUtility
         return Math.Clamp(land, 0f, 1f);
     }
 
+    public static float SampleContinentLand(PlanetConfig config, SN.Vector3 sphereDir, SimplexNoise? noise = null)
+    {
+        float land = SampleBaseContinentLand(config, sphereDir, noise);
+
+        var archipelagos = config.Archipelagos;
+        if (archipelagos is { Length: > 0 })
+        {
+            noise ??= config.GeologyNoise;
+            if (noise != null)
+            {
+                for (int i = 0; i < archipelagos.Length; i++)
+                {
+                    var ar = archipelagos[i];
+                    if (ar.OceanOnly && land > 0.58f) continue;
+                    float nodeMask = SampleNodeMask(config, ar.NodeId, sphereDir, 0f);
+                    if (nodeMask <= 0.001f) continue;
+
+                    SampleArchipelagoPoint(noise, config.Radius, sphereDir, ar, i, out float islMask, out _);
+                    float archLand = islMask * 0.72f * nodeMask;
+                    if (archLand > land) land = archLand;
+                }
+            }
+        }
+
+        return Math.Clamp(land, 0f, 1f);
+    }
+
     /// <summary>
     /// True ocean basin and submerged coastal shelf up to the continent ramp
     /// (<c>Smooth01(0.50, 0.57, land)</c>) and coastal cliff base (<c>drop</c> up to 0.58).
@@ -329,6 +1206,7 @@ public static class PlanetSurfaceUtility
 
     /// <summary>
     /// 0–1 rock mask for volcano cones and calderas (kills grass splat / flora).
+    /// Full 1.0 across the entire caldera floor, inner walls, and crater rim.
     /// </summary>
     public static float SampleVolcanoRockMask(PlanetConfig config, SN.Vector3 sphereDir)
     {
@@ -347,9 +1225,20 @@ public static class PlanetSurfaceUtility
             var v = config.Volcanoes[i];
             if (!TryMatchInlandVolcano(config, n, sphereDir, v, i, out float t, out var hit))
                 continue;
-            float peak = VolcanoHeightShape(t, v.CalderaRadius, v.Radius) * hit.Inland * columnFade;
-            if (peak > best)
-                best = peak;
+            float caldera = VolcanoCalderaFraction(v.CalderaRadius, v.Radius);
+            float rock;
+            if (t <= caldera)
+            {
+                rock = hit.Inland;
+            }
+            else
+            {
+                float o = (t - caldera) / MathF.Max(1e-4f, 1f - caldera);
+                float skirtFade = 1f + (columnFade - 1f) * Smooth01(caldera, 1f, t);
+                rock = MathF.Pow(MathF.Max(0f, 1f - o), 1.35f) * hit.Inland * skirtFade;
+            }
+            if (rock > best)
+                best = rock;
         }
         return Math.Clamp(best, 0f, 1f);
     }
@@ -389,11 +1278,8 @@ public static class PlanetSurfaceUtility
         if (volcanoes == null || volcanoes.Length == 0)
             return false;
 
-        // Lake surface fraction of volcano height (floor is ~0.18, rim is 1.0).
-        const float lakePeak = 0.42f;
-        float columnFade = VolcanoColumnFade(land);
-        if (columnFade < 0.35f)
-            return false;
+        // Lake surface fraction of volcano height (flat floor is 0.22, crisp rim is 1.0).
+        const float lakePeak = 0.56f;
 
         float best = 0f;
         float bestR = 0f;
@@ -405,29 +1291,26 @@ public static class PlanetSurfaceUtility
                 continue;
 
             float caldera = VolcanoCalderaFraction(v.CalderaRadius, v.Radius);
-            if (t >= caldera * 0.88f)
+            if (t >= caldera * 0.92f)
                 continue;
 
-            float peak = VolcanoHeightShape(t, v.CalderaRadius, v.Radius);
-            if (peak >= lakePeak - 0.01f)
+            float peak = VolcanoHeightShape(t, v.CalderaRadius, v.Radius, sphereDir, n);
+            if (peak >= lakePeak - 0.005f)
                 continue;
 
-            // Flat lake: reconstruct background + constant lake height from the
-            // volcano center. Adding depth onto local crust draped lava on rims
-            // whenever cliffs or the continent shelf sheared the bowl.
-            float volcanoAdd = v.Height * peak * hit.Inland * columnFade;
+            // Exact level horizontal lava pool: constant radius from the volcano's
+            // leveled pedestal + constant lake offset. Never tilts or pokes out of hills.
             float lakeAdd = lakePeak * v.Height * hit.Inland;
-            if (lakeAdd - volcanoAdd < 0.35f)
+            float floorAdd = peak * v.Height * hit.Inland;
+            if (lakeAdd - floorAdd < 0.35f)
                 continue;
 
-            float lakeR = terrainRadius > 1f
-                ? terrainRadius - volcanoAdd + lakeAdd
-                : config.Radius + lakeAdd;
+            float lakeR = config.Radius + hit.CenterBaseHeight + lakeAdd;
 
-            if (terrainRadius > 1f && terrainRadius >= lakeR - 0.06f)
+            if (terrainRadius > 1f && terrainRadius >= lakeR - 0.05f)
                 continue;
 
-            float inner = 1f - t / MathF.Max(1e-4f, caldera * 0.88f);
+            float inner = 1f - t / MathF.Max(1e-4f, caldera * 0.92f);
             if (inner > best)
             {
                 best = inner;
@@ -436,7 +1319,7 @@ public static class PlanetSurfaceUtility
             }
         }
 
-        if (best < 0.08f)
+        if (best < 0.05f)
             return false;
         mask = Math.Clamp(best, 0f, 1f);
         lavaRadius = bestR > 1f ? bestR : config.Radius + 4f;
@@ -445,26 +1328,42 @@ public static class PlanetSurfaceUtility
     }
 
     /// <summary>
-    /// Continuous stratovolcano: rim height 1 at the caldera edge, depressed floor inside,
-    /// smooth outer skirts (no discontinuous jump that offset lava from the bowl).
+    /// Continuous stratovolcano: crisp level rim (height 1.0) at the caldera edge,
+    /// wide flat-bottomed caldera bowl (0.22) with steep inner walls inside, and
+    /// graceful concave outer flanks with subtle organic radial ridges.
     /// </summary>
-    static float VolcanoHeightShape(float t, float calderaRadius, float radius)
+    static float VolcanoHeightShape(
+        float t,
+        float calderaRadius,
+        float radius,
+        SN.Vector3 sphereDir,
+        SimplexNoise n)
     {
         float caldera = VolcanoCalderaFraction(calderaRadius, radius);
         if (t < caldera)
         {
             float u = t / MathF.Max(1e-4f, caldera);
-            // Floor 0.18 at center → 1.0 at rim (matches outer cone at the edge).
-            return 0.18f + 0.82f * (u * u);
+            // Wide flat-ish bowl floor (u <= 0.55) at 0.22, steep smooth inner wall to 1.0 at rim.
+            float wall = Smooth01(0.55f, 1f, u);
+            return 0.22f + 0.78f * wall;
         }
 
         float o = (t - caldera) / MathF.Max(1e-4f, 1f - caldera);
         float skirt = MathF.Max(0f, 1f - o);
-        return skirt * skirt;
+        float cone = MathF.Pow(skirt, 1.6f);
+
+        // Subtle organic flank ridges on mid-to-lower slopes only (zero at rim & outer edge).
+        float ridgeEnv = Smooth01(0.08f, 0.28f, o) * (1f - Smooth01(0.72f, 1f, o));
+        if (ridgeEnv > 0.001f)
+        {
+            float flankN = n.Noise3D(sphereDir.X * 18f, sphereDir.Y * 18f, sphereDir.Z * 18f);
+            cone = MathF.Max(0f, cone + flankN * 0.055f * ridgeEnv);
+        }
+        return cone;
     }
 
     static float VolcanoCalderaFraction(float calderaRadius, float radius)
-        => Math.Clamp(calderaRadius / MathF.Max(0.01f, radius), 0.14f, 0.48f);
+        => Math.Clamp(calderaRadius / MathF.Max(0.01f, radius), 0.18f, 0.46f);
 
     static float VolcanoFeatureOffset(int index, int seed)
         => 41.7f + index * 2.4f + (seed & 1023) * 0.01f;
@@ -481,14 +1380,16 @@ public static class PlanetSurfaceUtility
 
     readonly struct InlandVolcanoHit
     {
-        public InlandVolcanoHit(float inland, float centerLand)
+        public InlandVolcanoHit(float inland, float centerLand, float centerBaseHeight)
         {
             Inland = inland;
             CenterLand = centerLand;
+            CenterBaseHeight = centerBaseHeight;
         }
 
         public float Inland { get; }
         public float CenterLand { get; }
+        public float CenterBaseHeight { get; }
     }
 
     static bool TryMatchInlandVolcano(
@@ -506,14 +1407,14 @@ public static class PlanetSurfaceUtility
         float featOff = VolcanoFeatureOffset(index, v.Seed);
         if (!TryNearestInlandVolcanoFeature(
                 config, n, sphereDir, angR, v.Density, featOff, v.CalderaRadius, v.Radius,
-                out t, out var featDir))
+                out t, out var featDir, out float centerBaseHeight))
             return false;
 
         float centerLand = SampleContinentLand(config, featDir, n);
         float inland = VolcanoInlandMask(centerLand);
         if (centerLand < 0.72f || inland < 0.2f)
             return false;
-        hit = new InlandVolcanoHit(inland, centerLand);
+        hit = new InlandVolcanoHit(inland, centerLand, centerBaseHeight);
         return true;
     }
 
@@ -527,15 +1428,18 @@ public static class PlanetSurfaceUtility
         float calderaRadius,
         float volcanoRadius,
         out float t,
-        out SN.Vector3 featDir)
+        out SN.Vector3 featDir,
+        out float centerBaseHeight)
     {
         t = 1f;
         featDir = dir;
+        centerBaseHeight = 12f;
         int count = Math.Clamp((int)(12f + Math.Clamp(density, 0.05f, 1f) * 48f), 12, 36);
-        var feats = InlandVolcanoDirs(config, n, count, offset, angRadius, calderaRadius, volcanoRadius);
+        var scatter = InlandVolcanoScatter(config, n, count, offset, angRadius, calderaRadius, volcanoRadius);
+        var feats = scatter.Dirs;
+        var baseHeights = scatter.CenterBaseHeights;
         float best = 4f;
-        var bestFeat = dir;
-        bool found = false;
+        int bestIdx = -1;
         for (int i = 0; i < feats.Length; i++)
         {
             var feat = feats[i];
@@ -543,14 +1447,14 @@ public static class PlanetSurfaceUtility
             if (d < best)
             {
                 best = d;
-                bestFeat = feat;
-                found = true;
+                bestIdx = i;
             }
         }
 
-        if (!found || best > angRadius)
+        if (bestIdx < 0 || best > angRadius)
             return false;
-        featDir = bestFeat;
+        featDir = feats[bestIdx];
+        centerBaseHeight = bestIdx < baseHeights.Length ? baseHeights[bestIdx] : 12f;
         t = best / MathF.Max(1e-4f, angRadius);
         return true;
     }
@@ -572,8 +1476,10 @@ public static class PlanetSurfaceUtility
         public float CalderaRadius;
         public float VolcanoRadius;
         public float PlanetRadius;
+        public bool HasAuthoredRanges;
         public float[] Continents = Array.Empty<float>();
         public SN.Vector3[] Dirs = Array.Empty<SN.Vector3>();
+        public float[] CenterBaseHeights = Array.Empty<float>();
     }
 
     static FeatureScatter[] s_scatters = Array.Empty<FeatureScatter>();
@@ -607,8 +1513,32 @@ public static class PlanetSurfaceUtility
         return dirs;
     }
 
+    /// <summary>
+    /// Deterministic level pedestal base elevation at a volcano center.
+    /// Computed once per volcano center in <see cref="InlandVolcanoScatter"/> so
+    /// both terrain generation and <see cref="TryGetLavaLake"/> share the exact height.
+    /// </summary>
+    static float ComputeVolcanoCenterBaseHeight(PlanetConfig config, SimplexNoise n, SN.Vector3 featDir)
+    {
+        float land = SampleContinentLand(config, featDir, n);
+        float baseH = 12f;
+        if (land > 0.42f)
+        {
+            bool hasAuthoredRanges = config.MountainRanges is { Length: > 0 };
+            float legacyScale = hasAuthoredRanges ? 0.26f : 0.72f;
+            float inland = Smooth01(0.48f, 0.78f, land);
+            float r1 = SoftRidge(n.Noise3D(
+                featDir.X * 2.1f + 1.4f, featDir.Y * 2.1f, featDir.Z * 2.1f - 0.7f), 0.045f);
+            float r2 = SoftRidge(n.Noise3D(
+                featDir.X * 4.8f - 4.2f, featDir.Y * 4.8f + 2.1f, featDir.Z * 4.8f), 0.055f);
+            float ranges = r1 * (0.62f + 0.38f * r2);
+            baseH += ranges * inland * 34f * legacyScale;
+        }
+        return baseH;
+    }
+
     /// <summary>The centres from <see cref="FeatureDirs"/> whose caldera sits on the continent, in the same order.</summary>
-    static SN.Vector3[] InlandVolcanoDirs(
+    static FeatureScatter InlandVolcanoScatter(
         PlanetConfig config,
         SimplexNoise n,
         int count,
@@ -618,6 +1548,7 @@ public static class PlanetSurfaceUtility
         float volcanoRadius)
     {
         var continents = config.Continents;
+        bool hasAuthoredRanges = config.MountainRanges is { Length: > 0 };
         var sets = System.Threading.Volatile.Read(ref s_scatters);
         for (int i = 0; i < sets.Length; i++)
         {
@@ -630,19 +1561,23 @@ public static class PlanetSurfaceUtility
                 && s.CalderaRadius == calderaRadius
                 && s.VolcanoRadius == volcanoRadius
                 && s.PlanetRadius == config.Radius
+                && s.HasAuthoredRanges == hasAuthoredRanges
                 && SameContinents(s.Continents, continents))
-                return s.Dirs;
+                return s;
         }
 
         var all = FeatureDirs(n, count, offset);
         var fit = new System.Collections.Generic.List<SN.Vector3>(all.Length);
+        var baseHeights = new System.Collections.Generic.List<float>(all.Length);
         for (int i = 0; i < all.Length; i++)
         {
             if (VolcanoCenterFitsInland(config, n, all[i], angRadius, calderaRadius, volcanoRadius))
+            {
                 fit.Add(all[i]);
+                baseHeights.Add(ComputeVolcanoCenterBaseHeight(config, n, all[i]));
+            }
         }
-        var dirs = fit.ToArray();
-        PublishScatter(new FeatureScatter
+        var scatter = new FeatureScatter
         {
             Noise = n,
             Count = count,
@@ -652,10 +1587,13 @@ public static class PlanetSurfaceUtility
             CalderaRadius = calderaRadius,
             VolcanoRadius = volcanoRadius,
             PlanetRadius = config.Radius,
+            HasAuthoredRanges = hasAuthoredRanges,
             Continents = SnapshotContinents(continents),
-            Dirs = dirs
-        });
-        return dirs;
+            Dirs = fit.ToArray(),
+            CenterBaseHeights = baseHeights.ToArray()
+        };
+        PublishScatter(scatter);
+        return scatter;
     }
 
     /// <summary>Everything <see cref="SampleContinentLand"/> reads from the continent list.</summary>

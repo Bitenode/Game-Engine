@@ -933,7 +933,7 @@ public partial class InspectorPanel : UserControl
                 }
                 else
                 {
-                    SceneService.NotifyChanged();
+                SceneService.NotifyChanged();
                 }
                 RebuildForStructure(go);
             }
@@ -2856,7 +2856,7 @@ public partial class InspectorPanel : UserControl
                         SyncTree(rootGo);
 
                     if (notifyChanged)
-                        Game_Engine.Core.SceneService.NotifyChanged();
+                    Game_Engine.Core.SceneService.NotifyChanged();
                     else
                         Game_Engine.Core.SceneService.RequestFrame();
                 }
@@ -4344,25 +4344,25 @@ public partial class InspectorPanel : UserControl
                 }
                 else
                 {
-                    var jsonObj = new Dictionary<string, object>
+                var jsonObj = new Dictionary<string, object>
+                {
+                    ["name"] = matForSave.Name ?? defaultName,
+                    ["type"] = "Material",
+                    ["version"] = 1,
+                    ["shader"] = matForSave.ShaderAssetPath ?? "",
+                    ["parameters"] = new Dictionary<string, object>
                     {
-                        ["name"] = matForSave.Name ?? defaultName,
-                        ["type"] = "Material",
-                        ["version"] = 1,
-                        ["shader"] = matForSave.ShaderAssetPath ?? "",
-                        ["parameters"] = new Dictionary<string, object>
-                        {
-                            ["Tint"] = new float[] { matForSave.BaseColor.R / 255f, matForSave.BaseColor.G / 255f, matForSave.BaseColor.B / 255f, matForSave.BaseColor.A / 255f },
-                            ["Metallic"] = matForSave.Metallic,
-                            ["Roughness"] = matForSave.Roughness,
-                            ["Transparent"] = matForSave.Transparent,
-                            ["AlphaCutoff"] = matForSave.AlphaCutoff
-                        },
-                        ["textures"] = texDict
-                    };
+                        ["Tint"] = new float[] { matForSave.BaseColor.R / 255f, matForSave.BaseColor.G / 255f, matForSave.BaseColor.B / 255f, matForSave.BaseColor.A / 255f },
+                        ["Metallic"] = matForSave.Metallic,
+                        ["Roughness"] = matForSave.Roughness,
+                        ["Transparent"] = matForSave.Transparent,
+                        ["AlphaCutoff"] = matForSave.AlphaCutoff
+                    },
+                    ["textures"] = texDict
+                };
 
-                    var json = System.Text.Json.JsonSerializer.Serialize(jsonObj, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-                    File.WriteAllText(dest, json);
+                var json = System.Text.Json.JsonSerializer.Serialize(jsonObj, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(dest, json);
                 }
 
                 // Make project-relative and update MaterialPaths on the renderer

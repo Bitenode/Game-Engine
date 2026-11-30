@@ -1497,10 +1497,12 @@ namespace Game_Engine.Core
             ShaderProgram depthShader,
             ResourceCache cache,
             CascadedShadowMap csm,
-            uint defaultFB = 0)
+            uint defaultFB = 0,
+            int cascadeMask = 0xF)
         {
             for (int i = 0; i < csm.CascadeCount; i++)
             {
+                if ((cascadeMask & (1 << i)) == 0) continue;
                 var cascade = csm.Cascades[i];
                 cascade.Begin(gl);
                 gl.Viewport(0, 0, (uint)cascade.Width, (uint)cascade.Height);
@@ -5513,6 +5515,29 @@ namespace Game_Engine.Core
             atmoShader.SetVector3("uZenithTint", atmo.ZenithTint);
             atmoShader.SetVector3("uHorizonTint", atmo.HorizonTint);
 
+            //  Polar nightside aurora uniforms
+            var atmoComp = planet.Atmosphere;
+            bool auroraOn = atmoComp != null && atmoComp.EnableAurora && atmoComp.AuroraIntensity > 0.001f;
+            atmoShader.SetFloat("uAuroraEnabled", auroraOn ? 1f : 0f);
+            if (auroraOn && atmoComp != null)
+            {
+                atmoShader.SetFloat("uAuroraMinLat", Math.Clamp(atmoComp.AuroraMinLatitude, 0f, 0.98f));
+                atmoShader.SetFloat("uAuroraIntensity", Math.Clamp(atmoComp.AuroraIntensity, 0f, 2f));
+                atmoShader.SetFloat("uAuroraSpeed", MathF.Max(0.01f, atmoComp.AuroraSpeed));
+                atmoShader.SetFloat("uAuroraScale", MathF.Max(0.5f, atmoComp.AuroraCurtainScale));
+                atmoShader.SetVector3("uAuroraColorA", new SN.Vector3(atmoComp.AuroraColorAR, atmoComp.AuroraColorAG, atmoComp.AuroraColorAB));
+                atmoShader.SetVector3("uAuroraColorB", new SN.Vector3(atmoComp.AuroraColorBR, atmoComp.AuroraColorBG, atmoComp.AuroraColorBB));
+            }
+            else
+            {
+                atmoShader.SetFloat("uAuroraMinLat", 0.68f);
+                atmoShader.SetFloat("uAuroraIntensity", 0f);
+                atmoShader.SetFloat("uAuroraSpeed", 0.35f);
+                atmoShader.SetFloat("uAuroraScale", 4.5f);
+                atmoShader.SetVector3("uAuroraColorA", new SN.Vector3(0.15f, 0.95f, 0.55f));
+                atmoShader.SetVector3("uAuroraColorB", new SN.Vector3(0.45f, 0.25f, 0.95f));
+            }
+
             gl.Enable(EnableCap.Blend);
             gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
             gl.Disable(EnableCap.CullFace);
@@ -5535,6 +5560,81 @@ namespace Game_Engine.Core
                 gl.Disable(EnableCap.Blend);
                 return;
             }
+
+            gl.DepthMask(true);
+            gl.Enable(EnableCap.CullFace);
+            gl.Disable(EnableCap.Blend);
+        }
+
+        static Mesh? s_planetRingQuadMesh;
+
+        static Mesh GetOrCreatePlanetRingQuadMesh()
+        {
+            if (s_planetRingQuadMesh != null) return s_planetRingQuadMesh;
+            var verts = new[]
+            {
+                new SN.Vector3(-1f, 0f, -1f),
+                new SN.Vector3( 1f, 0f, -1f),
+                new SN.Vector3( 1f, 0f,  1f),
+                new SN.Vector3(-1f, 0f,  1f),
+            };
+            var tri = new[] { 0, 1, 2, 0, 2, 3 };
+            s_planetRingQuadMesh = new Mesh(verts, Array.Empty<int>(), tri);
+            return s_planetRingQuadMesh;
+        }
+
+        public static void RenderPlanetRings(
+            GL gl,
+            ShaderProgram ringShader,
+            ResourceCache cache,
+            in SN.Matrix4x4 view,
+            in SN.Matrix4x4 proj,
+            PlanetTerrain planet,
+            in PlanetAtmosphereRenderParams atmo,
+            SN.Vector3 camPos,
+            SN.Vector3 planetCenter)
+        {
+            if (SkipPlanetAtmosphereClouds) return;
+            if (planet.gameObject == null || !planet.IsActiveAndEnabled || planet.Config == null)
+                return;
+
+            var atmoComp = planet.Atmosphere;
+            if (atmoComp == null || !atmoComp.EnableRings || atmoComp.RingOpacity <= 0.005f)
+                return;
+
+            float planetR = MathF.Max(1f, planet.Config.EffectiveWorldRadius);
+            float innerMul = MathF.Max(1.02f, atmoComp.RingInnerRadiusMul);
+            float outerMul = MathF.Max(innerMul + 0.08f, atmoComp.RingOuterRadiusMul);
+            float outerR = planetR * outerMul;
+            float innerFrac = Math.Clamp(innerMul / outerMul, 0.05f, 0.95f);
+
+            GlobalUniforms.ForContext(gl).UpdateFrame(in view, in proj, camPos, WindSystem.Time);
+
+            float tiltRad = atmoComp.RingTiltDeg * (MathF.PI / 180f);
+            float rollRad = atmoComp.RingRollDeg * (MathF.PI / 180f);
+            var model = SN.Matrix4x4.CreateScale(outerR, 1f, outerR)
+                      * SN.Matrix4x4.CreateRotationX(tiltRad)
+                      * SN.Matrix4x4.CreateRotationZ(rollRad)
+                      * SN.Matrix4x4.CreateTranslation(planetCenter);
+
+            ringShader.Use();
+            ringShader.SetMatrix4("uModel", model);
+            ringShader.SetVector3("uPlanetCenter", planetCenter);
+            ringShader.SetFloat("uPlanetRadius", planetR);
+            ringShader.SetFloat("uInnerFrac", innerFrac);
+            ringShader.SetFloat("uBandFrequency", MathF.Max(1f, atmoComp.RingBandFrequency));
+            ringShader.SetFloat("uOpacity", Math.Clamp(atmoComp.RingOpacity, 0f, 1f));
+            ringShader.SetVector3("uRingColor", new SN.Vector3(atmoComp.RingColorR, atmoComp.RingColorG, atmoComp.RingColorB));
+            ringShader.SetVector3("uSunDir", atmo.SunDir);
+            ringShader.SetFloat("uSunIntensity", atmo.SunIntensity);
+
+            gl.Enable(EnableCap.Blend);
+            gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+            gl.Disable(EnableCap.CullFace);
+            gl.DepthMask(false);
+
+            var gpuMesh = cache.GetMesh(GetOrCreatePlanetRingQuadMesh());
+            gpuMesh.Draw();
 
             gl.DepthMask(true);
             gl.Enable(EnableCap.CullFace);

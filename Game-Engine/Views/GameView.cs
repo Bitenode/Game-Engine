@@ -544,8 +544,8 @@ namespace Game_Engine.Views
                     movedFar = d.LengthSquared() >= SHADOW_UPDATE_MOVE_THRESHOLD * SHADOW_UPDATE_MOVE_THRESHOLD;
                 }
                 bool updateShadow = !_hasShadowMap
-                    || (!lightIsPoint && res.CascadedShadow != null)
-                    || (movedFar && _shadowAccumSec >= SHADOW_UPDATE_INTERVAL_SEC)
+                    || (movedFar && _shadowAccumSec >= (res.CascadedShadow != null ? 0.16 : SHADOW_UPDATE_INTERVAL_SEC))
+                    || (!lightIsPoint && res.CascadedShadow != null && _shadowAccumSec >= 0.30)
                     || _shadowAccumSec >= 0.55;
 
                 if (updateShadow)
@@ -556,6 +556,12 @@ namespace Game_Engine.Views
                         in view, in proj, camPos, sunShineDir, lightIsPoint,
                         out shadowFBO, out shadowVP, out activeCsm);
                     _hasShadowMap = true;
+                }
+                else if (!lightIsPoint && res.CascadedShadow != null)
+                {
+                    activeCsm = res.CascadedShadow;
+                    shadowFBO = res.CascadedShadow.Cascades[0].FBO;
+                    shadowVP = res.CascadedShadow.LightVPs[0];
                 }
                 else if (res.Shadow != null)
                 {

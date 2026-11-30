@@ -168,12 +168,15 @@ public static class PlanetWholePlanetForest
         var splat0Faces = cubemap.Splat0;
         var splat1Faces = cubemap.Splat1;
 
+        var biomeMapSnap = terrain.BiomeMap;
         Task.Run(() =>
         {
             try
             {
                 BakeOnWorker(
                     state,
+                    config,
+                    biomeMapSnap,
                     res,
                     heightFaces,
                     deltaFaces,
@@ -270,6 +273,8 @@ public static class PlanetWholePlanetForest
 
     static void BakeOnWorker(
         PlanetForestState state,
+        PlanetConfig config,
+        BiomeMap? biomeMap,
         int res,
         float[][] heightFaces,
         float[][] deltaFaces,
@@ -416,6 +421,18 @@ public static class PlanetWholePlanetForest
                         continue;
 
                     var dir = CubeSphereMath.CubemapTexelDirection(face, u, v);
+                    if (config.LavaRivers is { Length: > 0 }
+                        && PlanetSurfaceUtility.SampleLavaRiverMask(config, dir, biomeMap) > 0.12f)
+                        continue;
+                    if (config.Clearings is { Length: > 0 })
+                    {
+                        float clear = PlanetSurfaceUtility.SampleClearingMask(config, dir, biomeMap, out _);
+                        if (clear > 0.01f)
+                        {
+                            prob *= 1f - clear;
+                            if (probRoll >= prob) continue;
+                        }
+                    }
                     var pos = dir * surfR;
 
                     seed = Hash32(seed ^ 0xC2B2AE35u);

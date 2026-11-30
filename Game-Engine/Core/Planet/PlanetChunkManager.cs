@@ -899,6 +899,10 @@ public sealed class PlanetChunkManager
 #if XBOX_UWP
         return 3;
 #else
+        // In Play Mode leave most CPU cores free for the game loop, rendering, and audio so
+        // background chunk builds cannot starve the main thread or trigger constant GC pauses.
+        if (SceneService.PlayMode)
+            return Math.Clamp(Environment.ProcessorCount / 3, 2, 4);
         if (!Config.EnableAdaptiveScheduling)
             return BaselineConcurrentJobs;
         int scheduleCap = Math.Max(BaselineConcurrentJobs, Config.MaxGenerationSchedulesPerUpdate);
@@ -1296,6 +1300,38 @@ public sealed class PlanetChunkManager
         if (node?.GeneratedMesh == null)
             return true;
         return node.GeneratedWaterMesh != null;
+    }
+
+    /// <summary>
+    /// True when the chunk drawn under <paramref name="sphereDir"/> has a mesh grass can sit on.
+    /// Finer LOD still cooking in prefetch must not block planting: standing inside the split
+    /// radius keeps <see cref="QuadNode.HasPrefetchChildren"/> set until every child mesh lands,
+    /// which left the carpet empty. A committed split records a visible-surface change and the
+    /// carpet reseats onto the new mesh.
+    /// </summary>
+    public bool IsSettledForVegetation(SN.Vector3 sphereDir, float distToCamWorld)
+    {
+        _ = distToCamWorld;
+        if (sphereDir.LengthSquared() < 1e-12f)
+            return false;
+        var node = FindRenderableAtDirectionExact(SN.Vector3.Normalize(sphereDir));
+        return node?.GeneratedMesh != null && !node.IsGenerating;
+    }
+
+    /// <summary>
+    /// True when the drawn chunk will not be replaced by a finer LOD. A coarse mesh can
+    /// report the wrong slope or biome; callers must not permanently reject grass there.
+    /// </summary>
+    public bool IsFinalForVegetation(SN.Vector3 sphereDir)
+    {
+        if (sphereDir.LengthSquared() < 1e-12f)
+            return false;
+        var node = FindRenderableAtDirectionExact(SN.Vector3.Normalize(sphereDir));
+        return node?.GeneratedMesh != null
+            && node.IsLeaf
+            && !node.IsGenerating
+            && !node.NeedsMeshRebuild
+            && !node.HasPrefetchChildren;
     }
 
     /// <summary>

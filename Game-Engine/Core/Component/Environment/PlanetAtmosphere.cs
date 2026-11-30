@@ -101,6 +101,32 @@ public sealed class PlanetAtmosphere : Behavior
     [Persist] public float CloudShadowColorB { get; set; } = 0.58f;
     [Persist] public int CloudStepCount { get; set; } = 16;
 
+    // ──  Polar Aurora ──
+    [Persist] public bool EnableAurora { get; set; } = false;
+    [Persist] public float AuroraMinLatitude { get; set; } = 0.68f;
+    [Persist] public float AuroraIntensity { get; set; } = 0.85f;
+    [Persist] public float AuroraAltitude { get; set; } = 140f;
+    [Persist] public float AuroraSpeed { get; set; } = 0.35f;
+    [Persist] public float AuroraCurtainScale { get; set; } = 4.5f;
+    [Persist] public float AuroraColorAR { get; set; } = 0.15f;
+    [Persist] public float AuroraColorAG { get; set; } = 0.95f;
+    [Persist] public float AuroraColorAB { get; set; } = 0.55f;
+    [Persist] public float AuroraColorBR { get; set; } = 0.45f;
+    [Persist] public float AuroraColorBG { get; set; } = 0.25f;
+    [Persist] public float AuroraColorBB { get; set; } = 0.95f;
+
+    // ──  Planetary Rings ──
+    [Persist] public bool EnableRings { get; set; } = false;
+    [Persist] public float RingInnerRadiusMul { get; set; } = 1.35f;
+    [Persist] public float RingOuterRadiusMul { get; set; } = 2.35f;
+    [Persist] public float RingTiltDeg { get; set; } = 24f;
+    [Persist] public float RingRollDeg { get; set; } = 12f;
+    [Persist] public float RingBandFrequency { get; set; } = 18f;
+    [Persist] public float RingOpacity { get; set; } = 0.72f;
+    [Persist] public float RingColorR { get; set; } = 0.86f;
+    [Persist] public float RingColorG { get; set; } = 0.80f;
+    [Persist] public float RingColorB { get; set; } = 0.70f;
+
     public SN.Vector3 CloudColor => new(
         Math.Clamp(CloudColorR, 0f, 2f),
         Math.Clamp(CloudColorG, 0f, 2f),

@@ -29,11 +29,9 @@ out vec4 FragColor;
 
 // Bounded compile-time step limits for OpenGL ES 3.0 / ANGLE compatibility.
 #if defined(TARGET_ES) || defined(TARGET_XBOX)
-const int MAX_CLOUD_STEPS = 10;
-const int SUN_SHADOW_STEPS = 1;
+const int MAX_CLOUD_STEPS = 8;
 #else
-const int MAX_CLOUD_STEPS = 24;
-const int SUN_SHADOW_STEPS = 2;
+const int MAX_CLOUD_STEPS = 16;
 #endif
 
 float hash31(vec3 p)
@@ -106,11 +104,16 @@ float henyeyGreenstein(float cosTheta, float g)
     return (1.0 - g2) / (12.5663706 * denom * sqrt(denom));
 }
 
-float sampleCloudDensity(vec3 p, float rBase, float thickness, float cw, float sw, vec3 detailWind)
+// Fast macro cumulus density (2 octaves) — used both for empty-space skipping and sun self-shadowing.
+float sampleCloudBase(vec3 p, float rBase, float thickness, float cw, float sw, out float h, out vec3 rotDir)
 {
     float r = length(p);
-    float h = (r - rBase) / thickness;
-    if (h <= 0.0 || h >= 1.0) return 0.0;
+    h = (r - rBase) / thickness;
+    if (h <= 0.0 || h >= 1.0)
+    {
+        rotDir = vec3(0.0, 1.0, 0.0);
+        return 0.0;
+    }
 
     // Flat-ish cumulus base, rounded billowing top.
     float bottomFade = smoothstep(0.0, 0.18, h);
@@ -119,28 +122,43 @@ float sampleCloudDensity(vec3 p, float rBase, float thickness, float cw, float s
 
     vec3 dir = p / max(r, 0.001);
     // True spherical longitude drift around the planet Y axis (seamless at all latitudes/scales).
-    vec3 rotDir = vec3(dir.x * cw - dir.z * sw, dir.y, dir.x * sw + dir.z * cw);
+    rotDir = vec3(dir.x * cw - dir.z * sw, dir.y, dir.x * sw + dir.z * cw);
 
     float scale = max(uCloudScale, 0.25);
     // Gentle latitude-band swirl + macro cumulus shape.
     float swirl = sin(rotDir.y * 4.5 + rotDir.x * 2.0) * 0.08;
     vec3 sampleCoord = rotDir * scale + vec3(swirl, h * 0.48, -swirl);
-    float baseN = fbm3(sampleCoord);
-
-    // Higher-frequency detail erosion (driven by uCloudDetail).
-    float detailFreq = scale * max(uCloudDetail, 0.5) * 1.45;
-    float detailN = fbm2(rotDir * detailFreq + vec3(0.0, h * 1.10, 0.0) + detailWind);
+    float baseN = fbm2(sampleCoord);
 
     float shape = baseN * heightProfile;
     float threshold = mix(0.66, 0.16, clamp(uCloudCoverage, 0.0, 1.0));
     float edge = max(0.025, uCloudSoftness * 0.30);
-    float cov = smoothstep(threshold - edge, threshold + edge, shape);
+    return smoothstep(threshold - edge, threshold + edge, shape);
+}
+
+float sampleCloudDensity(vec3 p, float rBase, float thickness, float cw, float sw, vec3 detailWind)
+{
+    float h;
+    vec3 rotDir;
+    float cov = sampleCloudBase(p, rBase, thickness, cw, sw, h, rotDir);
+    // Skip detail erosion completely in empty sky (saves >60% of noise evaluations).
     if (cov <= 0.001) return 0.0;
 
-    // Erode edges & tops for fluffy volumetric silhouettes.
-    float erosion = (1.0 - detailN) * 0.42 * (1.0 - cov * 0.55);
+    // Single-octave detail erosion only inside occupied cloud volume.
+    float scale = max(uCloudScale, 0.25);
+    float detailFreq = scale * max(uCloudDetail, 0.5) * 1.45;
+    float detailN = noise3(rotDir * detailFreq + vec3(0.0, h * 1.10, 0.0) + detailWind);
+
+    float erosion = (1.0 - detailN) * 0.40 * (1.0 - cov * 0.55);
     float density = clamp(cov - erosion, 0.0, 1.0);
     return density * max(uCloudDensity, 0.0);
+}
+
+float sampleCloudShadow(vec3 p, float rBase, float thickness, float cw, float sw)
+{
+    float h;
+    vec3 rotDir;
+    return sampleCloudBase(p, rBase, thickness, cw, sw, h, rotDir) * max(uCloudDensity, 0.0);
 }
 
 void main()
@@ -221,7 +239,9 @@ void main()
     if (marchDist <= 0.01)
         discard;
 
-    int steps = clamp(uCloudStepCount, 4, MAX_CLOUD_STEPS);
+    // Ground view fills the sky. 8 steps is enough; 16 was a large slice of the 30 ms render.
+    int maxStepsForView = (camR <= rTop) ? 8 : min(MAX_CLOUD_STEPS, 12);
+    int steps = clamp(uCloudStepCount, 4, maxStepsForView);
     float stepLen = marchDist / float(steps);
 
     // Interleaved Gradient Noise jitter eliminates volumetric slicing artifacts.
@@ -240,8 +260,7 @@ void main()
     float phase = (hgForward * 0.72 + hgBack * 0.18) * 3.2;
 
     float extScale = 2.6 / max(thickness, 1.0);
-    float sunStep1 = thickness * 0.28;
-    float sunStep2 = thickness * 0.72;
+    float sunStep1 = thickness * 0.38;
 
     vec3 accumLight = vec3(0.0);
     float transmittance = 1.0;
@@ -254,20 +273,14 @@ void main()
         vec3 p = ro + rd * t;
 
         float dens = sampleCloudDensity(p, rBase, thickness, cw, sw, detailWind);
-        if (dens > 0.002)
+        if (dens > 0.003)
         {
             float r = length(p);
             float h = clamp((r - rBase) / thickness, 0.0, 1.0);
             vec3 radialDir = p / max(r, 0.001);
 
-            // Sun-direction self-shadowing (1 step ES / 2 steps Desktop).
-            float sunDens = sampleCloudDensity(p + L * sunStep1, rBase, thickness, cw, sw, detailWind);
-            float sunOpticalDepth = sunDens * 0.55;
-            if (SUN_SHADOW_STEPS > 1)
-            {
-                float sunDens2 = sampleCloudDensity(p + L * sunStep2, rBase, thickness, cw, sw, detailWind);
-                sunOpticalDepth += sunDens2 * 0.45;
-            }
+            // Fast single-step base-shape sun self-shadowing (soft transmittance needs no high-freq erosion).
+            float sunOpticalDepth = sampleCloudShadow(p + L * sunStep1, rBase, thickness, cw, sw) * 0.90;
 
             // Beer-Lambert direct transmittance + soft multiple-scattering floor.
             float directTrans = exp(-sunOpticalDepth * 1.85);
@@ -299,7 +312,7 @@ void main()
             accumLight += transmittance * lit * stepAlpha;
             transmittance *= stepTrans;
 
-            if (transmittance < 0.02)
+            if (transmittance < 0.03)
                 break;
         }
     }

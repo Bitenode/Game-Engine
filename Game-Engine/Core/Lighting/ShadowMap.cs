@@ -117,9 +117,39 @@ public sealed class CascadedShadowMap : IDisposable
     /// <summary>Maximum shadow distance in world units (clamps far camera planes such as planets).</summary>
     public float MaxShadowDistance { get; set; } = 160f;
 
+    /// <summary>Bitmask of cascades rendered at least once so far.</summary>
+    public int InitializedCascadeMask { get; private set; }
+
+    int _staggerFrame;
+
+    /// <summary>
+    /// Pick which cascades to update this frame: always updates all cascades until initialized,
+    /// then updates cascade 0 every pass and staggers cascades 1..3 so only 2 cascades render per frame
+    /// (cutting shadow pass cost in half while keeping each cascade's LightVP matched to its depth map).
+    /// </summary>
+    public int NextStaggeredCascadeMask(bool forceAll = false)
+    {
+        int fullMask = (1 << CascadeCount) - 1;
+        if (forceAll || (InitializedCascadeMask & fullMask) != fullMask || CascadeCount <= 2)
+        {
+            InitializedCascadeMask |= fullMask;
+            return fullMask;
+        }
+        int step = _staggerFrame++;
+        // Cascade 0 every pass; alternate cascade 1 with cascades 2/3 (2 cascades per pass).
+        int mask = 1;
+        if ((step & 1) == 0)
+            mask |= 1 << 1;
+        else
+            mask |= ((step & 2) == 0) ? (1 << 2) : (1 << Math.Min(3, CascadeCount - 1));
+        return mask & fullMask;
+    }
+
     /// <summary>
     /// Compute cascade split distances and per-cascade light VP matrices.
     /// Uses a practical split scheme (logarithmic + linear blend) and light-space texel snapping.
+    /// Only cascades whose bit is set in <paramref name="cascadeMask"/> have their <see cref="LightVPs"/>
+    /// updated, keeping untouched cascades aligned with their previously rendered depth maps.
     /// </summary>
     public void Update(
         SN.Vector3 lightDir,
@@ -127,7 +157,8 @@ public sealed class CascadedShadowMap : IDisposable
         in SN.Matrix4x4 cameraProj,
         float cameraNear,
         float cameraFar,
-        float splitLambda = 0.75f)
+        float splitLambda = 0.75f,
+        int cascadeMask = 0xF)
     {
         float nearClip = MathF.Max(cameraNear, 0.05f);
         float maxDist = MathF.Min(MathF.Max(cameraFar, nearClip + 1f), MathF.Max(MaxShadowDistance, nearClip + 10f));
@@ -162,6 +193,9 @@ public sealed class CascadedShadowMap : IDisposable
 
         for (int i = 0; i < CascadeCount; i++)
         {
+            if ((cascadeMask & (1 << i)) == 0)
+                continue;
+
             float near = i == 0 ? nearClip : SplitDistances[i - 1];
             float far = SplitDistances[i];
 

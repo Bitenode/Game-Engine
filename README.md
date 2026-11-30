@@ -18,7 +18,7 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 ### Rendering
 - **Real-Time 3D Rendering** — Forward & Deferred Cook-Torrance GGX PBR pipelines with 4-cascade texel-snapped CSM shadows, real-time 6-face `ReflectionProbe` cubemap IBL, frustum culling, multi-level LOD, and full Editor ↔ `Engine.Player` rendering parity
 - **Shader Graph v2** — Visual node editor with **GPU live preview** (`ShaderPreviewControl`), compiling to unified **Surface** `.shader` assets (Forward + deferred GBuffer + shadow passes)
-- **Custom Shaders** — `Surface { surf(...) }` or explicit `VERTEX`/`FRAGMENT` `.shader` files, `MaterialPropertyBag` Inspector properties, hot-reload; modular **47 embedded GLSL** modules under `Core/Rendering/Shaders/`
+- **Custom Shaders** — `Surface { surf(...) }` or explicit `VERTEX`/`FRAGMENT` `.shader` files, `MaterialPropertyBag` Inspector properties, hot-reload; modular **51 embedded GLSL** modules under `Core/Rendering/Shaders/`
 - **Water Rendering** — Gerstner wave displacement, Fresnel-based transparency, foam, and underwater post-processing effects
 - **Particle System** — Billboard, streak, and flame particle looks with emission shapes (Sphere, Cone, Box), sub-emitters, and presets (Fire, Smoke, Sparks, Rain, Snow, Dust)
 - **Decal Projection** — Runtime decal rendering on surfaces with lifetime, fade-out, and projection modes (Forward, Up, Down)
@@ -28,7 +28,7 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 
 ### World Building
 - **Terrain System** — Heightmap terrain with 10 sculpting/painting tools, splatmaps (up to 8 layers), chunking, tunable per-chunk LOD (optional hysteresis), optional **`.terrain.bin`** assets, **`TerrainStreamer`** for camera-centered tile streaming, tree painting, and O(1) heightmap collision
-- **Planet System** — Cube-sphere worlds with height-cubemap crust, crust-band caves, biome graph authoring (volcanoes, lava lakes, coastal cliffs, fauna/scatter/life output ports, underwater life), async scene-load baking, chunk LOD streaming, GPU grass and **GPU-instanced scatter rocks** (`PlanetScatterRenderer`, 512 Xbox / 1024+ desktop cap), expanded fauna/table placement and vegetation streaming, prop/point-lighting on curved surfaces, smoother player stand on LOD seams, play-mode post-process spawn, and vegetation/weather runtime ([docs](Game-Engine/Docs/13_Planet_System.md))
+- **Planet System** — Cube-sphere worlds with height-cubemap crust, crust-band caves, and a **68-node biome graph** (`BiomeNodeRegistry`) compiling `CompiledScalarGraph` runtime masks plus life/scatter/fauna/landmark/clearing/audio tables; hydrology (coral reefs, geysers, lava rivers), aurora + **planetary rings** passes, `PlanetPhysics` zone gravity/drag/jump, async scene-load baking, chunk LOD streaming, GPU grass and **GPU-instanced scatter rocks** (`PlanetScatterRenderer`, 512 Xbox / 1024+ desktop cap), `PlanetAmbientAudio`, expanded fauna/table placement and vegetation streaming, prop/point-lighting on curved surfaces, smoother player stand on LOD seams, play-mode post-process spawn, and vegetation/weather runtime ([docs](Game-Engine/Docs/13_Planet_System.md))
 - **3D Model Import** — FBX, OBJ, DAE (and glTF where Assimp supports it) via AssimpNet with automatic material extraction, skeleton building, loose FBX animation clips, and FBX pivot-aware bone animation import; shipped **StarterCharacter** learning asset with Idle/Walk/Run/Wave
 - **2D Support** — Camera2D with pixel-perfect rendering, SpriteRenderer, Tilemap with sparse storage and per-tile collision
 - **Navigation** — NavMeshAgent with A* pathfinding, navmesh baking from scene geometry, obstacle avoidance, and auto-repath
@@ -121,7 +121,7 @@ Documentation for the engine and editor is in `Game-Engine/Docs/`:
 | [10 — Model Import & Assets](Game-Engine/Docs/10_Model_Import_And_Assets.md) | 3D model import, animation import, skeletal meshes, primitives, asset pipeline |
 | [11 — UIX Framework](Game-Engine/Docs/11_UIX_Framework.md) | Declarative UI framework, 21 widget types, WindowKit, builder API, custom tool windows |
 | [12 — Build Settings](Game-Engine/Docs/12_Build_Settings.md) | Solution structure, desktop/Xbox/Android hosts, PlayerBootstrap, asset staging, ANGLE/OpenGL setup |
-| [13 — Planet System](Game-Engine/Docs/13_Planet_System.md) | Height cubemap crust, biome graph, volcanoes/lava, coastal cliffs, async scene load, play/editor chunk LOD, post-process spawn |
+| [13 — Planet System](Game-Engine/Docs/13_Planet_System.md) | Height cubemap crust, expanded biome graph (scalar masks, landmarks, rings/aurora, PlanetPhysics), async scene load, play/editor chunk LOD, post-process spawn |
 | [14 — Visual Blueprints](Game-Engine/Docs/14_Visual_Blueprints.md) | `.blueprint` graphs (typed pins, variables, functions), Visual Blueprint component, EventBus |
 
 ---

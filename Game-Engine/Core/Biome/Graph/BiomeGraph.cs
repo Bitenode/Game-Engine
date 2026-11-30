@@ -71,11 +71,23 @@ public sealed class BiomeGraphResult
     public PlanetRecipe Recipe { get; set; } = new();
 
     // Recipe list aliases (same arrays live on Recipe)
+    public CompiledScalarGraph? ScalarGraph { get => Recipe.ScalarGraph; set => Recipe.ScalarGraph = value; }
+    public int HeightProgramSlot { get => Recipe.HeightProgramSlot; set => Recipe.HeightProgramSlot = value; }
+    public Dictionary<string, int> NodeMaskSlots { get => Recipe.NodeMaskSlots; set => Recipe.NodeMaskSlots = value; }
+
     public ContinentRecipe[] Continents { get => Recipe.Continents; set => Recipe.Continents = value; }
     public CraterRecipe[] Craters { get => Recipe.Craters; set => Recipe.Craters = value; }
     public VolcanoRecipe[] Volcanoes { get => Recipe.Volcanoes; set => Recipe.Volcanoes = value; }
     public CliffRecipe[] Cliffs { get => Recipe.Cliffs; set => Recipe.Cliffs = value; }
     public DomainWarpRecipe[] DomainWarps { get => Recipe.DomainWarps; set => Recipe.DomainWarps = value; }
+    public MountainRangeRecipe[] MountainRanges { get => Recipe.MountainRanges; set => Recipe.MountainRanges = value; }
+    public CanyonRecipe[] Canyons { get => Recipe.Canyons; set => Recipe.Canyons = value; }
+    public PlateauRecipe[] Plateaus { get => Recipe.Plateaus; set => Recipe.Plateaus = value; }
+    public TerraceRecipe[] Terraces { get => Recipe.Terraces; set => Recipe.Terraces = value; }
+    public ArchipelagoRecipe[] Archipelagos { get => Recipe.Archipelagos; set => Recipe.Archipelagos = value; }
+    public SandDunesRecipe[] SandDunes { get => Recipe.SandDunes; set => Recipe.SandDunes = value; }
+    public GlacierRecipe[] Glaciers { get => Recipe.Glaciers; set => Recipe.Glaciers = value; }
+    public TectonicPlatesRecipe[] TectonicPlates { get => Recipe.TectonicPlates; set => Recipe.TectonicPlates = value; }
     public ClimateNodeRecipe[] ClimateNodes { get => Recipe.ClimateNodes; set => Recipe.ClimateNodes = value; }
     public RainShadowRecipe[] RainShadows { get => Recipe.RainShadows; set => Recipe.RainShadows = value; }
     public SeasonRecipe[] Seasons { get => Recipe.Seasons; set => Recipe.Seasons = value; }
@@ -90,6 +102,19 @@ public sealed class BiomeGraphResult
     public CloudLayerRecipe[] CloudLayers { get => Recipe.CloudLayers; set => Recipe.CloudLayers = value; }
     public IceSheetRecipe[] IceSheets { get => Recipe.IceSheets; set => Recipe.IceSheets = value; }
     public WetlandRecipe[] Wetlands { get => Recipe.Wetlands; set => Recipe.Wetlands = value; }
+    public WaterfallSpringRecipe[] WaterfallSprings { get => Recipe.WaterfallSprings; set => Recipe.WaterfallSprings = value; }
+    public GeyserRecipe[] Geysers { get => Recipe.Geysers; set => Recipe.Geysers = value; }
+    public LavaRiverRecipe[] LavaRivers { get => Recipe.LavaRivers; set => Recipe.LavaRivers = value; }
+    public CoralReefRecipe[] CoralReefs { get => Recipe.CoralReefs; set => Recipe.CoralReefs = value; }
+    public CaveBiomeRecipe[] CaveBiomes { get => Recipe.CaveBiomes; set => Recipe.CaveBiomes = value; }
+    public EcotoneRecipe[] Ecotones { get => Recipe.Ecotones; set => Recipe.Ecotones = value; }
+    public LandmarkPoiRecipe[] LandmarkPois { get => Recipe.LandmarkPois; set => Recipe.LandmarkPois = value; }
+    public ClearingRecipe[] Clearings { get => Recipe.Clearings; set => Recipe.Clearings = value; }
+    public SnowDriftRecipe[] SnowDrifts { get => Recipe.SnowDrifts; set => Recipe.SnowDrifts = value; }
+    public PlanetaryRingsRecipe[] PlanetaryRings { get => Recipe.PlanetaryRings; set => Recipe.PlanetaryRings = value; }
+    public AuroraRecipe[] Auroras { get => Recipe.Auroras; set => Recipe.Auroras = value; }
+    public PlanetPhysicsRecipe[] PlanetPhysics { get => Recipe.PlanetPhysics; set => Recipe.PlanetPhysics = value; }
+    public AmbientSoundscapeRecipe[] AmbientSoundscapes { get => Recipe.AmbientSoundscapes; set => Recipe.AmbientSoundscapes = value; }
 
     /// <summary>Stable hash of compiled recipe for chunk cache keys.</summary>
     public ulong RecipeHash { get; set; }
@@ -284,10 +309,18 @@ public sealed class BiomeGraph
 
         foreach (var node in Nodes)
         {
-            if (node is not BiomeSelectNode select) continue;
-            bool used = select.Outputs.Any(op => Connections.Any(c => c.From == op));
-            if (!used)
-                warnings.Add("Error: BiomeSelect is dangling — connect BiomeIndex to Output.Climate.");
+            if (node is BiomeSelectNode select)
+            {
+                bool used = select.Outputs.Any(op => Connections.Any(c => c.From == op));
+                if (!used)
+                    warnings.Add("Error: BiomeSelect is dangling — connect BiomeIndex to Output.Climate.");
+            }
+            else if (node is BiomeGraphMergeNode merge && reachable.Contains(merge.Id))
+            {
+                bool anyIn = merge.Inputs.Any(p => p.Connection != null);
+                if (!anyIn)
+                    warnings.Add($"GraphMerge '{merge.Name}' ({merge.Channel}) has no connected inputs.");
+            }
         }
 
         return warnings;
@@ -334,7 +367,14 @@ public sealed class BiomeGraph
         CompileLayers(result, output, in ctx, cache);
         CompileOutputHooks(result, output, in ctx, cache);
         CompileWater(result, output);
-        CompileFeatureTables(result);
+        CompileFeatureTables(result, in ctx, cache);
+        result.Recipe.ScalarGraph = CompiledScalarGraph.Compile(
+            this,
+            out int heightProgramSlot,
+            out var nodeMaskSlots,
+            ctx.Seed);
+        result.Recipe.HeightProgramSlot = heightProgramSlot;
+        result.Recipe.NodeMaskSlots = nodeMaskSlots;
         FillRecipe(result);
         result.RecipeHash = ComputeRecipeHash(result);
         return result;
@@ -424,6 +464,7 @@ public sealed class BiomeGraph
 
         var climatePort = output.FindInput("Climate");
         var select = climatePort?.Connection?.Owner as BiomeSelectNode
+                     ?? (climatePort?.Connection != null ? FindUpstream<BiomeSelectNode>(climatePort) : null)
                      ?? Nodes.OfType<BiomeSelectNode>().FirstOrDefault();
         if (select == null) return;
 
@@ -602,17 +643,25 @@ public sealed class BiomeGraph
         dest.NodeType = p.Connection.Owner.GetType().Name;
         dest.NodeName = p.Connection.Owner.Name;
         dest.PortName = p.Connection.Name;
-        dest.EvaluatedValue = EvaluateFloat(p, in ctx, cache);
+        dest.EvaluatedValue = Math.Clamp(EvaluateFloat(p, in ctx, cache), 0f, 2f);
         setHint(dest.EvaluatedValue);
     }
 
-    void CompileFeatureTables(BiomeGraphResult result)
+    void CompileFeatureTables(BiomeGraphResult result, in BiomeEvalContext ctx, Dictionary<string, float> cache)
     {
         var continents = new List<ContinentRecipe>();
         var craters = new List<CraterRecipe>();
         var volcanoes = new List<VolcanoRecipe>();
         var cliffs = new List<CliffRecipe>();
         var warps = new List<DomainWarpRecipe>();
+        var mountains = new List<MountainRangeRecipe>();
+        var canyons = new List<CanyonRecipe>();
+        var plateaus = new List<PlateauRecipe>();
+        var terraces = new List<TerraceRecipe>();
+        var archipelagos = new List<ArchipelagoRecipe>();
+        var sandDunes = new List<SandDunesRecipe>();
+        var glaciers = new List<GlacierRecipe>();
+        var tectonicPlates = new List<TectonicPlatesRecipe>();
         var climates = new List<ClimateNodeRecipe>();
         var rainShadows = new List<RainShadowRecipe>();
         var seasons = new List<SeasonRecipe>();
@@ -627,6 +676,19 @@ public sealed class BiomeGraph
         var clouds = new List<CloudLayerRecipe>();
         var ice = new List<IceSheetRecipe>();
         var wetlands = new List<WetlandRecipe>();
+        var waterfallSprings = new List<WaterfallSpringRecipe>();
+        var geysers = new List<GeyserRecipe>();
+        var lavaRivers = new List<LavaRiverRecipe>();
+        var coralReefs = new List<CoralReefRecipe>();
+        var caveBiomes = new List<CaveBiomeRecipe>();
+        var ecotones = new List<EcotoneRecipe>();
+        var landmarkPois = new List<LandmarkPoiRecipe>();
+        var clearings = new List<ClearingRecipe>();
+        var snowDrifts = new List<SnowDriftRecipe>();
+        var planetaryRings = new List<PlanetaryRingsRecipe>();
+        var auroras = new List<AuroraRecipe>();
+        var planetPhysics = new List<PlanetPhysicsRecipe>();
+        var ambientSoundscapes = new List<AmbientSoundscapeRecipe>();
 
         foreach (var node in Nodes)
         {
@@ -668,6 +730,76 @@ public sealed class BiomeGraph
                     {
                         NodeId = n.Id, Strength = n.Strength,
                         Frequency = n.Frequency, Octaves = n.Octaves, Seed = n.Seed
+                    });
+                    break;
+                case BiomeMountainRangeNode n:
+                    mountains.Add(new MountainRangeRecipe
+                    {
+                        NodeId = n.Id,
+                        Height = n.Inputs.Count > 1 && n.Inputs[1].Connection != null
+                            ? EvaluateFloat(n.Inputs[1], in ctx, cache) : n.Height,
+                        Frequency = n.Frequency, Sharpness = n.Sharpness,
+                        WarpStrength = n.WarpStrength, RidgeCount = n.RidgeCount, Seed = n.Seed
+                    });
+                    break;
+                case BiomeCanyonNode n:
+                    canyons.Add(new CanyonRecipe
+                    {
+                        NodeId = n.Id,
+                        Depth = n.Inputs.Count > 1 && n.Inputs[1].Connection != null
+                            ? EvaluateFloat(n.Inputs[1], in ctx, cache) : n.Depth,
+                        Width = n.Width, WallSteepness = n.WallSteepness,
+                        Frequency = n.Frequency, Meander = n.Meander,
+                        TerraceSteps = n.TerraceSteps, Seed = n.Seed
+                    });
+                    break;
+                case BiomePlateauNode n:
+                    plateaus.Add(new PlateauRecipe
+                    {
+                        NodeId = n.Id,
+                        Height = n.Inputs.Count > 1 && n.Inputs[1].Connection != null
+                            ? EvaluateFloat(n.Inputs[1], in ctx, cache) : n.Height,
+                        TopFlatness = n.TopFlatness, RimSteepness = n.RimSteepness,
+                        Frequency = n.Frequency, Threshold = n.Threshold, Seed = n.Seed
+                    });
+                    break;
+                case BiomeTerraceNode n:
+                    terraces.Add(new TerraceRecipe
+                    {
+                        NodeId = n.Id, StepCount = n.StepCount, Sharpness = n.Sharpness,
+                        MinAltitude = n.MinAltitude, MaxAltitude = n.MaxAltitude, Strength = n.Strength
+                    });
+                    break;
+                case BiomeArchipelagoNode n:
+                    archipelagos.Add(new ArchipelagoRecipe
+                    {
+                        NodeId = n.Id, IslandScale = n.IslandScale, Density = n.Density,
+                        MaxHeight = n.MaxHeight, AtollRingBias = n.AtollRingBias,
+                        OceanOnly = n.OceanOnly, Seed = n.Seed
+                    });
+                    break;
+                case BiomeSandDunesNode n:
+                    sandDunes.Add(new SandDunesRecipe
+                    {
+                        NodeId = n.Id, Amplitude = n.Amplitude, Wavelength = n.Wavelength,
+                        WindDirectionDeg = n.WindDirectionDeg, Asymmetry = n.Asymmetry,
+                        TargetBiome = n.TargetBiome, Seed = n.Seed
+                    });
+                    break;
+                case BiomeGlacierNode n:
+                    glaciers.Add(new GlacierRecipe
+                    {
+                        NodeId = n.Id, Depth = n.Depth, Width = n.Width,
+                        Frequency = n.Frequency, MinLatitude = n.MinLatitude,
+                        FjordCarveDepth = n.FjordCarveDepth, IceBias = n.IceBias, Seed = n.Seed
+                    });
+                    break;
+                case BiomeTectonicPlatesNode n:
+                    tectonicPlates.Add(new TectonicPlatesRecipe
+                    {
+                        NodeId = n.Id, PlateCount = n.PlateCount, BoundaryWidth = n.BoundaryWidth,
+                        UpliftHeight = n.UpliftHeight, TrenchDepth = n.TrenchDepth,
+                        Jitter = n.Jitter, Seed = n.Seed
                     });
                     break;
                 case BiomeClimateNode n:
@@ -794,6 +926,123 @@ public sealed class BiomeGraph
                         TargetBiome = n.TargetBiome
                     });
                     break;
+                case BiomeWaterfallSpringNode n:
+                    waterfallSprings.Add(new WaterfallSpringRecipe
+                    {
+                        NodeId = n.Id, MinAltitude = n.MinAltitude, SpringDensity = n.SpringDensity,
+                        ChannelWidth = n.ChannelWidth, PlungePoolDepth = n.PlungePoolDepth,
+                        MistIntensity = n.MistIntensity, Seed = n.Seed
+                    });
+                    break;
+                case BiomeGeyserNode n:
+                    geysers.Add(new GeyserRecipe
+                    {
+                        NodeId = n.Id, Density = n.Density, BasinRadius = n.BasinRadius,
+                        PoolDepth = n.PoolDepth, EruptionIntervalSec = n.EruptionIntervalSec,
+                        PlumeHeight = n.PlumeHeight, TargetBiome = n.TargetBiome, Seed = n.Seed
+                    });
+                    break;
+                case BiomeLavaRiverNode n:
+                    lavaRivers.Add(new LavaRiverRecipe
+                    {
+                        NodeId = n.Id,
+                        Width = n.Inputs.Count > 1 && n.Inputs[1].Connection != null
+                            ? EvaluateFloat(n.Inputs[1], in ctx, cache) : n.Width,
+                        Depth = n.Depth, Frequency = n.Frequency, Meander = n.Meander,
+                        TargetBiome = n.TargetBiome, BankCharWidth = n.BankCharWidth, Seed = n.Seed
+                    });
+                    break;
+                case BiomeCoralReefNode n:
+                    coralReefs.Add(new CoralReefRecipe
+                    {
+                        NodeId = n.Id, MinDepth = n.MinDepth, MaxDepth = n.MaxDepth,
+                        ShelfRaise = n.ShelfRaise, CoralDensity = n.CoralDensity,
+                        FishBoost = n.FishBoost, ShallowTintR = n.ShallowTintR,
+                        ShallowTintG = n.ShallowTintG, ShallowTintB = n.ShallowTintB,
+                        ProfileId = n.ProfileId, Seed = n.Seed
+                    });
+                    break;
+                case BiomeCaveBiomeNode n:
+                    caveBiomes.Add(new CaveBiomeRecipe
+                    {
+                        NodeId = n.Id, CaveBiomeName = n.CaveBiomeName,
+                        MinDepth = n.MinDepth, MaxDepth = n.MaxDepth,
+                        CavernScale = n.CavernScale, TunnelFrequency = n.TunnelFrequency,
+                        Openness = n.Openness, TargetSurfaceBiome = n.TargetSurfaceBiome,
+                        ResourceVeinBoost = n.ResourceVeinBoost, Seed = n.Seed
+                    });
+                    break;
+                case BiomeEcotoneNode n:
+                    ecotones.Add(new EcotoneRecipe
+                    {
+                        NodeId = n.Id, BiomeA = n.BiomeA, BiomeB = n.BiomeB,
+                        TransitionWidth = n.TransitionWidth, EdgeNoiseAmp = n.EdgeNoiseAmp,
+                        BlendSharpness = n.BlendSharpness
+                    });
+                    break;
+                case BiomeLandmarkPoiNode n:
+                    landmarkPois.Add(new LandmarkPoiRecipe
+                    {
+                        NodeId = n.Id, PoiId = n.PoiId, PrefabPath = n.PrefabPath,
+                        TargetBiome = n.TargetBiome, MinSpacing = n.MinSpacing,
+                        MaxCount = n.MaxCount, FlattenRadius = n.FlattenRadius,
+                        Scale = n.Scale, AlignToNormal = n.AlignToNormal,
+                        MinSlope = n.MinSlope, MaxSlope = n.MaxSlope, Seed = n.Seed
+                    });
+                    break;
+                case BiomeClearingNode n:
+                    clearings.Add(new ClearingRecipe
+                    {
+                        NodeId = n.Id, TargetBiome = n.TargetBiome, Frequency = n.Frequency,
+                        ClearingSize = n.ClearingSize, EdgeSoftness = n.EdgeSoftness,
+                        KeepGrass = n.KeepGrass, Seed = n.Seed
+                    });
+                    break;
+                case BiomeSnowDriftNode n:
+                    snowDrifts.Add(new SnowDriftRecipe
+                    {
+                        NodeId = n.Id, SnowLineAltitude = n.SnowLineAltitude,
+                        MaxSlopeDeg = n.MaxSlopeDeg, DriftDepth = n.DriftDepth,
+                        WindDirectionDeg = n.WindDirectionDeg, Frequency = n.Frequency,
+                        Seed = n.Seed
+                    });
+                    break;
+                case BiomePlanetaryRingsNode n:
+                    planetaryRings.Add(new PlanetaryRingsRecipe
+                    {
+                        NodeId = n.Id, InnerRadiusMul = n.InnerRadiusMul,
+                        OuterRadiusMul = n.OuterRadiusMul, TiltDeg = n.TiltDeg,
+                        RollDeg = n.RollDeg, BandFrequency = n.BandFrequency,
+                        Opacity = n.Opacity, ColorR = n.ColorR, ColorG = n.ColorG, ColorB = n.ColorB
+                    });
+                    break;
+                case BiomeAuroraNode n:
+                    auroras.Add(new AuroraRecipe
+                    {
+                        NodeId = n.Id, MinLatitude = n.MinLatitude, Intensity = n.Intensity,
+                        Altitude = n.Altitude, Speed = n.Speed, CurtainScale = n.CurtainScale,
+                        ColorAR = n.ColorAR, ColorAG = n.ColorAG, ColorAB = n.ColorAB,
+                        ColorBR = n.ColorBR, ColorBG = n.ColorBG, ColorBB = n.ColorBB
+                    });
+                    break;
+                case BiomePlanetPhysicsNode n:
+                    planetPhysics.Add(new PlanetPhysicsRecipe
+                    {
+                        NodeId = n.Id, SurfaceGravity = n.SurfaceGravity,
+                        AirDragMultiplier = n.AirDragMultiplier, JumpHeightScale = n.JumpHeightScale,
+                        ZoneMinAltitude = n.ZoneMinAltitude, ZoneMaxAltitude = n.ZoneMaxAltitude,
+                        TargetBiome = n.TargetBiome
+                    });
+                    break;
+                case BiomeAmbientSoundscapeNode n:
+                    ambientSoundscapes.Add(new AmbientSoundscapeRecipe
+                    {
+                        NodeId = n.Id, TargetBiome = n.TargetBiome,
+                        DayClipPath = n.DayClipPath, NightClipPath = n.NightClipPath,
+                        UnderwaterClipPath = n.UnderwaterClipPath,
+                        Volume = n.Volume, CrossfadeSeconds = n.CrossfadeSeconds
+                    });
+                    break;
             }
         }
 
@@ -802,6 +1051,14 @@ public sealed class BiomeGraph
         result.Volcanoes = volcanoes.ToArray();
         result.Cliffs = cliffs.ToArray();
         result.DomainWarps = warps.ToArray();
+        result.MountainRanges = mountains.ToArray();
+        result.Canyons = canyons.ToArray();
+        result.Plateaus = plateaus.ToArray();
+        result.Terraces = terraces.ToArray();
+        result.Archipelagos = archipelagos.ToArray();
+        result.SandDunes = sandDunes.ToArray();
+        result.Glaciers = glaciers.ToArray();
+        result.TectonicPlates = tectonicPlates.ToArray();
         result.ClimateNodes = climates.ToArray();
         result.RainShadows = rainShadows.ToArray();
         result.Seasons = seasons.ToArray();
@@ -816,6 +1073,19 @@ public sealed class BiomeGraph
         result.CloudLayers = clouds.ToArray();
         result.IceSheets = ice.ToArray();
         result.Wetlands = wetlands.ToArray();
+        result.WaterfallSprings = waterfallSprings.ToArray();
+        result.Geysers = geysers.ToArray();
+        result.LavaRivers = lavaRivers.ToArray();
+        result.CoralReefs = coralReefs.ToArray();
+        result.CaveBiomes = caveBiomes.ToArray();
+        result.Ecotones = ecotones.ToArray();
+        result.LandmarkPois = landmarkPois.ToArray();
+        result.Clearings = clearings.ToArray();
+        result.SnowDrifts = snowDrifts.ToArray();
+        result.PlanetaryRings = planetaryRings.ToArray();
+        result.Auroras = auroras.ToArray();
+        result.PlanetPhysics = planetPhysics.ToArray();
+        result.AmbientSoundscapes = ambientSoundscapes.ToArray();
 
         ApplyWeatherProfilesToLayers(result.Layers, weather);
     }
@@ -1012,6 +1282,7 @@ public sealed class BiomeGraph
             h *= 1099511628211UL;
         }
         void MixF(float f) => Mix((ulong)BitConverter.SingleToInt32Bits(f));
+        void MixB(bool b) => Mix(b ? 1UL : 0UL);
         void MixS(string? s)
         {
             if (string.IsNullOrEmpty(s)) { Mix(0); return; }
@@ -1022,12 +1293,33 @@ public sealed class BiomeGraph
         MixF(r.NoiseFrequency);
         Mix((ulong)r.NoiseOctaves);
         MixS(r.NoiseMode);
-        Mix(r.EnableCaves ? 1UL : 0UL);
+        MixB(r.EnableCaves);
         MixF(r.CaveFrequency);
         MixF(r.CaveThreshold);
         MixF(r.TemperatureLatWeight);
+        MixF(r.TemperatureNoiseWeight);
         MixF(r.MoistureNoiseScale);
-        Mix(r.UseBiomeSelect ? 1UL : 0UL);
+        MixB(r.UseBiomeSelect);
+        MixF(r.AltitudeSeaLevel);
+        MixF(r.AltitudeMaxHeight);
+        MixF(r.AltitudeWeight);
+        MixF(r.Recipe.Geology.MacroFrequency);
+        MixF(r.Recipe.Geology.ErosionStrength);
+        MixF(r.Recipe.Geology.ErosionFrequency);
+        Mix((ulong)r.Recipe.Geology.ErosionOctaves);
+
+        // Compiled scalar graph & mask slots
+        Mix((ulong)r.Recipe.HeightProgramSlot);
+        if (r.Recipe.ScalarGraph != null)
+            Mix(r.Recipe.ScalarGraph.StructureHash);
+        Mix((ulong)r.Recipe.NodeMaskSlots.Count);
+        foreach (var kv in r.Recipe.NodeMaskSlots.OrderBy(k => k.Key, StringComparer.Ordinal))
+        {
+            MixS(kv.Key);
+            Mix((ulong)kv.Value);
+        }
+
+        // Layers
         Mix((ulong)r.Layers.Length);
         for (int i = 0; i < r.Layers.Length; i++)
         {
@@ -1036,19 +1328,337 @@ public sealed class BiomeGraph
             MixF(L.HeightAmplitude);
             MixF(L.NoiseFrequency);
             MixS(L.NoiseMode);
+            Mix((ulong)L.NoiseOctaves);
             MixF(L.ErosionStrength);
+            MixF(L.ErosionFrequency);
             MixS(L.AlbedoPath);
+            MixS(L.NormalPath);
+            MixF(L.Tiling);
+            MixF(L.BaseColorR); MixF(L.BaseColorG); MixF(L.BaseColorB);
+            MixB(L.SpawnWater);
             MixS(L.VegetationProfileId);
+            MixF(L.VegetationDensity); MixF(L.TreeDensity); MixF(L.BushDensity);
+            MixS(L.WeatherProfileId);
+            MixF(L.RainChance); MixF(L.SnowChance); MixF(L.StormChance);
+            MixB(L.OverrideClimate);
+            MixF(L.MinTemperature); MixF(L.MaxTemperature);
+            MixF(L.MinMoisture); MixF(L.MaxMoisture);
+            MixF(L.MinAltitude); MixF(L.MaxAltitude);
         }
+
+        // Water
         Mix((ulong)r.WaterBodies.Length);
+        for (int i = 0; i < r.WaterBodies.Length; i++)
+        {
+            var wb = r.WaterBodies[i];
+            Mix((ulong)wb.Kind);
+            MixF(wb.FillFraction);
+            MixF(wb.MinBasinDepth);
+            MixS(wb.ShoreBiomeName);
+            MixF(wb.ShoreWidth);
+        }
         Mix((ulong)r.WaterPaths.Length);
-        Mix((ulong)r.FloraLayers.Length);
-        Mix((ulong)r.ScatterLayers.Length);
-        Mix((ulong)r.FaunaLayers.Length);
-        Mix((ulong)r.UnderwaterLife.Length);
-        Mix((ulong)r.AtmosphereNodes.Length);
+        for (int i = 0; i < r.WaterPaths.Length; i++)
+        {
+            var wp = r.WaterPaths[i];
+            MixF(wp.Width); MixF(wp.Depth); MixF(wp.Frequency); MixF(wp.Meander);
+            MixF(wp.SandWidth); MixS(wp.SandBiomeName); MixB(wp.FlowToOcean);
+        }
+
+        // Geology & Landform tables
         Mix((ulong)r.Continents.Length);
-        MixF(r.Recipe.Geology.MacroFrequency);
+        for (int i = 0; i < r.Continents.Length; i++)
+        {
+            var x = r.Continents[i];
+            MixS(x.NodeId); MixF(x.Frequency); MixF(x.Threshold); MixF(x.Strength); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.Craters.Length);
+        for (int i = 0; i < r.Craters.Length; i++)
+        {
+            var x = r.Craters[i];
+            MixS(x.NodeId); MixF(x.Radius); MixF(x.Depth); MixF(x.RimHeight); MixF(x.Density); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.Volcanoes.Length);
+        for (int i = 0; i < r.Volcanoes.Length; i++)
+        {
+            var x = r.Volcanoes[i];
+            MixS(x.NodeId); MixF(x.Radius); MixF(x.Height); MixF(x.CalderaRadius);
+            MixS(x.LavaBiomeName); MixF(x.Density); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.Cliffs.Length);
+        for (int i = 0; i < r.Cliffs.Length; i++)
+        {
+            var x = r.Cliffs[i];
+            MixS(x.NodeId); MixF(x.Strength); MixF(x.Frequency); MixF(x.SlopeBias);
+        }
+        Mix((ulong)r.DomainWarps.Length);
+        for (int i = 0; i < r.DomainWarps.Length; i++)
+        {
+            var x = r.DomainWarps[i];
+            MixS(x.NodeId); MixF(x.Strength); MixF(x.Frequency); Mix((ulong)x.Octaves); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.MountainRanges.Length);
+        for (int i = 0; i < r.MountainRanges.Length; i++)
+        {
+            var x = r.MountainRanges[i];
+            MixS(x.NodeId); MixF(x.Height); MixF(x.Frequency); MixF(x.Sharpness);
+            MixF(x.WarpStrength); Mix((ulong)x.RidgeCount); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.Canyons.Length);
+        for (int i = 0; i < r.Canyons.Length; i++)
+        {
+            var x = r.Canyons[i];
+            MixS(x.NodeId); MixF(x.Depth); MixF(x.Width); MixF(x.WallSteepness);
+            MixF(x.Frequency); MixF(x.Meander); Mix((ulong)x.TerraceSteps); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.Plateaus.Length);
+        for (int i = 0; i < r.Plateaus.Length; i++)
+        {
+            var x = r.Plateaus[i];
+            MixS(x.NodeId); MixF(x.Height); MixF(x.TopFlatness); MixF(x.RimSteepness);
+            MixF(x.Frequency); MixF(x.Threshold); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.Terraces.Length);
+        for (int i = 0; i < r.Terraces.Length; i++)
+        {
+            var x = r.Terraces[i];
+            MixS(x.NodeId); Mix((ulong)x.StepCount); MixF(x.Sharpness);
+            MixF(x.MinAltitude); MixF(x.MaxAltitude); MixF(x.Strength);
+        }
+        Mix((ulong)r.Archipelagos.Length);
+        for (int i = 0; i < r.Archipelagos.Length; i++)
+        {
+            var x = r.Archipelagos[i];
+            MixS(x.NodeId); MixF(x.IslandScale); MixF(x.Density); MixF(x.MaxHeight);
+            MixF(x.AtollRingBias); MixB(x.OceanOnly); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.SandDunes.Length);
+        for (int i = 0; i < r.SandDunes.Length; i++)
+        {
+            var x = r.SandDunes[i];
+            MixS(x.NodeId); MixF(x.Amplitude); MixF(x.Wavelength); MixF(x.WindDirectionDeg);
+            MixF(x.Asymmetry); MixS(x.TargetBiome); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.Glaciers.Length);
+        for (int i = 0; i < r.Glaciers.Length; i++)
+        {
+            var x = r.Glaciers[i];
+            MixS(x.NodeId); MixF(x.Depth); MixF(x.Width); MixF(x.Frequency);
+            MixF(x.MinLatitude); MixF(x.FjordCarveDepth); MixF(x.IceBias); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.TectonicPlates.Length);
+        for (int i = 0; i < r.TectonicPlates.Length; i++)
+        {
+            var x = r.TectonicPlates[i];
+            MixS(x.NodeId); Mix((ulong)x.PlateCount); MixF(x.BoundaryWidth);
+            MixF(x.UpliftHeight); MixF(x.TrenchDepth); MixF(x.Jitter); Mix((ulong)x.Seed);
+        }
+
+        // Climate tables
+        Mix((ulong)r.ClimateNodes.Length);
+        for (int i = 0; i < r.ClimateNodes.Length; i++)
+        {
+            var x = r.ClimateNodes[i];
+            MixS(x.NodeId); MixF(x.LatitudeWeight); MixF(x.AltitudeLapse); MixF(x.MoistureWeight); MixF(x.NoiseWeight);
+        }
+        Mix((ulong)r.RainShadows.Length);
+        for (int i = 0; i < r.RainShadows.Length; i++)
+        {
+            var x = r.RainShadows[i];
+            MixS(x.NodeId); MixF(x.Strength); MixF(x.Width); MixF(x.RidgeFrequency);
+        }
+        Mix((ulong)r.Seasons.Length);
+        for (int i = 0; i < r.Seasons.Length; i++)
+        {
+            var x = r.Seasons[i];
+            MixS(x.NodeId); MixF(x.GrowthMultiplier); MixF(x.SnowLineAltitude); MixF(x.SeasonPhase);
+        }
+        Mix((ulong)r.LatitudeBands.Length);
+        for (int i = 0; i < r.LatitudeBands.Length; i++)
+        {
+            var x = r.LatitudeBands[i];
+            MixS(x.NodeId); MixF(x.MinLatitude); MixF(x.MaxLatitude);
+            MixF(x.TemperatureBias); MixF(x.MoistureBias); MixS(x.BandName);
+        }
+
+        // Life / scatter / veins
+        Mix((ulong)r.FloraLayers.Length);
+        for (int i = 0; i < r.FloraLayers.Length; i++)
+        {
+            var x = r.FloraLayers[i];
+            MixS(x.NodeId); MixS(x.ProfileId); MixS(x.TargetBiome);
+            MixF(x.GrassDensity); MixF(x.BushDensity); MixF(x.TreeDensity); MixF(x.Patchiness);
+            MixF(x.MinSlope); MixF(x.MaxSlope); MixF(x.MinAltitude); MixF(x.MaxAltitude);
+        }
+        Mix((ulong)r.ScatterLayers.Length);
+        for (int i = 0; i < r.ScatterLayers.Length; i++)
+        {
+            var x = r.ScatterLayers[i];
+            MixS(x.NodeId); MixS(x.ProfileId); MixS(x.TargetBiome);
+            MixF(x.RockDensity); MixF(x.DebrisDensity); MixS(x.ScatterType);
+            MixF(x.MinSlope); MixF(x.MaxSlope); MixF(x.MinAltitude); MixF(x.MaxAltitude);
+        }
+        Mix((ulong)r.FaunaLayers.Length);
+        for (int i = 0; i < r.FaunaLayers.Length; i++)
+        {
+            var x = r.FaunaLayers[i];
+            MixS(x.NodeId); MixS(x.SpeciesId); MixS(x.TargetBiome);
+            MixF(x.HerdSpacing); MixF(x.Density); MixF(x.Scale); MixB(x.Diurnal); MixS(x.BiomeMask);
+        }
+        Mix((ulong)r.UnderwaterLife.Length);
+        for (int i = 0; i < r.UnderwaterLife.Length; i++)
+        {
+            var x = r.UnderwaterLife[i];
+            MixS(x.NodeId); MixS(x.ProfileId); MixF(x.KelpDensity); MixF(x.CoralDensity);
+            MixF(x.FishDensity); MixF(x.MinDepth); MixF(x.MaxDepth); MixB(x.RequireWaterPlanet);
+        }
+        Mix((ulong)r.ResourceVeins.Length);
+        for (int i = 0; i < r.ResourceVeins.Length; i++)
+        {
+            var x = r.ResourceVeins[i];
+            MixS(x.NodeId); MixS(x.ResourceId); MixF(x.Density);
+            MixF(x.Frequency); MixF(x.CaveOnlyBias); Mix((ulong)x.Seed);
+        }
+
+        // Atmosphere / weather / clouds / ice / wetlands
+        Mix((ulong)r.AtmosphereNodes.Length);
+        for (int i = 0; i < r.AtmosphereNodes.Length; i++)
+        {
+            var x = r.AtmosphereNodes[i];
+            MixS(x.NodeId); MixS(x.Preset); MixF(x.RayleighStrength);
+            MixF(x.MieStrength); MixF(x.DayLengthMinutes); MixF(x.AtmosphereHeight);
+        }
+        Mix((ulong)r.WeatherProfiles.Length);
+        for (int i = 0; i < r.WeatherProfiles.Length; i++)
+        {
+            var x = r.WeatherProfiles[i];
+            MixS(x.NodeId); MixS(x.ProfileId); MixF(x.RainChance); MixF(x.SnowChance);
+            MixF(x.StormChance); MixF(x.WindBias); MixF(x.CloudCoverageBias); MixF(x.FogDensityBias);
+        }
+        Mix((ulong)r.CloudLayers.Length);
+        for (int i = 0; i < r.CloudLayers.Length; i++)
+        {
+            var x = r.CloudLayers[i];
+            MixS(x.NodeId); MixF(x.Coverage); MixF(x.Density);
+            MixF(x.BaseHeight); MixF(x.TopHeight); MixS(x.CloudType);
+        }
+        Mix((ulong)r.IceSheets.Length);
+        for (int i = 0; i < r.IceSheets.Length; i++)
+        {
+            var x = r.IceSheets[i];
+            MixS(x.NodeId); MixF(x.MaxTemperature); MixF(x.Thickness);
+            MixF(x.Coverage); MixS(x.TargetWaterKind);
+        }
+        Mix((ulong)r.Wetlands.Length);
+        for (int i = 0; i < r.Wetlands.Length; i++)
+        {
+            var x = r.Wetlands[i];
+            MixS(x.NodeId); MixF(x.FloodDepth); MixF(x.ReedDensity);
+            MixF(x.MoistureBoost); MixS(x.TargetBiome);
+        }
+
+        // Hydrology, Caves & Hazards
+        Mix((ulong)r.WaterfallSprings.Length);
+        for (int i = 0; i < r.WaterfallSprings.Length; i++)
+        {
+            var x = r.WaterfallSprings[i];
+            MixS(x.NodeId); MixF(x.MinAltitude); MixF(x.SpringDensity);
+            MixF(x.ChannelWidth); MixF(x.PlungePoolDepth); MixF(x.MistIntensity); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.Geysers.Length);
+        for (int i = 0; i < r.Geysers.Length; i++)
+        {
+            var x = r.Geysers[i];
+            MixS(x.NodeId); MixF(x.Density); MixF(x.BasinRadius); MixF(x.PoolDepth);
+            MixF(x.EruptionIntervalSec); MixF(x.PlumeHeight); MixS(x.TargetBiome); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.LavaRivers.Length);
+        for (int i = 0; i < r.LavaRivers.Length; i++)
+        {
+            var x = r.LavaRivers[i];
+            MixS(x.NodeId); MixF(x.Width); MixF(x.Depth); MixF(x.Frequency);
+            MixF(x.Meander); MixS(x.TargetBiome); MixF(x.BankCharWidth); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.CoralReefs.Length);
+        for (int i = 0; i < r.CoralReefs.Length; i++)
+        {
+            var x = r.CoralReefs[i];
+            MixS(x.NodeId); MixF(x.MinDepth); MixF(x.MaxDepth); MixF(x.ShelfRaise);
+            MixF(x.CoralDensity); MixF(x.FishBoost);
+            MixF(x.ShallowTintR); MixF(x.ShallowTintG); MixF(x.ShallowTintB);
+            MixS(x.ProfileId); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.CaveBiomes.Length);
+        for (int i = 0; i < r.CaveBiomes.Length; i++)
+        {
+            var x = r.CaveBiomes[i];
+            MixS(x.NodeId); MixS(x.CaveBiomeName); MixF(x.MinDepth); MixF(x.MaxDepth);
+            MixF(x.CavernScale); MixF(x.TunnelFrequency); MixF(x.Openness);
+            MixS(x.TargetSurfaceBiome); MixF(x.ResourceVeinBoost); Mix((ulong)x.Seed);
+        }
+
+        //  Ecosystem, POI, Visual, Physics & Audio
+        Mix((ulong)r.Ecotones.Length);
+        for (int i = 0; i < r.Ecotones.Length; i++)
+        {
+            var x = r.Ecotones[i];
+            MixS(x.NodeId); MixS(x.BiomeA); MixS(x.BiomeB);
+            MixF(x.TransitionWidth); MixF(x.EdgeNoiseAmp); MixF(x.BlendSharpness);
+        }
+        Mix((ulong)r.LandmarkPois.Length);
+        for (int i = 0; i < r.LandmarkPois.Length; i++)
+        {
+            var x = r.LandmarkPois[i];
+            MixS(x.NodeId); MixS(x.PoiId); MixS(x.PrefabPath); MixS(x.TargetBiome);
+            MixF(x.MinSpacing); Mix((ulong)x.MaxCount); MixF(x.FlattenRadius);
+            MixF(x.Scale); MixB(x.AlignToNormal); MixF(x.MinSlope); MixF(x.MaxSlope); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.Clearings.Length);
+        for (int i = 0; i < r.Clearings.Length; i++)
+        {
+            var x = r.Clearings[i];
+            MixS(x.NodeId); MixS(x.TargetBiome); MixF(x.Frequency);
+            MixF(x.ClearingSize); MixF(x.EdgeSoftness); MixB(x.KeepGrass); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.SnowDrifts.Length);
+        for (int i = 0; i < r.SnowDrifts.Length; i++)
+        {
+            var x = r.SnowDrifts[i];
+            MixS(x.NodeId); MixF(x.SnowLineAltitude); MixF(x.MaxSlopeDeg);
+            MixF(x.DriftDepth); MixF(x.WindDirectionDeg); MixF(x.Frequency); Mix((ulong)x.Seed);
+        }
+        Mix((ulong)r.PlanetaryRings.Length);
+        for (int i = 0; i < r.PlanetaryRings.Length; i++)
+        {
+            var x = r.PlanetaryRings[i];
+            MixS(x.NodeId); MixF(x.InnerRadiusMul); MixF(x.OuterRadiusMul);
+            MixF(x.TiltDeg); MixF(x.RollDeg); MixF(x.BandFrequency); MixF(x.Opacity);
+            MixF(x.ColorR); MixF(x.ColorG); MixF(x.ColorB);
+        }
+        Mix((ulong)r.Auroras.Length);
+        for (int i = 0; i < r.Auroras.Length; i++)
+        {
+            var x = r.Auroras[i];
+            MixS(x.NodeId); MixF(x.MinLatitude); MixF(x.Intensity);
+            MixF(x.Altitude); MixF(x.Speed); MixF(x.CurtainScale);
+            MixF(x.ColorAR); MixF(x.ColorAG); MixF(x.ColorAB);
+            MixF(x.ColorBR); MixF(x.ColorBG); MixF(x.ColorBB);
+        }
+        Mix((ulong)r.PlanetPhysics.Length);
+        for (int i = 0; i < r.PlanetPhysics.Length; i++)
+        {
+            var x = r.PlanetPhysics[i];
+            MixS(x.NodeId); MixF(x.SurfaceGravity); MixF(x.AirDragMultiplier);
+            MixF(x.JumpHeightScale); MixF(x.ZoneMinAltitude); MixF(x.ZoneMaxAltitude); MixS(x.TargetBiome);
+        }
+        Mix((ulong)r.AmbientSoundscapes.Length);
+        for (int i = 0; i < r.AmbientSoundscapes.Length; i++)
+        {
+            var x = r.AmbientSoundscapes[i];
+            MixS(x.NodeId); MixS(x.TargetBiome); MixS(x.DayClipPath);
+            MixS(x.NightClipPath); MixS(x.UnderwaterClipPath); MixF(x.Volume); MixF(x.CrossfadeSeconds);
+        }
+
         return h;
     }
 
@@ -1199,11 +1809,29 @@ public sealed class BiomeGraph
                 if (owner is BiomeShoreNode shore && shore.Inputs[0].Connection != null)
                     CollectWaterFromPort(shore.Inputs[0], collected, visited);
                 break;
+            case BiomeCoralReefNode reef:
+                collected.Add(reef);
+                if (reef.Inputs.Count > 0 && reef.Inputs[0].Connection != null)
+                    CollectWaterFromPort(reef.Inputs[0], collected, visited);
+                break;
+            case BiomeWaterfallSpringNode:
+            case BiomeGeyserNode:
+            case BiomeLavaRiverNode:
+            case BiomeGlacierNode:
+                collected.Add(owner);
+                break;
             case BiomeWaterMergeNode merge:
                 if (merge.Inputs[0].Connection != null)
                     CollectWaterFromPort(merge.Inputs[0], collected, visited);
                 if (merge.Inputs[1].Connection != null)
                     CollectWaterFromPort(merge.Inputs[1], collected, visited);
+                break;
+            case BiomeGraphMergeNode gmerge:
+                for (int i = 0; i < gmerge.Inputs.Count; i++)
+                {
+                    if (gmerge.Inputs[i].Connection != null)
+                        CollectWaterFromPort(gmerge.Inputs[i], collected, visited);
+                }
                 break;
         }
     }
@@ -1401,93 +2029,9 @@ public sealed class BiomeGraph
         return g;
     }
 
-    static string GetNodeTypeName(BiomeNode node) => node switch
-    {
-        BiomeCoordinateNode => "Coordinate",
-        BiomeNoiseNode => "Noise",
-        BiomeTemperatureNode => "Temperature",
-        BiomeMoistureNode => "Moisture",
-        BiomeSelectNode => "BiomeSelect",
-        BiomeLayerNode => "BiomeLayer",
-        BiomeBlendNode => "Blend",
-        BiomeMathNode => "Math",
-        BiomeHeightNode => "Height",
-        BiomeCaveNode => "Cave",
-        BiomeAltitudeNode => "Altitude",
-        BiomeSlopeNode => "Slope",
-        BiomeErosionNode => "Erosion",
-        BiomeMaskNode => "Mask",
-        BiomeRiverNode => "River",
-        BiomeWaterBodyNode => "WaterBody",
-        BiomeWaterPathNode => "WaterPath",
-        BiomeShoreNode => "Shore",
-        BiomeWaterMergeNode => "WaterMerge",
-        BiomeContinentNode => "Continent",
-        BiomeCraterNode => "Crater",
-        BiomeVolcanoNode => "Volcano",
-        BiomeCliffNode => "Cliff",
-        BiomeDomainWarpNode => "DomainWarp",
-        BiomeClimateNode => "Climate",
-        BiomeRainShadowNode => "RainShadow",
-        BiomeSeasonNode => "Season",
-        BiomeLatitudeBandNode => "LatitudeBand",
-        BiomeFloraLayerNode => "FloraLayer",
-        BiomeScatterLayerNode => "ScatterLayer",
-        BiomeFaunaLayerNode => "FaunaLayer",
-        BiomeUnderwaterLifeNode => "UnderwaterLife",
-        BiomeResourceVeinNode => "ResourceVein",
-        BiomeAtmosphereNode => "Atmosphere",
-        BiomeWeatherProfileNode => "WeatherProfile",
-        BiomeCloudLayerNode => "CloudLayer",
-        BiomeIceSheetNode => "IceSheet",
-        BiomeWetlandNode => "Wetland",
-        BiomeOutputNode => "Output",
-        _ => "Unknown",
-    };
+    static string GetNodeTypeName(BiomeNode node) => BiomeNodeRegistry.GetTypeName(node);
 
-    static BiomeNode? CreateNodeByType(string type) => type switch
-    {
-        "Coordinate" => new BiomeCoordinateNode(),
-        "Noise" => new BiomeNoiseNode(),
-        "Temperature" => new BiomeTemperatureNode(),
-        "Moisture" => new BiomeMoistureNode(),
-        "BiomeSelect" => new BiomeSelectNode(),
-        "BiomeLayer" => new BiomeLayerNode(),
-        "Blend" => new BiomeBlendNode(),
-        "Math" => new BiomeMathNode(),
-        "Height" => new BiomeHeightNode(),
-        "Cave" => new BiomeCaveNode(),
-        "Altitude" => new BiomeAltitudeNode(),
-        "Slope" => new BiomeSlopeNode(),
-        "Erosion" => new BiomeErosionNode(),
-        "Mask" => new BiomeMaskNode(),
-        "River" => new BiomeRiverNode(),
-        "WaterBody" => new BiomeWaterBodyNode(),
-        "WaterPath" => new BiomeWaterPathNode(),
-        "Shore" => new BiomeShoreNode(),
-        "WaterMerge" => new BiomeWaterMergeNode(),
-        "Continent" => new BiomeContinentNode(),
-        "Crater" => new BiomeCraterNode(),
-        "Volcano" => new BiomeVolcanoNode(),
-        "Cliff" => new BiomeCliffNode(),
-        "DomainWarp" => new BiomeDomainWarpNode(),
-        "Climate" => new BiomeClimateNode(),
-        "RainShadow" => new BiomeRainShadowNode(),
-        "Season" => new BiomeSeasonNode(),
-        "LatitudeBand" => new BiomeLatitudeBandNode(),
-        "FloraLayer" => new BiomeFloraLayerNode(),
-        "ScatterLayer" => new BiomeScatterLayerNode(),
-        "FaunaLayer" => new BiomeFaunaLayerNode(),
-        "UnderwaterLife" => new BiomeUnderwaterLifeNode(),
-        "ResourceVein" => new BiomeResourceVeinNode(),
-        "Atmosphere" => new BiomeAtmosphereNode(),
-        "WeatherProfile" => new BiomeWeatherProfileNode(),
-        "CloudLayer" => new BiomeCloudLayerNode(),
-        "IceSheet" => new BiomeIceSheetNode(),
-        "Wetland" => new BiomeWetlandNode(),
-        "Output" => new BiomeOutputNode(),
-        _ => null,
-    };
+    static BiomeNode? CreateNodeByType(string type) => BiomeNodeRegistry.CreateByTypeName(type);
 
     static void SerializeNodeProps(BiomeNode node, JsonObject obj)
     {
@@ -1657,6 +2201,127 @@ public sealed class BiomeGraph
             case BiomeWetlandNode n:
                 obj["floodDepth"] = n.FloodDepth; obj["reedDensity"] = n.ReedDensity;
                 obj["moistureBoost"] = n.MoistureBoost; obj["targetBiome"] = n.TargetBiome; break;
+            case BiomeCellularNoiseNode n:
+                obj["frequency"] = n.Frequency; obj["jitter"] = n.Jitter;
+                obj["distanceMode"] = n.DistanceMode.ToString(); obj["seed"] = n.Seed; break;
+            case BiomeRemapNode n:
+                obj["inMin"] = n.InMin; obj["inMax"] = n.InMax;
+                obj["outMin"] = n.OutMin; obj["outMax"] = n.OutMax;
+                obj["clampOutput"] = n.ClampOutput; break;
+            case BiomeCurveNode n:
+                obj["mode"] = n.Mode; obj["parameter"] = n.Parameter; break;
+            case BiomeClampNode n:
+                obj["min"] = n.Min; obj["max"] = n.Max; break;
+            case BiomeInvertNode n:
+                obj["signedMode"] = n.SignedMode; break;
+            case BiomeSmoothstepNode n:
+                obj["edge0"] = n.Edge0; obj["edge1"] = n.Edge1; break;
+            case BiomeHeightBandNode n:
+                obj["minAltitude"] = n.MinAltitude; obj["maxAltitude"] = n.MaxAltitude;
+                obj["falloff"] = n.Falloff; break;
+            case BiomeCurvatureSlopeNode n:
+                obj["sampleRadius"] = n.SampleRadius; obj["slopeScale"] = n.SlopeScale;
+                obj["curvatureScale"] = n.CurvatureScale; break;
+            case BiomeGraphMergeNode n:
+                obj["channel"] = n.Channel; obj["blendMode"] = n.BlendMode; break;
+            case BiomeMountainRangeNode n:
+                obj["height"] = n.Height; obj["frequency"] = n.Frequency;
+                obj["sharpness"] = n.Sharpness; obj["warpStrength"] = n.WarpStrength;
+                obj["ridgeCount"] = n.RidgeCount; obj["seed"] = n.Seed; break;
+            case BiomeCanyonNode n:
+                obj["depth"] = n.Depth; obj["width"] = n.Width;
+                obj["wallSteepness"] = n.WallSteepness; obj["frequency"] = n.Frequency;
+                obj["meander"] = n.Meander; obj["terraceSteps"] = n.TerraceSteps; obj["seed"] = n.Seed; break;
+            case BiomePlateauNode n:
+                obj["height"] = n.Height; obj["topFlatness"] = n.TopFlatness;
+                obj["rimSteepness"] = n.RimSteepness; obj["frequency"] = n.Frequency;
+                obj["threshold"] = n.Threshold; obj["seed"] = n.Seed; break;
+            case BiomeTerraceNode n:
+                obj["stepCount"] = n.StepCount; obj["sharpness"] = n.Sharpness;
+                obj["minAltitude"] = n.MinAltitude; obj["maxAltitude"] = n.MaxAltitude;
+                obj["strength"] = n.Strength; break;
+            case BiomeArchipelagoNode n:
+                obj["islandScale"] = n.IslandScale; obj["density"] = n.Density;
+                obj["maxHeight"] = n.MaxHeight; obj["atollRingBias"] = n.AtollRingBias;
+                obj["oceanOnly"] = n.OceanOnly; obj["seed"] = n.Seed; break;
+            case BiomeSandDunesNode n:
+                obj["amplitude"] = n.Amplitude; obj["wavelength"] = n.Wavelength;
+                obj["windDirectionDeg"] = n.WindDirectionDeg; obj["asymmetry"] = n.Asymmetry;
+                obj["targetBiome"] = n.TargetBiome; obj["seed"] = n.Seed; break;
+            case BiomeGlacierNode n:
+                obj["depth"] = n.Depth; obj["width"] = n.Width;
+                obj["frequency"] = n.Frequency; obj["minLatitude"] = n.MinLatitude;
+                obj["fjordCarveDepth"] = n.FjordCarveDepth; obj["iceBias"] = n.IceBias;
+                obj["seed"] = n.Seed; break;
+            case BiomeTectonicPlatesNode n:
+                obj["plateCount"] = n.PlateCount; obj["boundaryWidth"] = n.BoundaryWidth;
+                obj["upliftHeight"] = n.UpliftHeight; obj["trenchDepth"] = n.TrenchDepth;
+                obj["jitter"] = n.Jitter; obj["seed"] = n.Seed; break;
+            case BiomeWaterfallSpringNode n:
+                obj["minAltitude"] = n.MinAltitude; obj["springDensity"] = n.SpringDensity;
+                obj["channelWidth"] = n.ChannelWidth; obj["plungePoolDepth"] = n.PlungePoolDepth;
+                obj["mistIntensity"] = n.MistIntensity; obj["seed"] = n.Seed; break;
+            case BiomeGeyserNode n:
+                obj["density"] = n.Density; obj["basinRadius"] = n.BasinRadius;
+                obj["poolDepth"] = n.PoolDepth; obj["eruptionIntervalSec"] = n.EruptionIntervalSec;
+                obj["plumeHeight"] = n.PlumeHeight; obj["targetBiome"] = n.TargetBiome;
+                obj["seed"] = n.Seed; break;
+            case BiomeLavaRiverNode n:
+                obj["width"] = n.Width; obj["depth"] = n.Depth;
+                obj["frequency"] = n.Frequency; obj["meander"] = n.Meander;
+                obj["targetBiome"] = n.TargetBiome; obj["bankCharWidth"] = n.BankCharWidth;
+                obj["seed"] = n.Seed; break;
+            case BiomeCoralReefNode n:
+                obj["minDepth"] = n.MinDepth; obj["maxDepth"] = n.MaxDepth;
+                obj["shelfRaise"] = n.ShelfRaise; obj["coralDensity"] = n.CoralDensity;
+                obj["fishBoost"] = n.FishBoost;
+                obj["shallowTintR"] = n.ShallowTintR; obj["shallowTintG"] = n.ShallowTintG;
+                obj["shallowTintB"] = n.ShallowTintB; obj["profileId"] = n.ProfileId;
+                obj["seed"] = n.Seed; break;
+            case BiomeCaveBiomeNode n:
+                obj["caveBiomeName"] = n.CaveBiomeName; obj["minDepth"] = n.MinDepth;
+                obj["maxDepth"] = n.MaxDepth; obj["cavernScale"] = n.CavernScale;
+                obj["tunnelFrequency"] = n.TunnelFrequency; obj["openness"] = n.Openness;
+                obj["targetSurfaceBiome"] = n.TargetSurfaceBiome;
+                obj["resourceVeinBoost"] = n.ResourceVeinBoost; obj["seed"] = n.Seed; break;
+            case BiomeEcotoneNode n:
+                obj["biomeA"] = n.BiomeA; obj["biomeB"] = n.BiomeB;
+                obj["transitionWidth"] = n.TransitionWidth; obj["edgeNoiseAmp"] = n.EdgeNoiseAmp;
+                obj["blendSharpness"] = n.BlendSharpness; break;
+            case BiomeLandmarkPoiNode n:
+                obj["poiId"] = n.PoiId; obj["prefabPath"] = n.PrefabPath;
+                obj["targetBiome"] = n.TargetBiome; obj["minSpacing"] = n.MinSpacing;
+                obj["maxCount"] = n.MaxCount; obj["flattenRadius"] = n.FlattenRadius;
+                obj["scale"] = n.Scale; obj["alignToNormal"] = n.AlignToNormal;
+                obj["minSlope"] = n.MinSlope; obj["maxSlope"] = n.MaxSlope;
+                obj["seed"] = n.Seed; break;
+            case BiomeClearingNode n:
+                obj["targetBiome"] = n.TargetBiome; obj["frequency"] = n.Frequency;
+                obj["clearingSize"] = n.ClearingSize; obj["edgeSoftness"] = n.EdgeSoftness;
+                obj["keepGrass"] = n.KeepGrass; obj["seed"] = n.Seed; break;
+            case BiomeSnowDriftNode n:
+                obj["snowLineAltitude"] = n.SnowLineAltitude; obj["maxSlopeDeg"] = n.MaxSlopeDeg;
+                obj["driftDepth"] = n.DriftDepth; obj["windDirectionDeg"] = n.WindDirectionDeg;
+                obj["frequency"] = n.Frequency; obj["seed"] = n.Seed; break;
+            case BiomePlanetaryRingsNode n:
+                obj["innerRadiusMul"] = n.InnerRadiusMul; obj["outerRadiusMul"] = n.OuterRadiusMul;
+                obj["tiltDeg"] = n.TiltDeg; obj["rollDeg"] = n.RollDeg;
+                obj["bandFrequency"] = n.BandFrequency; obj["opacity"] = n.Opacity;
+                obj["colorR"] = n.ColorR; obj["colorG"] = n.ColorG; obj["colorB"] = n.ColorB; break;
+            case BiomeAuroraNode n:
+                obj["minLatitude"] = n.MinLatitude; obj["intensity"] = n.Intensity;
+                obj["altitude"] = n.Altitude; obj["speed"] = n.Speed;
+                obj["curtainScale"] = n.CurtainScale;
+                obj["colorAR"] = n.ColorAR; obj["colorAG"] = n.ColorAG; obj["colorAB"] = n.ColorAB;
+                obj["colorBR"] = n.ColorBR; obj["colorBG"] = n.ColorBG; obj["colorBB"] = n.ColorBB; break;
+            case BiomePlanetPhysicsNode n:
+                obj["surfaceGravity"] = n.SurfaceGravity; obj["airDragMultiplier"] = n.AirDragMultiplier;
+                obj["jumpHeightScale"] = n.JumpHeightScale; obj["zoneMinAltitude"] = n.ZoneMinAltitude;
+                obj["zoneMaxAltitude"] = n.ZoneMaxAltitude; obj["targetBiome"] = n.TargetBiome; break;
+            case BiomeAmbientSoundscapeNode n:
+                obj["targetBiome"] = n.TargetBiome; obj["dayClipPath"] = n.DayClipPath;
+                obj["nightClipPath"] = n.NightClipPath; obj["underwaterClipPath"] = n.UnderwaterClipPath;
+                obj["volume"] = n.Volume; obj["crossfadeSeconds"] = n.CrossfadeSeconds; break;
         }
     }
 
@@ -1913,6 +2578,209 @@ public sealed class BiomeGraph
                 n.ReedDensity = item["reedDensity"]?.GetValue<float>() ?? n.ReedDensity;
                 n.MoistureBoost = item["moistureBoost"]?.GetValue<float>() ?? n.MoistureBoost;
                 n.TargetBiome = item["targetBiome"]?.GetValue<string>() ?? n.TargetBiome; break;
+            case BiomeCellularNoiseNode n:
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Jitter = item["jitter"]?.GetValue<float>() ?? n.Jitter;
+                if (Enum.TryParse<Game_Engine.Core.Noise.CellularDistanceMode>(item["distanceMode"]?.GetValue<string>(), true, out var dm))
+                    n.DistanceMode = dm;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeRemapNode n:
+                n.InMin = item["inMin"]?.GetValue<float>() ?? n.InMin;
+                n.InMax = item["inMax"]?.GetValue<float>() ?? n.InMax;
+                n.OutMin = item["outMin"]?.GetValue<float>() ?? n.OutMin;
+                n.OutMax = item["outMax"]?.GetValue<float>() ?? n.OutMax;
+                n.ClampOutput = item["clampOutput"]?.GetValue<bool>() ?? n.ClampOutput; break;
+            case BiomeCurveNode n:
+                n.Mode = item["mode"]?.GetValue<string>() ?? n.Mode;
+                n.Parameter = item["parameter"]?.GetValue<float>() ?? n.Parameter; break;
+            case BiomeClampNode n:
+                n.Min = item["min"]?.GetValue<float>() ?? n.Min;
+                n.Max = item["max"]?.GetValue<float>() ?? n.Max; break;
+            case BiomeInvertNode n:
+                n.SignedMode = item["signedMode"]?.GetValue<bool>() ?? n.SignedMode; break;
+            case BiomeSmoothstepNode n:
+                n.Edge0 = item["edge0"]?.GetValue<float>() ?? n.Edge0;
+                n.Edge1 = item["edge1"]?.GetValue<float>() ?? n.Edge1; break;
+            case BiomeHeightBandNode n:
+                n.MinAltitude = item["minAltitude"]?.GetValue<float>() ?? n.MinAltitude;
+                n.MaxAltitude = item["maxAltitude"]?.GetValue<float>() ?? n.MaxAltitude;
+                n.Falloff = item["falloff"]?.GetValue<float>() ?? n.Falloff; break;
+            case BiomeCurvatureSlopeNode n:
+                n.SampleRadius = item["sampleRadius"]?.GetValue<float>() ?? n.SampleRadius;
+                n.SlopeScale = item["slopeScale"]?.GetValue<float>() ?? n.SlopeScale;
+                n.CurvatureScale = item["curvatureScale"]?.GetValue<float>() ?? n.CurvatureScale; break;
+            case BiomeGraphMergeNode n:
+                n.Channel = item["channel"]?.GetValue<string>() ?? n.Channel;
+                n.BlendMode = item["blendMode"]?.GetValue<string>() ?? n.BlendMode; break;
+            case BiomeMountainRangeNode n:
+                n.Height = item["height"]?.GetValue<float>() ?? n.Height;
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Sharpness = item["sharpness"]?.GetValue<float>() ?? n.Sharpness;
+                n.WarpStrength = item["warpStrength"]?.GetValue<float>() ?? n.WarpStrength;
+                n.RidgeCount = item["ridgeCount"]?.GetValue<int>() ?? n.RidgeCount;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeCanyonNode n:
+                n.Depth = item["depth"]?.GetValue<float>() ?? n.Depth;
+                n.Width = item["width"]?.GetValue<float>() ?? n.Width;
+                n.WallSteepness = item["wallSteepness"]?.GetValue<float>() ?? n.WallSteepness;
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Meander = item["meander"]?.GetValue<float>() ?? n.Meander;
+                n.TerraceSteps = item["terraceSteps"]?.GetValue<int>() ?? n.TerraceSteps;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomePlateauNode n:
+                n.Height = item["height"]?.GetValue<float>() ?? n.Height;
+                n.TopFlatness = item["topFlatness"]?.GetValue<float>() ?? n.TopFlatness;
+                n.RimSteepness = item["rimSteepness"]?.GetValue<float>() ?? n.RimSteepness;
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Threshold = item["threshold"]?.GetValue<float>() ?? n.Threshold;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeTerraceNode n:
+                n.StepCount = item["stepCount"]?.GetValue<int>() ?? n.StepCount;
+                n.Sharpness = item["sharpness"]?.GetValue<float>() ?? n.Sharpness;
+                n.MinAltitude = item["minAltitude"]?.GetValue<float>() ?? n.MinAltitude;
+                n.MaxAltitude = item["maxAltitude"]?.GetValue<float>() ?? n.MaxAltitude;
+                n.Strength = item["strength"]?.GetValue<float>() ?? n.Strength; break;
+            case BiomeArchipelagoNode n:
+                n.IslandScale = item["islandScale"]?.GetValue<float>() ?? n.IslandScale;
+                n.Density = item["density"]?.GetValue<float>() ?? n.Density;
+                n.MaxHeight = item["maxHeight"]?.GetValue<float>() ?? n.MaxHeight;
+                n.AtollRingBias = item["atollRingBias"]?.GetValue<float>() ?? n.AtollRingBias;
+                n.OceanOnly = item["oceanOnly"]?.GetValue<bool>() ?? n.OceanOnly;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeSandDunesNode n:
+                n.Amplitude = item["amplitude"]?.GetValue<float>() ?? n.Amplitude;
+                n.Wavelength = item["wavelength"]?.GetValue<float>() ?? n.Wavelength;
+                n.WindDirectionDeg = item["windDirectionDeg"]?.GetValue<float>() ?? n.WindDirectionDeg;
+                n.Asymmetry = item["asymmetry"]?.GetValue<float>() ?? n.Asymmetry;
+                n.TargetBiome = item["targetBiome"]?.GetValue<string>() ?? n.TargetBiome;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeGlacierNode n:
+                n.Depth = item["depth"]?.GetValue<float>() ?? n.Depth;
+                n.Width = item["width"]?.GetValue<float>() ?? n.Width;
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.MinLatitude = item["minLatitude"]?.GetValue<float>() ?? n.MinLatitude;
+                n.FjordCarveDepth = item["fjordCarveDepth"]?.GetValue<float>() ?? n.FjordCarveDepth;
+                n.IceBias = item["iceBias"]?.GetValue<float>() ?? n.IceBias;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeTectonicPlatesNode n:
+                n.PlateCount = item["plateCount"]?.GetValue<int>() ?? n.PlateCount;
+                n.BoundaryWidth = item["boundaryWidth"]?.GetValue<float>() ?? n.BoundaryWidth;
+                n.UpliftHeight = item["upliftHeight"]?.GetValue<float>() ?? n.UpliftHeight;
+                n.TrenchDepth = item["trenchDepth"]?.GetValue<float>() ?? n.TrenchDepth;
+                n.Jitter = item["jitter"]?.GetValue<float>() ?? n.Jitter;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeWaterfallSpringNode n:
+                n.MinAltitude = item["minAltitude"]?.GetValue<float>() ?? n.MinAltitude;
+                n.SpringDensity = item["springDensity"]?.GetValue<float>() ?? n.SpringDensity;
+                n.ChannelWidth = item["channelWidth"]?.GetValue<float>() ?? n.ChannelWidth;
+                n.PlungePoolDepth = item["plungePoolDepth"]?.GetValue<float>() ?? n.PlungePoolDepth;
+                n.MistIntensity = item["mistIntensity"]?.GetValue<float>() ?? n.MistIntensity;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeGeyserNode n:
+                n.Density = item["density"]?.GetValue<float>() ?? n.Density;
+                n.BasinRadius = item["basinRadius"]?.GetValue<float>() ?? n.BasinRadius;
+                n.PoolDepth = item["poolDepth"]?.GetValue<float>() ?? n.PoolDepth;
+                n.EruptionIntervalSec = item["eruptionIntervalSec"]?.GetValue<float>() ?? n.EruptionIntervalSec;
+                n.PlumeHeight = item["plumeHeight"]?.GetValue<float>() ?? n.PlumeHeight;
+                n.TargetBiome = item["targetBiome"]?.GetValue<string>() ?? n.TargetBiome;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeLavaRiverNode n:
+                n.Width = item["width"]?.GetValue<float>() ?? n.Width;
+                n.Depth = item["depth"]?.GetValue<float>() ?? n.Depth;
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Meander = item["meander"]?.GetValue<float>() ?? n.Meander;
+                n.TargetBiome = item["targetBiome"]?.GetValue<string>() ?? n.TargetBiome;
+                n.BankCharWidth = item["bankCharWidth"]?.GetValue<float>() ?? n.BankCharWidth;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeCoralReefNode n:
+                n.MinDepth = item["minDepth"]?.GetValue<float>() ?? n.MinDepth;
+                n.MaxDepth = item["maxDepth"]?.GetValue<float>() ?? n.MaxDepth;
+                n.ShelfRaise = item["shelfRaise"]?.GetValue<float>() ?? n.ShelfRaise;
+                n.CoralDensity = item["coralDensity"]?.GetValue<float>() ?? n.CoralDensity;
+                n.FishBoost = item["fishBoost"]?.GetValue<float>() ?? n.FishBoost;
+                n.ShallowTintR = item["shallowTintR"]?.GetValue<float>() ?? n.ShallowTintR;
+                n.ShallowTintG = item["shallowTintG"]?.GetValue<float>() ?? n.ShallowTintG;
+                n.ShallowTintB = item["shallowTintB"]?.GetValue<float>() ?? n.ShallowTintB;
+                n.ProfileId = item["profileId"]?.GetValue<string>() ?? n.ProfileId;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeCaveBiomeNode n:
+                n.CaveBiomeName = item["caveBiomeName"]?.GetValue<string>() ?? n.CaveBiomeName;
+                n.MinDepth = item["minDepth"]?.GetValue<float>() ?? n.MinDepth;
+                n.MaxDepth = item["maxDepth"]?.GetValue<float>() ?? n.MaxDepth;
+                n.CavernScale = item["cavernScale"]?.GetValue<float>() ?? n.CavernScale;
+                n.TunnelFrequency = item["tunnelFrequency"]?.GetValue<float>() ?? n.TunnelFrequency;
+                n.Openness = item["openness"]?.GetValue<float>() ?? n.Openness;
+                n.TargetSurfaceBiome = item["targetSurfaceBiome"]?.GetValue<string>() ?? n.TargetSurfaceBiome;
+                n.ResourceVeinBoost = item["resourceVeinBoost"]?.GetValue<float>() ?? n.ResourceVeinBoost;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeEcotoneNode n:
+                n.BiomeA = item["biomeA"]?.GetValue<string>() ?? n.BiomeA;
+                n.BiomeB = item["biomeB"]?.GetValue<string>() ?? n.BiomeB;
+                n.TransitionWidth = item["transitionWidth"]?.GetValue<float>() ?? n.TransitionWidth;
+                n.EdgeNoiseAmp = item["edgeNoiseAmp"]?.GetValue<float>() ?? n.EdgeNoiseAmp;
+                n.BlendSharpness = item["blendSharpness"]?.GetValue<float>() ?? n.BlendSharpness; break;
+            case BiomeLandmarkPoiNode n:
+                n.PoiId = item["poiId"]?.GetValue<string>() ?? n.PoiId;
+                n.PrefabPath = item["prefabPath"]?.GetValue<string>() ?? n.PrefabPath;
+                n.TargetBiome = item["targetBiome"]?.GetValue<string>() ?? n.TargetBiome;
+                n.MinSpacing = item["minSpacing"]?.GetValue<float>() ?? n.MinSpacing;
+                n.MaxCount = item["maxCount"]?.GetValue<int>() ?? n.MaxCount;
+                n.FlattenRadius = item["flattenRadius"]?.GetValue<float>() ?? n.FlattenRadius;
+                n.Scale = item["scale"]?.GetValue<float>() ?? n.Scale;
+                n.AlignToNormal = item["alignToNormal"]?.GetValue<bool>() ?? n.AlignToNormal;
+                n.MinSlope = item["minSlope"]?.GetValue<float>() ?? n.MinSlope;
+                n.MaxSlope = item["maxSlope"]?.GetValue<float>() ?? n.MaxSlope;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeClearingNode n:
+                n.TargetBiome = item["targetBiome"]?.GetValue<string>() ?? n.TargetBiome;
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.ClearingSize = item["clearingSize"]?.GetValue<float>() ?? n.ClearingSize;
+                n.EdgeSoftness = item["edgeSoftness"]?.GetValue<float>() ?? n.EdgeSoftness;
+                n.KeepGrass = item["keepGrass"]?.GetValue<bool>() ?? n.KeepGrass;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeSnowDriftNode n:
+                n.SnowLineAltitude = item["snowLineAltitude"]?.GetValue<float>() ?? n.SnowLineAltitude;
+                n.MaxSlopeDeg = item["maxSlopeDeg"]?.GetValue<float>() ?? n.MaxSlopeDeg;
+                n.DriftDepth = item["driftDepth"]?.GetValue<float>() ?? n.DriftDepth;
+                n.WindDirectionDeg = item["windDirectionDeg"]?.GetValue<float>() ?? n.WindDirectionDeg;
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomePlanetaryRingsNode n:
+                n.InnerRadiusMul = item["innerRadiusMul"]?.GetValue<float>() ?? n.InnerRadiusMul;
+                n.OuterRadiusMul = item["outerRadiusMul"]?.GetValue<float>() ?? n.OuterRadiusMul;
+                n.TiltDeg = item["tiltDeg"]?.GetValue<float>() ?? n.TiltDeg;
+                n.RollDeg = item["rollDeg"]?.GetValue<float>() ?? n.RollDeg;
+                n.BandFrequency = item["bandFrequency"]?.GetValue<float>() ?? n.BandFrequency;
+                n.Opacity = item["opacity"]?.GetValue<float>() ?? n.Opacity;
+                n.ColorR = item["colorR"]?.GetValue<float>() ?? n.ColorR;
+                n.ColorG = item["colorG"]?.GetValue<float>() ?? n.ColorG;
+                n.ColorB = item["colorB"]?.GetValue<float>() ?? n.ColorB; break;
+            case BiomeAuroraNode n:
+                n.MinLatitude = item["minLatitude"]?.GetValue<float>() ?? n.MinLatitude;
+                n.Intensity = item["intensity"]?.GetValue<float>() ?? n.Intensity;
+                n.Altitude = item["altitude"]?.GetValue<float>() ?? n.Altitude;
+                n.Speed = item["speed"]?.GetValue<float>() ?? n.Speed;
+                n.CurtainScale = item["curtainScale"]?.GetValue<float>() ?? n.CurtainScale;
+                n.ColorAR = item["colorAR"]?.GetValue<float>() ?? n.ColorAR;
+                n.ColorAG = item["colorAG"]?.GetValue<float>() ?? n.ColorAG;
+                n.ColorAB = item["colorAB"]?.GetValue<float>() ?? n.ColorAB;
+                n.ColorBR = item["colorBR"]?.GetValue<float>() ?? n.ColorBR;
+                n.ColorBG = item["colorBG"]?.GetValue<float>() ?? n.ColorBG;
+                n.ColorBB = item["colorBB"]?.GetValue<float>() ?? n.ColorBB; break;
+            case BiomePlanetPhysicsNode n:
+                n.SurfaceGravity = item["surfaceGravity"]?.GetValue<float>() ?? n.SurfaceGravity;
+                n.AirDragMultiplier = item["airDragMultiplier"]?.GetValue<float>() ?? n.AirDragMultiplier;
+                n.JumpHeightScale = item["jumpHeightScale"]?.GetValue<float>() ?? n.JumpHeightScale;
+                n.ZoneMinAltitude = item["zoneMinAltitude"]?.GetValue<float>() ?? n.ZoneMinAltitude;
+                n.ZoneMaxAltitude = item["zoneMaxAltitude"]?.GetValue<float>() ?? n.ZoneMaxAltitude;
+                n.TargetBiome = item["targetBiome"]?.GetValue<string>() ?? n.TargetBiome; break;
+            case BiomeAmbientSoundscapeNode n:
+                n.TargetBiome = item["targetBiome"]?.GetValue<string>() ?? n.TargetBiome;
+                n.DayClipPath = item["dayClipPath"]?.GetValue<string>() ?? n.DayClipPath;
+                n.NightClipPath = item["nightClipPath"]?.GetValue<string>() ?? n.NightClipPath;
+                n.UnderwaterClipPath = item["underwaterClipPath"]?.GetValue<string>() ?? n.UnderwaterClipPath;
+                n.Volume = item["volume"]?.GetValue<float>() ?? n.Volume;
+                n.CrossfadeSeconds = item["crossfadeSeconds"]?.GetValue<float>() ?? n.CrossfadeSeconds; break;
         }
     }
 }

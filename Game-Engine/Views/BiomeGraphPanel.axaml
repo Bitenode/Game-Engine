@@ -60,6 +60,22 @@
 			<Setter Property="VerticalContentAlignment" Value="Center"/>
 		</Style>
 
+		<Style Selector="Button.biome-picker-item">
+			<Setter Property="HorizontalAlignment" Value="Stretch"/>
+			<Setter Property="HorizontalContentAlignment" Value="Left"/>
+			<Setter Property="Padding" Value="8,5"/>
+			<Setter Property="CornerRadius" Value="4"/>
+			<Setter Property="Background" Value="Transparent"/>
+			<Setter Property="BorderThickness" Value="0"/>
+			<Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseHighBrush}"/>
+		</Style>
+		<Style Selector="Button.biome-picker-item:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="{DynamicResource SystemControlHighlightListLowBrush}"/>
+		</Style>
+		<Style Selector="Button.biome-picker-item:pressed /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="{DynamicResource SystemControlHighlightListMediumBrush}"/>
+		</Style>
+
 		<Style Selector="Border.biome-toolbar-strip">
 			<Setter Property="Background" Value="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"/>
 			<Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}"/>
@@ -102,7 +118,7 @@
 						   Foreground="{DynamicResource SystemControlForegroundBaseHighBrush}"/>
 				<TextBlock Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
 						   Classes="biome-hint"
-						   Text="Ctrl+wheel zoom · middle-drag pan · right-click canvas to add/search nodes · Ctrl+Z / Ctrl+Y undo redo"/>
+						   Text="Ctrl+wheel zoom · middle/right-drag pan · right-click or Space to add/search nodes · Ctrl+Z / Ctrl+Y undo redo"/>
 			</Grid>
 		</Border>
 
@@ -110,54 +126,7 @@
 		<Border Classes="biome-toolbar-strip" DockPanel.Dock="Top" Padding="6,4">
 			<ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
 				<StackPanel Orientation="Horizontal" Spacing="6">
-					<TextBlock Text="Node"
-							   FontSize="11"
-							   VerticalAlignment="Center"
-							   Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"/>
-					<ComboBox x:Name="NodeTypeCombo"
-							  Classes="biome-node-combo"
-							  Width="168"
-							  SelectedIndex="0">
-						<ComboBoxItem Content="Noise" />
-						<ComboBoxItem Content="Coordinate" />
-						<ComboBoxItem Content="Temperature" />
-						<ComboBoxItem Content="Moisture" />
-						<ComboBoxItem Content="Biome Select" />
-						<ComboBoxItem Content="Biome Layer" />
-						<ComboBoxItem Content="Blend" />
-						<ComboBoxItem Content="Math" />
-						<ComboBoxItem Content="Height" />
-						<ComboBoxItem Content="Cave" />
-						<ComboBoxItem Content="Altitude" />
-						<ComboBoxItem Content="Slope" />
-						<ComboBoxItem Content="Erosion" />
-						<ComboBoxItem Content="Mask" />
-						<ComboBoxItem Content="River" />
-						<ComboBoxItem Content="Water Body" />
-						<ComboBoxItem Content="Water Path" />
-						<ComboBoxItem Content="Shore" />
-						<ComboBoxItem Content="Water Merge" />
-						<ComboBoxItem Content="Continent" />
-						<ComboBoxItem Content="Crater" />
-						<ComboBoxItem Content="Volcano" />
-						<ComboBoxItem Content="Cliff" />
-						<ComboBoxItem Content="Domain Warp" />
-						<ComboBoxItem Content="Climate" />
-						<ComboBoxItem Content="Rain Shadow" />
-						<ComboBoxItem Content="Season" />
-						<ComboBoxItem Content="Latitude Band" />
-						<ComboBoxItem Content="Flora Layer" />
-						<ComboBoxItem Content="Scatter Layer" />
-						<ComboBoxItem Content="Fauna Layer" />
-						<ComboBoxItem Content="Underwater Life" />
-						<ComboBoxItem Content="Resource Vein" />
-						<ComboBoxItem Content="Atmosphere" />
-						<ComboBoxItem Content="Weather Profile" />
-						<ComboBoxItem Content="Cloud Layer" />
-						<ComboBoxItem Content="Ice Sheet" />
-						<ComboBoxItem Content="Wetland" />
-					</ComboBox>
-					<Button x:Name="AddNodeBtn" Classes="biome-accent-btn" Content="Add Node"/>
+					<Button x:Name="AddNodePickerBtn" Classes="biome-accent-btn" Content="+ Add Node ▾"/>
 					<Button x:Name="DeleteNodeBtn" Classes="biome-danger-btn" Content="Delete"/>
 
 					<Border Width="1" Height="22" VerticalAlignment="Center"

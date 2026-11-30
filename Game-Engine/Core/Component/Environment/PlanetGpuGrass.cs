@@ -68,9 +68,16 @@ public static class PlanetGpuGrass
     static readonly List<TexBatch> s_batches = new();
     static readonly Dictionary<BatchKey, TexBatch> s_batchByKey = new();
     static readonly float[] s_bladeScratch = new float[MaxBladesPerPatch * FloatsPerInstance];
+    static float[]? s_visibleScratch;
+    static FrustumPlane[]? s_frustumPlanes;
     static readonly Dictionary<object, GrassGpu> s_gpus = new();
     static Texture2D? s_fallbackTex;
     static int s_bladeTotal;
+
+    struct FrustumPlane
+    {
+        public float A, B, C, D;
+    }
 
     /// <summary>GL objects for one view. Scene and Game each have their own context.</summary>
     sealed class GrassGpu
@@ -362,6 +369,14 @@ public static class PlanetGpuGrass
         // Enough unique cards per frame that the carpet stays textured once the mix is ready.
         int uploadsLeft = 16;
 
+        // Per-patch frustum culling in planet-local space: skips ~75% of grass patches behind/outside
+        // the camera without losing any visible density in front of the player.
+        var localViewProj = planetWorld * view * proj;
+        var planes = s_frustumPlanes ??= new FrustumPlane[6];
+        ExtractFrustumPlanes(in localViewProj, planes);
+        float sx = new SN.Vector3(planetWorld.M11, planetWorld.M12, planetWorld.M13).Length();
+        float patchMarginLocal = 14f / MathF.Max(sx, 0.001f);
+
         for (int bi = 0; bi < s_batches.Count; bi++)
         {
             var batch = s_batches[bi];
@@ -373,6 +388,11 @@ public static class PlanetGpuGrass
                 PlanetGrassTextureCache.Request(batch.Texture);
                 continue;
             }
+
+            int visibleSlots = CullAndPackVisiblePatches(batch, planes, patchMarginLocal, out var visibleData);
+            if (visibleSlots <= 0)
+                continue;
+
             if (!BindGrassTexture(gpu, cpuTex, ref uploadsLeft))
                 continue;
 
@@ -382,7 +402,7 @@ public static class PlanetGpuGrass
                 gpu.Bufs[batch] = buf;
             }
             gl.BindBuffer(BufferTargetARB.ArrayBuffer, buf.Vbo);
-            UploadBatch(gl, batch, buf);
+            UploadVisibleSlots(gl, visibleData, visibleSlots * batch.SlotFloats, buf);
 
             gl.EnableVertexAttribArray(2);
             gl.EnableVertexAttribArray(3);
@@ -392,7 +412,7 @@ public static class PlanetGpuGrass
             gl.VertexAttribPointer(2, 4, VertexAttribPointerType.Float, false, FloatsPerInstance * sizeof(float), (void*)0);
             gl.VertexAttribPointer(3, 4, VertexAttribPointerType.Float, false, FloatsPerInstance * sizeof(float), (void*)(4 * sizeof(float)));
             uint indexCount = batch.SingleCard ? 6u : (uint)gpu.IndexCount;
-            int instances = batch.Slots * batch.Blades;
+            int instances = visibleSlots * batch.Blades;
 #if XBOX_UWP
             // One draw of the whole carpet is what stops the GPU after you walk far enough
             // for it to fill. Same instances, several smaller draws.
@@ -440,27 +460,79 @@ public static class PlanetGpuGrass
         ShaderProgram.NotifyProgramUnbound(gl);
     }
 
-    /// <summary>
-    /// Upload this context's copy when the CPU batch changed. Scene and Game do not
-    /// share buffers, and the first view must not consume the update for the second.
-    /// </summary>
-    static unsafe void UploadBatch(GL gl, TexBatch batch, GrassBuf buf)
+    static void ExtractFrustumPlanes(in SN.Matrix4x4 vp, FrustumPlane[] planes)
     {
-        int floats = batch.Slots * batch.SlotFloats;
-        if (floats <= 0 || floats > batch.Packed.Length)
+        planes[0] = new FrustumPlane { A = vp.M14 + vp.M11, B = vp.M24 + vp.M21, C = vp.M34 + vp.M31, D = vp.M44 + vp.M41 };
+        planes[1] = new FrustumPlane { A = vp.M14 - vp.M11, B = vp.M24 - vp.M21, C = vp.M34 - vp.M31, D = vp.M44 - vp.M41 };
+        planes[2] = new FrustumPlane { A = vp.M14 + vp.M12, B = vp.M24 + vp.M22, C = vp.M34 + vp.M32, D = vp.M44 + vp.M42 };
+        planes[3] = new FrustumPlane { A = vp.M14 - vp.M12, B = vp.M24 - vp.M22, C = vp.M34 - vp.M32, D = vp.M44 - vp.M42 };
+        planes[4] = new FrustumPlane { A = vp.M13,          B = vp.M23,          C = vp.M33,          D = vp.M43 };
+        planes[5] = new FrustumPlane { A = vp.M14 - vp.M13, B = vp.M24 - vp.M23, C = vp.M34 - vp.M33, D = vp.M44 - vp.M43 };
+        for (int i = 0; i < 6; i++)
+        {
+            float lenSq = planes[i].A * planes[i].A + planes[i].B * planes[i].B + planes[i].C * planes[i].C;
+            if (lenSq > 1e-12f)
+            {
+                float inv = 1f / MathF.Sqrt(lenSq);
+                planes[i].A *= inv; planes[i].B *= inv; planes[i].C *= inv; planes[i].D *= inv;
+            }
+        }
+    }
+
+    static int CullAndPackVisiblePatches(TexBatch batch, FrustumPlane[] planes, float margin, out float[] scratch)
+    {
+        int slots = batch.Slots;
+        int sf = batch.SlotFloats;
+        int needFloats = slots * sf;
+        scratch = s_visibleScratch ??= new float[Math.Max(needFloats, sf * 64)];
+        if (scratch.Length < needFloats)
+        {
+            scratch = new float[Math.Max(needFloats, scratch.Length * 2)];
+            s_visibleScratch = scratch;
+        }
+
+        var src = batch.Packed;
+        float p0A = planes[0].A, p0B = planes[0].B, p0C = planes[0].C, p0D = planes[0].D;
+        float p1A = planes[1].A, p1B = planes[1].B, p1C = planes[1].C, p1D = planes[1].D;
+        float p2A = planes[2].A, p2B = planes[2].B, p2C = planes[2].C, p2D = planes[2].D;
+        float p3A = planes[3].A, p3B = planes[3].B, p3C = planes[3].C, p3D = planes[3].D;
+        float p4A = planes[4].A, p4B = planes[4].B, p4C = planes[4].C, p4D = planes[4].D;
+        float p5A = planes[5].A, p5B = planes[5].B, p5C = planes[5].C, p5D = planes[5].D;
+        float negM = -margin;
+
+        int vis = 0;
+        for (int s = 0; s < slots; s++)
+        {
+            int o = s * sf;
+            float px = src[o];
+            float py = src[o + 1];
+            float pz = src[o + 2];
+            if (p0A * px + p0B * py + p0C * pz + p0D < negM) continue;
+            if (p1A * px + p1B * py + p1C * pz + p1D < negM) continue;
+            if (p2A * px + p2B * py + p2C * pz + p2D < negM) continue;
+            if (p3A * px + p3B * py + p3C * pz + p3D < negM) continue;
+            if (p4A * px + p4B * py + p4C * pz + p4D < negM) continue;
+            if (p5A * px + p5B * py + p5C * pz + p5D < negM) continue;
+
+            Array.Copy(src, o, scratch, vis * sf, sf);
+            vis++;
+        }
+        return vis;
+    }
+
+    static unsafe void UploadVisibleSlots(GL gl, float[] data, int floats, GrassBuf buf)
+    {
+        if (floats <= 0 || floats > data.Length)
             return;
-        if (buf.Revision == batch.Revision && buf.GpuFloats >= floats)
-            return;
-        fixed (float* ptr = batch.Packed)
+        fixed (float* ptr = data)
         {
             if (floats > buf.GpuFloats)
             {
-                int cap = Math.Max(floats, buf.GpuFloats * 3 / 2);
+                int cap = Math.Max(floats, Math.Max(FloatsPerInstance * 64, buf.GpuFloats * 3 / 2));
                 gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(cap * sizeof(float)), null, BufferUsageARB.DynamicDraw);
                 buf.GpuFloats = cap;
             }
             gl.BufferSubData(BufferTargetARB.ArrayBuffer, 0, (nuint)(floats * sizeof(float)), ptr);
-            buf.Revision = batch.Revision;
         }
     }
 

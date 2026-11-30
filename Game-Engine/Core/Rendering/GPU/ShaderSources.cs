@@ -32,6 +32,8 @@ public static class ShaderSources
         public const string PlanetWaterFrag      = "Planet/PlanetWater.frag.glsl";
         public const string PlanetAtmosphereVert = "Planet/PlanetAtmosphere.vert.glsl";
         public const string PlanetAtmosphereFrag = "Planet/PlanetAtmosphere.frag.glsl";
+        public const string PlanetRingsVert      = "Planet/PlanetRings.vert.glsl";
+        public const string PlanetRingsFrag      = "Planet/PlanetRings.frag.glsl";
         public const string PlanetCloudsVert     = "Planet/PlanetClouds.vert.glsl";
         public const string PlanetCloudsFrag     = "Planet/PlanetClouds.frag.glsl";
         public const string PlanetGpuGrassVert   = "Planet/PlanetGpuGrass.vert.glsl";
@@ -153,6 +155,8 @@ public static class ShaderSources
     public static string PlanetWaterFrag       => LoadDesktop(Paths.PlanetWaterFrag);
     public static string PlanetAtmosphereVert  => LoadDesktop(Paths.PlanetAtmosphereVert);
     public static string PlanetAtmosphereFrag  => LoadDesktop(Paths.PlanetAtmosphereFrag);
+    public static string PlanetRingsVert       => LoadDesktop(Paths.PlanetRingsVert);
+    public static string PlanetRingsFrag       => LoadDesktop(Paths.PlanetRingsFrag);
     public static string PlanetCloudsVert      => LoadDesktop(Paths.PlanetCloudsVert);
     public static string PlanetCloudsFrag      => LoadDesktop(Paths.PlanetCloudsFrag);
     public static string PlanetGpuGrassVert    => LoadDesktop(Paths.PlanetGpuGrassVert);

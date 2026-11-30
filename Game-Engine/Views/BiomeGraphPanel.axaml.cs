@@ -5,13 +5,17 @@ using System.Globalization;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using Game_Engine.Core.Biome;
 using Game_Engine.Core.Biome.Graph;
+using Game_Engine.Core.Noise;
 
 namespace Game_Engine.Views;
 
@@ -23,7 +27,12 @@ public partial class BiomeGraphPanel : UserControl
     StackPanel? _propsPanel;
     TextBlock? _propsNodeName;
     TextBlock? _txtGraphPath;
-    ComboBox? _nodeTypeCombo;
+    Button? _addNodePickerBtn;
+    Flyout? _addNodeFlyout;
+    TextBox? _pickerSearchBox;
+    StackPanel? _pickerListPanel;
+    Point? _pickerTargetWorldPos;
+    BiomeNodeDescriptor? _pickerFirstMatch;
     bool _loadedOnce;
     string _currentGraphPath = "";
     Dictionary<string, VegetationProfile> _vegProfiles = new(StringComparer.OrdinalIgnoreCase);
@@ -38,7 +47,11 @@ public partial class BiomeGraphPanel : UserControl
     float _zoom = 1f;
     float _panX, _panY;
     bool _panning;
+    bool _panButtonIsRight;
+    bool _panMovedPastThreshold;
     Point _panStart;
+    Point _panPressOrigin;
+    Point _lastCanvasMouseScreenPos = new(240, 200);
 
     // Undo/redo stacks
     readonly Stack<string> _undoStack = new();
@@ -66,9 +79,8 @@ public partial class BiomeGraphPanel : UserControl
         _propsPanel = this.FindControl<StackPanel>("PropsPanel");
         _propsNodeName = this.FindControl<TextBlock>("PropsNodeName");
         _txtGraphPath = this.FindControl<TextBlock>("TxtGraphPath");
-        _nodeTypeCombo = this.FindControl<ComboBox>("NodeTypeCombo");
+        _addNodePickerBtn = this.FindControl<Button>("AddNodePickerBtn");
 
-        var addBtn = this.FindControl<Button>("AddNodeBtn");
         var delBtn = this.FindControl<Button>("DeleteNodeBtn");
         var saveBtn = this.FindControl<Button>("SaveBtn");
         var loadBtn = this.FindControl<Button>("LoadBtn");
@@ -79,7 +91,9 @@ public partial class BiomeGraphPanel : UserControl
         var undoBtn = this.FindControl<Button>("UndoBtn");
         var redoBtn = this.FindControl<Button>("RedoBtn");
 
-        if (addBtn != null) addBtn.Click += OnAddNode;
+        BuildAddNodeFlyout();
+        if (_addNodePickerBtn != null)
+            _addNodePickerBtn.Click += (_, _) => OpenAddNodePicker(_addNodePickerBtn, worldPos: null, atPointer: false);
         if (delBtn != null) delBtn.Click += OnDeleteNode;
         if (saveBtn != null) saveBtn.Click += OnSave;
         if (loadBtn != null) loadBtn.Click += OnLoad;
@@ -180,6 +194,17 @@ public partial class BiomeGraphPanel : UserControl
         {
             if (e.Key == Key.Z) { OnUndo(null, e); e.Handled = true; }
             else if (e.Key == Key.Y) { OnRedo(null, e); e.Handled = true; }
+        }
+        else if (e.Key == Key.Space && e.KeyModifiers == KeyModifiers.None && _canvas != null)
+        {
+            var wp = ScreenToWorld(_lastCanvasMouseScreenPos);
+            OpenAddNodePicker(_canvas, wp, atPointer: true);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Delete && _selectedNode != null && _selectedNode is not BiomeOutputNode)
+        {
+            OnDeleteNode(null, e);
+            e.Handled = true;
         }
     }
 
@@ -384,61 +409,17 @@ public partial class BiomeGraphPanel : UserControl
 
     static string F(float v) => v.ToString(CultureInfo.InvariantCulture);
 
-    static Color GetNodeColor(BiomeNode node) => node switch
+    static Color GetNodeColor(BiomeNode node)
     {
-        BiomeOutputNode => Color.Parse("#443344"),
-        BiomeLayerNode => Color.Parse("#2D4430"),
-        BiomeNoiseNode => Color.Parse("#2D3344"),
-        BiomeCaveNode => Color.Parse("#442D2D"),
-        BiomeAltitudeNode => Color.Parse("#2D4444"),
-        BiomeSlopeNode => Color.Parse("#44442D"),
-        BiomeErosionNode => Color.Parse("#3D2D44"),
-        BiomeMaskNode => Color.Parse("#2D3D3D"),
-        BiomeRiverNode => Color.Parse("#2D3D44"),
-        BiomeWaterBodyNode => Color.Parse("#2D3A55"),
-        BiomeWaterPathNode => Color.Parse("#2D4555"),
-        BiomeShoreNode => Color.Parse("#554D2D"),
-        BiomeWaterMergeNode => Color.Parse("#3D3D55"),
-        BiomeContinentNode or BiomeCraterNode or BiomeVolcanoNode or BiomeCliffNode or BiomeDomainWarpNode
-            => Color.Parse("#44382D"),
-        BiomeClimateNode or BiomeRainShadowNode or BiomeSeasonNode or BiomeLatitudeBandNode
-            => Color.Parse("#2D4440"),
-        BiomeFloraLayerNode or BiomeFaunaLayerNode or BiomeUnderwaterLifeNode or BiomeResourceVeinNode
-            => Color.Parse("#2D442D"),
-        BiomeScatterLayerNode => Color.Parse("#3D3D2D"),
-        BiomeAtmosphereNode or BiomeWeatherProfileNode or BiomeCloudLayerNode
-            => Color.Parse("#2D3544"),
-        BiomeIceSheetNode or BiomeWetlandNode => Color.Parse("#2D4050"),
-        _ => Color.Parse("#2D2D44"),
-    };
+        var desc = BiomeNodeRegistry.FindByNode(node);
+        return desc != null ? Color.Parse(desc.BodyColorHex) : Color.Parse("#2D2D44");
+    }
 
-    static Color GetNodeHeaderColor(BiomeNode node) => node switch
+    static Color GetNodeHeaderColor(BiomeNode node)
     {
-        BiomeOutputNode => Color.Parse("#664466"),
-        BiomeLayerNode => Color.Parse("#406640"),
-        BiomeNoiseNode => Color.Parse("#405060"),
-        BiomeCaveNode => Color.Parse("#604040"),
-        BiomeAltitudeNode => Color.Parse("#406666"),
-        BiomeSlopeNode => Color.Parse("#666640"),
-        BiomeErosionNode => Color.Parse("#604066"),
-        BiomeMaskNode => Color.Parse("#406060"),
-        BiomeRiverNode => Color.Parse("#406066"),
-        BiomeWaterBodyNode => Color.Parse("#4060AA"),
-        BiomeWaterPathNode => Color.Parse("#4088AA"),
-        BiomeShoreNode => Color.Parse("#AA8840"),
-        BiomeWaterMergeNode => Color.Parse("#6666AA"),
-        BiomeContinentNode or BiomeCraterNode or BiomeVolcanoNode or BiomeCliffNode or BiomeDomainWarpNode
-            => Color.Parse("#886644"),
-        BiomeClimateNode or BiomeRainShadowNode or BiomeSeasonNode or BiomeLatitudeBandNode
-            => Color.Parse("#448866"),
-        BiomeFloraLayerNode or BiomeFaunaLayerNode or BiomeUnderwaterLifeNode or BiomeResourceVeinNode
-            => Color.Parse("#448844"),
-        BiomeScatterLayerNode => Color.Parse("#888844"),
-        BiomeAtmosphereNode or BiomeWeatherProfileNode or BiomeCloudLayerNode
-            => Color.Parse("#446688"),
-        BiomeIceSheetNode or BiomeWetlandNode => Color.Parse("#4488AA"),
-        _ => Color.Parse("#404060"),
-    };
+        var desc = BiomeNodeRegistry.FindByNode(node);
+        return desc != null ? Color.Parse(desc.HeaderColorHex) : Color.Parse("#404060");
+    }
 
     // ── Port hit testing ──
 
@@ -495,14 +476,19 @@ public partial class BiomeGraphPanel : UserControl
     void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (_canvas == null) return;
+        _canvas.Focus();
         var props = e.GetCurrentPoint(_canvas).Properties;
         var screenPos = e.GetPosition(_canvas);
+        _lastCanvasMouseScreenPos = screenPos;
         var worldPos = ScreenToWorld(screenPos);
 
         if (props.IsMiddleButtonPressed || props.IsRightButtonPressed)
         {
             _panning = true;
+            _panButtonIsRight = props.IsRightButtonPressed && !props.IsMiddleButtonPressed;
+            _panMovedPastThreshold = false;
             _panStart = screenPos;
+            _panPressOrigin = screenPos;
             e.Pointer.Capture(_canvas);
             e.Handled = true;
             return;
@@ -561,9 +547,15 @@ public partial class BiomeGraphPanel : UserControl
     {
         if (_canvas == null) return;
         var screenPos = e.GetPosition(_canvas);
+        _lastCanvasMouseScreenPos = screenPos;
 
         if (_panning)
         {
+            double dx = screenPos.X - _panPressOrigin.X;
+            double dy = screenPos.Y - _panPressOrigin.Y;
+            if (dx * dx + dy * dy > 25.0)
+                _panMovedPastThreshold = true;
+
             _panX += (float)(screenPos.X - _panStart.X);
             _panY += (float)(screenPos.Y - _panStart.Y);
             _panStart = screenPos;
@@ -626,7 +618,19 @@ public partial class BiomeGraphPanel : UserControl
         if (_canvas == null) return;
         e.Pointer.Capture(null);
 
-        if (_panning) { _panning = false; return; }
+        if (_panning)
+        {
+            bool openPicker = _panButtonIsRight && !_panMovedPastThreshold;
+            _panning = false;
+            _panButtonIsRight = false;
+            if (openPicker)
+            {
+                var screenPos = e.GetPosition(_canvas);
+                _lastCanvasMouseScreenPos = screenPos;
+                OpenAddNodePicker(_canvas, ScreenToWorld(screenPos), atPointer: true);
+            }
+            return;
+        }
 
         if (_draggingPort != null)
         {
@@ -685,56 +689,169 @@ public partial class BiomeGraphPanel : UserControl
         Redraw();
     }
 
-    // ── Toolbar handlers ──
+    // ── Searchable Categorized Add Node Picker ──
 
-    void OnAddNode(object? sender, RoutedEventArgs e)
+    void BuildAddNodeFlyout()
     {
-        int idx = _nodeTypeCombo?.SelectedIndex ?? 0;
-        BiomeNode node = idx switch
+        _pickerSearchBox = new TextBox
         {
-            0 => new BiomeNoiseNode(),
-            1 => new BiomeCoordinateNode(),
-            2 => new BiomeTemperatureNode(),
-            3 => new BiomeMoistureNode(),
-            4 => new BiomeSelectNode(),
-            5 => new BiomeLayerNode(),
-            6 => new BiomeBlendNode(),
-            7 => new BiomeMathNode(),
-            8 => new BiomeHeightNode(),
-            9 => new BiomeCaveNode(),
-            10 => new BiomeAltitudeNode(),
-            11 => new BiomeSlopeNode(),
-            12 => new BiomeErosionNode(),
-            13 => new BiomeMaskNode(),
-            14 => new BiomeRiverNode(),
-            15 => new BiomeWaterBodyNode(),
-            16 => new BiomeWaterPathNode(),
-            17 => new BiomeShoreNode(),
-            18 => new BiomeWaterMergeNode(),
-            19 => new BiomeContinentNode(),
-            20 => new BiomeCraterNode(),
-            21 => new BiomeVolcanoNode(),
-            22 => new BiomeCliffNode(),
-            23 => new BiomeDomainWarpNode(),
-            24 => new BiomeClimateNode(),
-            25 => new BiomeRainShadowNode(),
-            26 => new BiomeSeasonNode(),
-            27 => new BiomeLatitudeBandNode(),
-            28 => new BiomeFloraLayerNode(),
-            29 => new BiomeScatterLayerNode(),
-            30 => new BiomeFaunaLayerNode(),
-            31 => new BiomeUnderwaterLifeNode(),
-            32 => new BiomeResourceVeinNode(),
-            33 => new BiomeAtmosphereNode(),
-            34 => new BiomeWeatherProfileNode(),
-            35 => new BiomeCloudLayerNode(),
-            36 => new BiomeIceSheetNode(),
-            37 => new BiomeWetlandNode(),
-            _ => new BiomeNoiseNode(),
+            PlaceholderText = "Search nodes (e.g. mountain, remap, cellular)...",
+            FontSize = 11,
+            Margin = new Thickness(0, 0, 0, 6),
+        };
+        _pickerSearchBox.TextChanged += (_, _) => PopulateNodePickerList(_pickerSearchBox.Text);
+        _pickerSearchBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && _pickerFirstMatch != null)
+            {
+                SpawnNodeFromDescriptor(_pickerFirstMatch);
+                _addNodeFlyout?.Hide();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _addNodeFlyout?.Hide();
+                e.Handled = true;
+            }
         };
 
-        node.EditorX = -_panX / _zoom + 200;
-        node.EditorY = -_panY / _zoom + 200;
+        _pickerListPanel = new StackPanel { Spacing = 2 };
+
+        var scroll = new ScrollViewer
+        {
+            MaxHeight = 360,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = _pickerListPanel,
+        };
+
+        var root = new DockPanel { Width = 290 };
+        DockPanel.SetDock(_pickerSearchBox, Dock.Top);
+        root.Children.Add(_pickerSearchBox);
+        root.Children.Add(scroll);
+
+        _addNodeFlyout = new Flyout
+        {
+            Content = root,
+            Placement = PlacementMode.BottomEdgeAlignedLeft,
+            ShowMode = FlyoutShowMode.Standard,
+        };
+        _addNodeFlyout.Opened += (_, _) =>
+        {
+            if (_pickerSearchBox != null)
+            {
+                _pickerSearchBox.Text = "";
+                PopulateNodePickerList("");
+                Dispatcher.UIThread.Post(() => _pickerSearchBox?.Focus(), DispatcherPriority.Input);
+            }
+        };
+    }
+
+    void OpenAddNodePicker(Control target, Point? worldPos, bool atPointer)
+    {
+        if (_addNodeFlyout == null) return;
+        _pickerTargetWorldPos = worldPos;
+        _addNodeFlyout.Placement = atPointer ? PlacementMode.Pointer : PlacementMode.BottomEdgeAlignedLeft;
+        _addNodeFlyout.ShowAt(target, showAtPointer: atPointer);
+    }
+
+    void PopulateNodePickerList(string? query)
+    {
+        if (_pickerListPanel == null) return;
+        _pickerListPanel.Children.Clear();
+        _pickerFirstMatch = null;
+
+        var matches = BiomeNodeRegistry.Search(query).ToList();
+        if (matches.Count == 0)
+        {
+            _pickerListPanel.Children.Add(new TextBlock
+            {
+                Text = "No matching nodes",
+                FontSize = 11,
+                Opacity = 0.65,
+                Margin = new Thickness(8, 10),
+            });
+            return;
+        }
+
+        var byCategory = matches
+            .GroupBy(d => d.Category, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+
+        foreach (var cat in BiomeNodeRegistry.CategoryOrder)
+        {
+            if (!byCategory.TryGetValue(cat, out var items) || items.Count == 0)
+                continue;
+
+            _pickerListPanel.Children.Add(new TextBlock
+            {
+                Text = cat.ToUpperInvariant(),
+                FontSize = 10,
+                FontWeight = FontWeight.SemiBold,
+                Opacity = 0.65,
+                Margin = new Thickness(6, 6, 6, 2),
+            });
+
+            foreach (var desc in items)
+            {
+                _pickerFirstMatch ??= desc;
+                var d = desc;
+
+                var row = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                row.Children.Add(new Ellipse
+                {
+                    Width = 8,
+                    Height = 8,
+                    Fill = new SolidColorBrush(Color.Parse(d.HeaderColorHex)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                row.Children.Add(new TextBlock
+                {
+                    Text = d.DisplayName,
+                    FontSize = 11,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+
+                var btn = new Button
+                {
+                    Content = row,
+                };
+                btn.Classes.Add("biome-picker-item");
+                ToolTip.SetTip(btn, d.Description);
+                btn.Click += (_, _) =>
+                {
+                    SpawnNodeFromDescriptor(d);
+                    _addNodeFlyout?.Hide();
+                };
+                _pickerListPanel.Children.Add(btn);
+            }
+        }
+    }
+
+    void SpawnNodeFromDescriptor(BiomeNodeDescriptor desc)
+    {
+        var node = desc.Factory();
+        if (_pickerTargetWorldPos.HasValue)
+        {
+            node.EditorX = (float)_pickerTargetWorldPos.Value.X;
+            node.EditorY = (float)_pickerTargetWorldPos.Value.Y;
+        }
+        else if (_canvas != null && _canvas.Bounds.Width > 10 && _canvas.Bounds.Height > 10)
+        {
+            var center = ScreenToWorld(new Point(_canvas.Bounds.Width * 0.5, _canvas.Bounds.Height * 0.5));
+            node.EditorX = (float)center.X - NodeWidth * 0.5f;
+            node.EditorY = (float)center.Y - 40f;
+        }
+        else
+        {
+            node.EditorX = -_panX / _zoom + 200;
+            node.EditorY = -_panY / _zoom + 200;
+        }
+
         _graph.AddNode(node);
         _selectedNode = node;
         CaptureUndo();
@@ -1568,6 +1685,245 @@ public partial class BiomeGraphPanel : UserControl
                 AddPropFloat("Reed Density", n.ReedDensity, v => n.ReedDensity = v);
                 AddPropFloat("Moisture Boost", n.MoistureBoost, v => n.MoistureBoost = v);
                 AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
+                break;
+            case BiomeCellularNoiseNode n:
+                AddPropFloat("Frequency", n.Frequency, v => { n.Frequency = v; n.Inputs[0].DefaultValue = new[] { v }; });
+                AddPropSlider("Jitter", n.Jitter, 0f, 1f, v => { n.Jitter = v; n.Inputs[1].DefaultValue = new[] { v }; });
+                AddPropCombo("Distance", Enum.GetNames<CellularDistanceMode>(), n.DistanceMode.ToString(), v =>
+                {
+                    if (Enum.TryParse<CellularDistanceMode>(v, out var dm)) n.DistanceMode = dm;
+                });
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeRemapNode n:
+                AddPropFloat("In Min", n.InMin, v => { n.InMin = v; n.Inputs[1].DefaultValue = new[] { v }; });
+                AddPropFloat("In Max", n.InMax, v => { n.InMax = v; n.Inputs[2].DefaultValue = new[] { v }; });
+                AddPropFloat("Out Min", n.OutMin, v => { n.OutMin = v; n.Inputs[3].DefaultValue = new[] { v }; });
+                AddPropFloat("Out Max", n.OutMax, v => { n.OutMax = v; n.Inputs[4].DefaultValue = new[] { v }; });
+                AddPropCheckbox("Clamp Output", n.ClampOutput, v => n.ClampOutput = v);
+                break;
+            case BiomeCurveNode n:
+                AddPropCombo("Mode", new[] { "Power", "Bias", "Gain", "EaseIn", "EaseOut", "S-Curve", "Bell" }, n.Mode, v => n.Mode = v);
+                AddPropFloat("Parameter", n.Parameter, v => n.Parameter = v);
+                break;
+            case BiomeClampNode n:
+                AddPropFloat("Min", n.Min, v => { n.Min = v; n.Inputs[1].DefaultValue = new[] { v }; });
+                AddPropFloat("Max", n.Max, v => { n.Max = v; n.Inputs[2].DefaultValue = new[] { v }; });
+                break;
+            case BiomeInvertNode n:
+                AddPropCheckbox("Signed (-x)", n.SignedMode, v => n.SignedMode = v);
+                break;
+            case BiomeSmoothstepNode n:
+                AddPropFloat("Edge 0", n.Edge0, v => { n.Edge0 = v; n.Inputs[1].DefaultValue = new[] { v }; });
+                AddPropFloat("Edge 1", n.Edge1, v => { n.Edge1 = v; n.Inputs[2].DefaultValue = new[] { v }; });
+                break;
+            case BiomeHeightBandNode n:
+                AddPropFloat("Min Alt", n.MinAltitude, v => n.MinAltitude = v);
+                AddPropFloat("Max Alt", n.MaxAltitude, v => n.MaxAltitude = v);
+                AddPropFloat("Falloff", n.Falloff, v => n.Falloff = MathF.Max(0.0001f, v));
+                break;
+            case BiomeCurvatureSlopeNode n:
+                AddPropFloat("Sample Rad", n.SampleRadius, v => n.SampleRadius = Math.Clamp(v, 0.0005f, 0.25f));
+                AddPropFloat("Slope Scale", n.SlopeScale, v => n.SlopeScale = v);
+                AddPropFloat("Curv Scale", n.CurvatureScale, v => n.CurvatureScale = v);
+                break;
+            case BiomeGraphMergeNode n:
+                AddPropCombo("Channel", new[] { "Height", "Life", "Scatter", "Climate", "Atmosphere" }, n.Channel, v =>
+                {
+                    n.Channel = v;
+                    Redraw();
+                });
+                AddPropCombo("Blend Mode", new[] { "Add", "Average", "Max", "Min", "Multiply" }, n.BlendMode, v => n.BlendMode = v);
+                break;
+            case BiomeMountainRangeNode n:
+                AddPropFloat("Height", n.Height, v => { n.Height = v; n.Inputs[1].DefaultValue = new[] { v }; });
+                AddPropFloat("Frequency", n.Frequency, v => n.Frequency = v);
+                AddPropFloat("Sharpness", n.Sharpness, v => n.Sharpness = v);
+                AddPropFloat("Warp Str", n.WarpStrength, v => n.WarpStrength = v);
+                AddPropInt("Ridge Count", n.RidgeCount, v => n.RidgeCount = Math.Clamp(v, 1, 8));
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeCanyonNode n:
+                AddPropFloat("Depth", n.Depth, v => { n.Depth = v; n.Inputs[1].DefaultValue = new[] { v }; });
+                AddPropFloat("Width", n.Width, v => n.Width = v);
+                AddPropFloat("Steepness", n.WallSteepness, v => n.WallSteepness = v);
+                AddPropFloat("Frequency", n.Frequency, v => n.Frequency = v);
+                AddPropFloat("Meander", n.Meander, v => n.Meander = v);
+                AddPropInt("Terraces", n.TerraceSteps, v => n.TerraceSteps = Math.Clamp(v, 0, 15));
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomePlateauNode n:
+                AddPropFloat("Height", n.Height, v => { n.Height = v; n.Inputs[1].DefaultValue = new[] { v }; });
+                AddPropSlider("Top Flatness", n.TopFlatness, 0f, 1f, v => n.TopFlatness = v);
+                AddPropFloat("Rim Steep", n.RimSteepness, v => n.RimSteepness = v);
+                AddPropFloat("Frequency", n.Frequency, v => n.Frequency = v);
+                AddPropSlider("Threshold", n.Threshold, 0.05f, 0.95f, v => n.Threshold = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeTerraceNode n:
+                AddPropInt("Step Count", n.StepCount, v => n.StepCount = Math.Clamp(v, 2, 64));
+                AddPropSlider("Sharpness", n.Sharpness, 0f, 0.99f, v => n.Sharpness = v);
+                AddPropFloat("Min Alt", n.MinAltitude, v => n.MinAltitude = v);
+                AddPropFloat("Max Alt", n.MaxAltitude, v => n.MaxAltitude = v);
+                AddPropSlider("Strength", n.Strength, 0f, 1f, v => n.Strength = v);
+                break;
+            case BiomeArchipelagoNode n:
+                AddPropFloat("Island Scale", n.IslandScale, v => n.IslandScale = v);
+                AddPropSlider("Density", n.Density, 0.05f, 0.95f, v => n.Density = v);
+                AddPropFloat("Max Height", n.MaxHeight, v => n.MaxHeight = v);
+                AddPropSlider("Atoll Bias", n.AtollRingBias, 0f, 1f, v => n.AtollRingBias = v);
+                AddPropCheckbox("Ocean Only", n.OceanOnly, v => n.OceanOnly = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeSandDunesNode n:
+                AddPropFloat("Amplitude", n.Amplitude, v => n.Amplitude = v);
+                AddPropFloat("Wavelength", n.Wavelength, v => n.Wavelength = v);
+                AddPropFloat("Wind Deg", n.WindDirectionDeg, v => n.WindDirectionDeg = v);
+                AddPropSlider("Asymmetry", n.Asymmetry, 0.1f, 0.9f, v => n.Asymmetry = v);
+                AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeGlacierNode n:
+                AddPropFloat("Depth", n.Depth, v => n.Depth = v);
+                AddPropFloat("Width", n.Width, v => n.Width = v);
+                AddPropFloat("Frequency", n.Frequency, v => n.Frequency = v);
+                AddPropSlider("Min Lat", n.MinLatitude, 0f, 0.98f, v => n.MinLatitude = v);
+                AddPropFloat("Fjord Depth", n.FjordCarveDepth, v => n.FjordCarveDepth = v);
+                AddPropSlider("Ice Bias", n.IceBias, 0f, 1f, v => n.IceBias = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeTectonicPlatesNode n:
+                AddPropInt("Plate Count", n.PlateCount, v => n.PlateCount = Math.Clamp(v, 2, 128));
+                AddPropFloat("Border Width", n.BoundaryWidth, v => n.BoundaryWidth = v);
+                AddPropFloat("Uplift H", n.UpliftHeight, v => n.UpliftHeight = v);
+                AddPropFloat("Trench Depth", n.TrenchDepth, v => n.TrenchDepth = v);
+                AddPropSlider("Jitter", n.Jitter, 0f, 1f, v => n.Jitter = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeWaterfallSpringNode n:
+                AddPropSlider("Min Alt", n.MinAltitude, 0f, 1f, v => n.MinAltitude = v);
+                AddPropSlider("Density", n.SpringDensity, 0.01f, 1f, v => n.SpringDensity = v);
+                AddPropFloat("Channel W", n.ChannelWidth, v => n.ChannelWidth = v);
+                AddPropFloat("Plunge Depth", n.PlungePoolDepth, v => n.PlungePoolDepth = v);
+                AddPropSlider("Mist", n.MistIntensity, 0f, 2f, v => n.MistIntensity = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeGeyserNode n:
+                AddPropSlider("Density", n.Density, 0.01f, 1f, v => n.Density = v);
+                AddPropFloat("Basin Rad", n.BasinRadius, v => n.BasinRadius = v);
+                AddPropFloat("Pool Depth", n.PoolDepth, v => n.PoolDepth = v);
+                AddPropFloat("Interval (s)", n.EruptionIntervalSec, v => n.EruptionIntervalSec = MathF.Max(1f, v));
+                AddPropFloat("Plume H", n.PlumeHeight, v => n.PlumeHeight = v);
+                AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeLavaRiverNode n:
+                AddPropFloat("Width", n.Width, v => n.Width = v);
+                AddPropFloat("Depth", n.Depth, v => n.Depth = v);
+                AddPropFloat("Frequency", n.Frequency, v => n.Frequency = v);
+                AddPropSlider("Meander", n.Meander, 0f, 2f, v => n.Meander = v);
+                AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
+                AddPropFloat("Char Width", n.BankCharWidth, v => n.BankCharWidth = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeCoralReefNode n:
+                AddPropFloat("Min Depth", n.MinDepth, v => n.MinDepth = v);
+                AddPropFloat("Max Depth", n.MaxDepth, v => n.MaxDepth = v);
+                AddPropFloat("Shelf Raise", n.ShelfRaise, v => n.ShelfRaise = v);
+                AddPropSlider("Coral Dens", n.CoralDensity, 0f, 1f, v => n.CoralDensity = v);
+                AddPropFloat("Fish Boost", n.FishBoost, v => n.FishBoost = v);
+                AddPropSlider("Tint R", n.ShallowTintR, 0f, 1f, v => n.ShallowTintR = v);
+                AddPropSlider("Tint G", n.ShallowTintG, 0f, 1f, v => n.ShallowTintG = v);
+                AddPropSlider("Tint B", n.ShallowTintB, 0f, 1f, v => n.ShallowTintB = v);
+                AddPropText("Profile Id", n.ProfileId, v => n.ProfileId = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeCaveBiomeNode n:
+                AddPropText("Biome Name", n.CaveBiomeName, v => n.CaveBiomeName = v);
+                AddPropFloat("Min Depth", n.MinDepth, v => n.MinDepth = v);
+                AddPropFloat("Max Depth", n.MaxDepth, v => n.MaxDepth = v);
+                AddPropFloat("Cavern Scale", n.CavernScale, v => n.CavernScale = v);
+                AddPropFloat("Tunnel Freq", n.TunnelFrequency, v => n.TunnelFrequency = v);
+                AddPropSlider("Openness", n.Openness, 0.1f, 2f, v => n.Openness = v);
+                AddPropText("Surface Biome", n.TargetSurfaceBiome, v => n.TargetSurfaceBiome = v);
+                AddPropFloat("Vein Boost", n.ResourceVeinBoost, v => n.ResourceVeinBoost = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeEcotoneNode n:
+                AddPropText("Biome A", n.BiomeA, v => n.BiomeA = v);
+                AddPropText("Biome B", n.BiomeB, v => n.BiomeB = v);
+                AddPropSlider("Trans Width", n.TransitionWidth, 0.02f, 1f, v => n.TransitionWidth = v);
+                AddPropSlider("Edge Noise", n.EdgeNoiseAmp, 0f, 0.5f, v => n.EdgeNoiseAmp = v);
+                AddPropSlider("Sharpness", n.BlendSharpness, 0.2f, 5f, v => n.BlendSharpness = v);
+                break;
+            case BiomeLandmarkPoiNode n:
+                AddPropText("POI Id", n.PoiId, v => n.PoiId = v);
+                AddPropText("Prefab Path", n.PrefabPath, v => n.PrefabPath = v);
+                AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
+                AddPropFloat("Min Spacing", n.MinSpacing, v => n.MinSpacing = v);
+                AddPropInt("Max Count", n.MaxCount, v => n.MaxCount = Math.Clamp(v, 1, 64));
+                AddPropFloat("Flatten Rad", n.FlattenRadius, v => n.FlattenRadius = v);
+                AddPropFloat("Scale", n.Scale, v => n.Scale = v);
+                AddPropCheckbox("Align Normal", n.AlignToNormal, v => n.AlignToNormal = v);
+                AddPropFloat("Min Slope", n.MinSlope, v => n.MinSlope = v);
+                AddPropFloat("Max Slope", n.MaxSlope, v => n.MaxSlope = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeClearingNode n:
+                AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
+                AddPropFloat("Frequency", n.Frequency, v => n.Frequency = v);
+                AddPropSlider("Size", n.ClearingSize, 0.05f, 0.9f, v => n.ClearingSize = v);
+                AddPropSlider("Softness", n.EdgeSoftness, 0.01f, 0.5f, v => n.EdgeSoftness = v);
+                AddPropCheckbox("Keep Grass", n.KeepGrass, v => n.KeepGrass = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeSnowDriftNode n:
+                AddPropSlider("Snow Line", n.SnowLineAltitude, 0f, 1f, v => n.SnowLineAltitude = v);
+                AddPropFloat("Max Slope", n.MaxSlopeDeg, v => n.MaxSlopeDeg = v);
+                AddPropFloat("Drift Depth", n.DriftDepth, v => n.DriftDepth = v);
+                AddPropFloat("Wind Deg", n.WindDirectionDeg, v => n.WindDirectionDeg = v);
+                AddPropFloat("Frequency", n.Frequency, v => n.Frequency = v);
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomePlanetaryRingsNode n:
+                AddPropFloat("Inner Mul", n.InnerRadiusMul, v => n.InnerRadiusMul = v);
+                AddPropFloat("Outer Mul", n.OuterRadiusMul, v => n.OuterRadiusMul = v);
+                AddPropFloat("Tilt Deg", n.TiltDeg, v => n.TiltDeg = v);
+                AddPropFloat("Roll Deg", n.RollDeg, v => n.RollDeg = v);
+                AddPropFloat("Band Freq", n.BandFrequency, v => n.BandFrequency = v);
+                AddPropSlider("Opacity", n.Opacity, 0f, 1f, v => n.Opacity = v);
+                AddPropSlider("Color R", n.ColorR, 0f, 1f, v => n.ColorR = v);
+                AddPropSlider("Color G", n.ColorG, 0f, 1f, v => n.ColorG = v);
+                AddPropSlider("Color B", n.ColorB, 0f, 1f, v => n.ColorB = v);
+                break;
+            case BiomeAuroraNode n:
+                AddPropSlider("Min Lat", n.MinLatitude, 0f, 0.98f, v => n.MinLatitude = v);
+                AddPropSlider("Intensity", n.Intensity, 0f, 2f, v => n.Intensity = v);
+                AddPropFloat("Altitude", n.Altitude, v => n.Altitude = v);
+                AddPropFloat("Speed", n.Speed, v => n.Speed = v);
+                AddPropFloat("Curtain Scale", n.CurtainScale, v => n.CurtainScale = v);
+                AddPropSlider("ColorA R", n.ColorAR, 0f, 1f, v => n.ColorAR = v);
+                AddPropSlider("ColorA G", n.ColorAG, 0f, 1f, v => n.ColorAG = v);
+                AddPropSlider("ColorA B", n.ColorAB, 0f, 1f, v => n.ColorAB = v);
+                AddPropSlider("ColorB R", n.ColorBR, 0f, 1f, v => n.ColorBR = v);
+                AddPropSlider("ColorB G", n.ColorBG, 0f, 1f, v => n.ColorBG = v);
+                AddPropSlider("ColorB B", n.ColorBB, 0f, 1f, v => n.ColorBB = v);
+                break;
+            case BiomePlanetPhysicsNode n:
+                AddPropFloat("Gravity", n.SurfaceGravity, v => n.SurfaceGravity = MathF.Max(0.05f, v));
+                AddPropFloat("Air Drag", n.AirDragMultiplier, v => n.AirDragMultiplier = MathF.Max(0f, v));
+                AddPropFloat("Jump Scale", n.JumpHeightScale, v => n.JumpHeightScale = MathF.Max(0.1f, v));
+                AddPropSlider("Zone Min Alt", n.ZoneMinAltitude, 0f, 1f, v => n.ZoneMinAltitude = v);
+                AddPropSlider("Zone Max Alt", n.ZoneMaxAltitude, 0f, 1f, v => n.ZoneMaxAltitude = v);
+                AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
+                break;
+            case BiomeAmbientSoundscapeNode n:
+                AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
+                AddPropText("Day Clip", n.DayClipPath, v => n.DayClipPath = v);
+                AddPropText("Night Clip", n.NightClipPath, v => n.NightClipPath = v);
+                AddPropText("Underwater", n.UnderwaterClipPath, v => n.UnderwaterClipPath = v);
+                AddPropSlider("Volume", n.Volume, 0f, 1f, v => n.Volume = v);
+                AddPropFloat("Crossfade (s)", n.CrossfadeSeconds, v => n.CrossfadeSeconds = MathF.Max(0.1f, v));
                 break;
         }
 

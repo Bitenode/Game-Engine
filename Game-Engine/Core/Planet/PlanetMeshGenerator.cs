@@ -53,6 +53,8 @@ public sealed class PlanetMeshGenerator
         if (_config.GeologyNoise == null)
             _config.GeologyNoise = new Noise.SimplexNoise(_config.Seed + 11000);
         _noise = PlanetNoiseCache.Create(config);
+        if (_config.GeologyCellular == null)
+            _config.GeologyCellular = _noise.GeologyCellular;
         _densityGen = new DensityGenerator(config, biomeMap, _noise);
         _sampler = new PlanetDensitySampler(config, biomeMap, _noise, editStore);
         // Ensure biome map has climate coupling even when constructed outside PlanetTerrain rebuild.
@@ -99,7 +101,8 @@ public sealed class PlanetMeshGenerator
             var built = GenerateCrustCave(face, u0, v0, u1, v1, lodLevel, transitionMask);
             cave = built.Mesh;
             caveChunk = built.Chunk;
-            PunchShellMouths(shell, face, u0, v0, u1, v1, resolution);
+            if (cave != null && cave.Indices.Count >= 3)
+                PunchShellMouths(shell, face, u0, v0, u1, v1, resolution);
         }
 
         return new PlanetChunkBuildResult(shell, caveChunk, water, cave);
@@ -173,8 +176,8 @@ public sealed class PlanetMeshGenerator
                 // Classify lava against the visible bowl, not undug height.
                 if (sample.Kind != PlanetWaterKind.Lava
                     && PlanetSurfaceUtility.TryGetLavaLake(_config, dir, terrainR, out float lavaR, out float magma, out _)
-                    && magma > 0.12f
-                    && lavaR > terrainR + 0.06f)
+                    && magma > 0.05f
+                    && lavaR > terrainR + 0.05f)
                 {
                     int shoreIdx = ResolveBiomeIndex("Volcanic");
                     sample = new PlanetWaterSurfaceSample(
@@ -251,7 +254,7 @@ public sealed class PlanetMeshGenerator
                     continue;
                 if (!PlanetSurfaceUtility.TryGetLavaLake(_config, dir, terrainR, out float lavaR, out float magma, out _))
                     continue;
-                if (magma < 0.12f || lavaR <= terrainR + 0.06f)
+                if (magma < 0.05f || lavaR <= terrainR + 0.05f)
                     continue;
 
                 positions[idx] = dir * lavaR;
@@ -377,9 +380,9 @@ public sealed class PlanetMeshGenerator
                         : SN.Vector3.UnitY;
                     if (PlanetSurfaceUtility.SampleContinentLand(_config, dir) < 0.55f)
                         continue;
-                    if (PlanetSurfaceUtility.SampleMagmaBowl(_config, dir) < 0.12f)
+                    if (PlanetSurfaceUtility.SampleMagmaBowl(_config, dir) < 0.04f)
                         continue;
-                    if (terrainRAt[idx] >= neighborLavaR - 0.06f)
+                    if (terrainRAt[idx] >= neighborLavaR - 0.04f)
                         continue;
 
                     positions[idx] = dir * neighborLavaR;
@@ -522,12 +525,14 @@ public sealed class PlanetMeshGenerator
                     continue;
                 }
 
-                // For ocean/lake/pond shoreline cells, emit the full 4-corner quad at water
+                // For ocean/lake/pond/lava shoreline cells, emit the full 4-corner quad at water
                 // radius instead of marching-squares corner cutoffs. On 1-wet-corner cells,
                 // marching squares skips the opposite dry corner (leaving triangular notches
-                // against diagonal cliffs). Dry corners above water are cleanly depth-clipped
-                // by the opaque terrain mesh at the exact cliff/beach intersection.
-                bool hasRiverOrLava = false;
+                // against diagonal cliffs or turning circular caldera lava lakes into diamonds).
+                // Dry corners above the surface are cleanly depth-clipped by the opaque terrain
+                // mesh at the exact cliff/crater-wall intersection.
+                bool hasRiver = false;
+                bool hasLava = false;
                 float wrSum = 0f;
                 int wetCount = 0;
                 SN.Vector2 wetUv = default;
@@ -535,7 +540,9 @@ public sealed class PlanetMeshGenerator
                 void InspectWetCorner(int idx)
                 {
                     if (!wet[idx]) return;
-                    if ((int)(uvs[idx].X / 8f) >= 6) hasRiverOrLava = true;
+                    int pid = (int)(uvs[idx].X / 8f);
+                    if (pid == 7) hasRiver = true;
+                    else if (pid == 6) hasLava = true;
                     wrSum += waterRAt[idx] > 1e-4f ? waterRAt[idx] : oceanFillR;
                     if (wetCount == 0) wetUv = uvs[idx];
                     wetCount++;
@@ -546,14 +553,15 @@ public sealed class PlanetMeshGenerator
                 InspectWetCorner(c);
                 InspectWetCorner(d);
 
-                if (!hasRiverOrLava && wetCount > 0)
+                if (!hasRiver && wetCount > 0)
                 {
                     float cellWr = wrSum / wetCount;
                     bool DryCornerSafe(int idx)
                     {
                         if (wet[idx]) return true;
-                        // Above water: buried inside opaque terrain and depth-clipped cleanly.
+                        // Above water/lava: buried inside opaque terrain and depth-clipped cleanly.
                         if (terrainRAt[idx] >= cellWr - 0.02f) return true;
+                        if (hasLava) return false;
                         // Naturally submerged coastal shelf (not a player-dug pit or magma bowl).
                         if (undugRAt[idx] < cellWr - 0.02f)
                         {
@@ -1035,7 +1043,55 @@ public sealed class PlanetMeshGenerator
     /// </summary>
     void AddInwardSkirts(TransvoxelMeshData data, int n, int size, bool flip, float cell)
     {
-        float skirtLen = Math.Clamp(cell * 1.35f, 3f, MathF.Max(8f, _config.Radius * 0.012f));
+        var left = new int[n];
+        var right = new int[n];
+        var bottom = new int[n];
+        var top = new int[n];
+        var leftIn = new int[n];
+        var rightIn = new int[n];
+        var bottomIn = new int[n];
+        var topIn = new int[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            left[i] = i * n;
+            right[i] = i * n + size;
+            bottom[i] = i;
+            top[i] = size * n + i;
+            leftIn[i] = i * n + 1;
+            rightIn[i] = i * n + Math.Max(0, size - 1);
+            bottomIn[i] = Math.Min(size, 1) * n + i;
+            topIn[i] = Math.Max(0, size - 1) * n + i;
+        }
+
+        // Measure actual boundary height gradients (both 1-cell and 2-cell steps) so steep
+        // mountains, cliffs, and canyons never open cracks across coarse/fine LOD seams.
+        float maxEdgeDelta = 0f;
+        void MeasureEdge(int[] edge)
+        {
+            for (int i = 0; i < size; i++)
+            {
+                float r0 = data.Positions[edge[i]].Length();
+                float r1 = data.Positions[edge[i + 1]].Length();
+                float d1 = MathF.Abs(r1 - r0);
+                if (d1 > maxEdgeDelta) maxEdgeDelta = d1;
+                if (i + 2 <= size)
+                {
+                    float r2 = data.Positions[edge[i + 2]].Length();
+                    float d2 = MathF.Abs(r2 - r0);
+                    if (d2 > maxEdgeDelta) maxEdgeDelta = d2;
+                }
+            }
+        }
+        MeasureEdge(left);
+        MeasureEdge(right);
+        MeasureEdge(bottom);
+        MeasureEdge(top);
+
+        float minSkirt = MathF.Max(6f, cell * 2.25f);
+        float adaptiveSkirt = MathF.Max(minSkirt, maxEdgeDelta * 1.85f + 6f);
+        float maxSkirt = MathF.Max(48f, _config.Radius * 0.06f);
+        float skirtLen = Math.Clamp(adaptiveSkirt, 6f, maxSkirt);
 
         int AddSkirtVert(int src)
         {
@@ -1050,12 +1106,23 @@ public sealed class PlanetMeshGenerator
             return data.Positions.Count - 1;
         }
 
-        void AddStrip(int[] edge, int[] skirt)
+        // Orient each skirt strip outward away from the patch interior so none of the
+        // 4 edges are ever backface-culled regardless of cube-face UV handedness.
+        void AddStrip(int[] edge, int[] edgeIn, int[] skirt)
         {
             for (int i = 0; i < size; i++)
             {
                 int e0 = edge[i], e1 = edge[i + 1], s0 = skirt[i], s1 = skirt[i + 1];
-                if (flip)
+                var pE0 = data.Positions[e0];
+                var pE1 = data.Positions[e1];
+                var pS0 = data.Positions[s0];
+                var outward = (pE0 - data.Positions[edgeIn[i]]) + (pE1 - data.Positions[edgeIn[i + 1]]);
+                var nrm = SN.Vector3.Cross(pE1 - pE0, pS0 - pE0);
+                bool reverse = nrm.LengthSquared() > 1e-10f
+                    ? SN.Vector3.Dot(nrm, outward) < 0f
+                    : flip;
+
+                if (reverse)
                 {
                     data.Indices.Add(e0); data.Indices.Add(s0); data.Indices.Add(e1);
                     data.Indices.Add(e1); data.Indices.Add(s0); data.Indices.Add(s1);
@@ -1068,30 +1135,22 @@ public sealed class PlanetMeshGenerator
             }
         }
 
-        var left = new int[n];
-        var right = new int[n];
-        var bottom = new int[n];
-        var top = new int[n];
         var leftS = new int[n];
         var rightS = new int[n];
         var bottomS = new int[n];
         var topS = new int[n];
         for (int i = 0; i < n; i++)
         {
-            left[i] = i * n;
-            right[i] = i * n + size;
-            bottom[i] = i;
-            top[i] = size * n + i;
             leftS[i] = AddSkirtVert(left[i]);
             rightS[i] = AddSkirtVert(right[i]);
             bottomS[i] = AddSkirtVert(bottom[i]);
             topS[i] = AddSkirtVert(top[i]);
         }
 
-        AddStrip(left, leftS);
-        AddStrip(right, rightS);
-        AddStrip(bottom, bottomS);
-        AddStrip(top, topS);
+        AddStrip(left, leftIn, leftS);
+        AddStrip(right, rightIn, rightS);
+        AddStrip(bottom, bottomIn, bottomS);
+        AddStrip(top, topIn, topS);
     }
 
     SN.Vector3 EstimateShellNormal(SN.Vector3 sphereDir, float vertexSpacing = 0f)
@@ -1120,6 +1179,23 @@ public sealed class PlanetMeshGenerator
 
     void ApplyShoreSand(SN.Vector3 sphereDir, float terrainRadius, ref SN.Vector4 blendIdx, ref SN.Vector4 blendWt)
     {
+        // Paint volcanic basalt rock across stratovolcano cones and caldera walls so
+        // grass/forest biomes never bleed up the volcano slopes or inside the crater.
+        if (_config.Volcanoes is { Length: > 0 })
+        {
+            float volcRock = PlanetSurfaceUtility.SampleVolcanoRockMask(_config, sphereDir);
+            if (volcRock > 0.05f)
+            {
+                int volcIdx = FindBiomeIndex("Volcanic");
+                if (volcIdx < 0) volcIdx = FindBiomeIndex("Mountains");
+                if (volcIdx >= 0)
+                {
+                    float rockW = Math.Clamp((volcRock - 0.05f) / 0.55f, 0f, 1f);
+                    PlanetWaterSampler.ApplySandBlend(ref blendIdx, ref blendWt, volcIdx, rockW);
+                }
+            }
+        }
+
         // Never stamp beach onto crust that sits below the local water table.
         var water = PlanetWaterSampler.SampleWaterSurface(
             sphereDir,

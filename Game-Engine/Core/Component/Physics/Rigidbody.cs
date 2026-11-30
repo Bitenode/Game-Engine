@@ -227,11 +227,22 @@ namespace Game_Engine.Core.Component
             }
 
             // Gravity (planet-relative or world -Y)
+            float planetGravity = 9.81f;
+            float planetAirDrag = 1f;
+            if (onPlanet && planet!.Config is { PlanetPhysics.Length: > 0 } pCfg)
+            {
+                float normAlt = planet.BiomeMap != null
+                    ? planet.BiomeMap.NormalizeAltitude((pos0 - planetCenter).Length() / MathF.Max(0.0001f, pCfg.WorldRadiusScale) - pCfg.Radius)
+                    : 0.5f;
+                planetGravity = pCfg.SampleSurfaceGravity(LocalUp, normAlt, planet.BiomeMap);
+                planetAirDrag = pCfg.SampleAirDragMultiplier(LocalUp, normAlt, planet.BiomeMap);
+            }
+
             if (UseGravity)
             {
                 float gravityScale = IsUnderwater ? 0.15f : 1f;
                 var gravDir = onPlanet ? -LocalUp : new SN.Vector3(0, -1, 0);
-                Velocity += gravDir * (9.81f * gravityScale) * dt;
+                Velocity += gravDir * (planetGravity * gravityScale) * dt;
             }
 
             // Buoyancy: upward force when underwater, stronger the deeper you go
@@ -257,7 +268,7 @@ namespace Game_Engine.Core.Component
             _impulseAccum = SN.Vector3.Zero;
 
             // Drag (greatly increased underwater)
-            float dragMultiplier = underwaterState?.Drag ?? 1f;
+            float dragMultiplier = (underwaterState?.Drag ?? 1f) * planetAirDrag;
             Velocity *= (1f - Drag * dragMultiplier * dt);
             if (!FreezeRotation)
                 AngularVelocity *= (1f - AngularDrag * dt);

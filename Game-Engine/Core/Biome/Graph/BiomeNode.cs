@@ -790,3 +790,585 @@ public sealed class BiomeWetlandNode : BiomeNode
         AddOutput("Life", BiomeDataType.Life);
     }
 }
+
+// ── Math, Shaping, Noise, Masks & Utilities ──
+
+public sealed class BiomeCellularNoiseNode : BiomeNode
+{
+    public float Frequency { get; set; } = 0.01f;
+    public float Jitter { get; set; } = 0.85f;
+    public Game_Engine.Core.Noise.CellularDistanceMode DistanceMode { get; set; } = Game_Engine.Core.Noise.CellularDistanceMode.Euclidean;
+    public int Seed { get; set; } = 0;
+
+    public BiomeCellularNoiseNode()
+    {
+        Name = "Cellular Noise";
+        AddInput("Frequency", BiomeDataType.Float, 0.01f);
+        AddInput("Jitter", BiomeDataType.Float, 0.85f);
+        AddOutput("F1", BiomeDataType.Float);
+        AddOutput("F2MinusF1", BiomeDataType.Float);
+        AddOutput("CellId", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeRemapNode : BiomeNode
+{
+    public float InMin { get; set; } = -1f;
+    public float InMax { get; set; } = 1f;
+    public float OutMin { get; set; } = 0f;
+    public float OutMax { get; set; } = 1f;
+    public bool ClampOutput { get; set; } = true;
+
+    public BiomeRemapNode()
+    {
+        Name = "Remap";
+        AddInput("Value", BiomeDataType.Float, 0f);
+        AddInput("InMin", BiomeDataType.Float, -1f);
+        AddInput("InMax", BiomeDataType.Float, 1f);
+        AddInput("OutMin", BiomeDataType.Float, 0f);
+        AddInput("OutMax", BiomeDataType.Float, 1f);
+        AddOutput("Result", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeCurveNode : BiomeNode
+{
+    /// <summary>Power, Bias, Gain, EaseIn, EaseOut, S-Curve, Bell.</summary>
+    public string Mode { get; set; } = "Power";
+    public float Parameter { get; set; } = 2f;
+
+    public BiomeCurveNode()
+    {
+        Name = "Curve";
+        AddInput("Value", BiomeDataType.Float, 0.5f);
+        AddOutput("Result", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeClampNode : BiomeNode
+{
+    public float Min { get; set; } = 0f;
+    public float Max { get; set; } = 1f;
+
+    public BiomeClampNode()
+    {
+        Name = "Clamp";
+        AddInput("Value", BiomeDataType.Float, 0.5f);
+        AddInput("Min", BiomeDataType.Float, 0f);
+        AddInput("Max", BiomeDataType.Float, 1f);
+        AddOutput("Result", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeInvertNode : BiomeNode
+{
+    /// <summary>False: 1 - x (0..1 masks). True: -x (signed signals).</summary>
+    public bool SignedMode { get; set; } = false;
+
+    public BiomeInvertNode()
+    {
+        Name = "Invert";
+        AddInput("Value", BiomeDataType.Float, 0.5f);
+        AddOutput("Result", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeSmoothstepNode : BiomeNode
+{
+    public float Edge0 { get; set; } = 0.2f;
+    public float Edge1 { get; set; } = 0.8f;
+
+    public BiomeSmoothstepNode()
+    {
+        Name = "Smoothstep";
+        AddInput("Value", BiomeDataType.Float, 0.5f);
+        AddInput("Edge0", BiomeDataType.Float, 0.2f);
+        AddInput("Edge1", BiomeDataType.Float, 0.8f);
+        AddOutput("Result", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeHeightBandNode : BiomeNode
+{
+    public float MinAltitude { get; set; } = 0.2f;
+    public float MaxAltitude { get; set; } = 0.7f;
+    public float Falloff { get; set; } = 0.1f;
+
+    public BiomeHeightBandNode()
+    {
+        Name = "Height Band";
+        AddInput("Altitude", BiomeDataType.Float, 0.5f);
+        AddOutput("Mask", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeCurvatureSlopeNode : BiomeNode
+{
+    public float SampleRadius { get; set; } = 0.01f;
+    public float SlopeScale { get; set; } = 1f;
+    public float CurvatureScale { get; set; } = 1f;
+
+    public BiomeCurvatureSlopeNode()
+    {
+        Name = "Slope / Curvature";
+        AddInput("Height", BiomeDataType.Float, 0f);
+        AddOutput("SlopeMask", BiomeDataType.Float);
+        AddOutput("Convexity", BiomeDataType.Float);
+        AddOutput("Concavity", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeGraphMergeNode : BiomeNode
+{
+    string _channel = "Height";
+
+    /// <summary>Channel: Life, Scatter, Climate, Atmosphere, or Height.</summary>
+    public string Channel
+    {
+        get => _channel;
+        set
+        {
+            _channel = string.IsNullOrWhiteSpace(value) ? "Height" : value;
+            SyncPortTypes();
+        }
+    }
+
+    /// <summary>Scalar combine mode when merging float values: Add, Average, Max, Min, Multiply.</summary>
+    public string BlendMode { get; set; } = "Add";
+
+    public BiomeGraphMergeNode()
+    {
+        Name = "Graph Merge";
+        AddInput("A", BiomeDataType.Float, 0f);
+        AddInput("B", BiomeDataType.Float, 0f);
+        AddInput("C", BiomeDataType.Float, 0f);
+        AddInput("D", BiomeDataType.Float, 0f);
+        AddOutput("Out", BiomeDataType.Float);
+        SyncPortTypes();
+    }
+
+    public BiomeDataType ChannelDataType => _channel switch
+    {
+        "Life" => BiomeDataType.Life,
+        "Scatter" => BiomeDataType.Scatter,
+        "Climate" => BiomeDataType.Climate,
+        "Atmosphere" => BiomeDataType.Atmosphere,
+        _ => BiomeDataType.Float,
+    };
+
+    public void SyncPortTypes()
+    {
+        var dt = ChannelDataType;
+        for (int i = 0; i < Inputs.Count; i++)
+            Inputs[i].DataType = dt;
+        for (int i = 0; i < Outputs.Count; i++)
+            Outputs[i].DataType = dt;
+    }
+}
+
+// ── Landforms & Geology ──
+
+public sealed class BiomeMountainRangeNode : BiomeNode
+{
+    public float Height { get; set; } = 110f;
+    public float Frequency { get; set; } = 0.0022f;
+    public float Sharpness { get; set; } = 2.2f;
+    public float WarpStrength { get; set; } = 0.35f;
+    public int RidgeCount { get; set; } = 3;
+    public int Seed { get; set; } = 0;
+
+    public BiomeMountainRangeNode()
+    {
+        Name = "Mountain Range";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddInput("Height", BiomeDataType.Float, 110f);
+        AddOutput("HeightDelta", BiomeDataType.Float);
+        AddOutput("RidgeMask", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeCanyonNode : BiomeNode
+{
+    public float Depth { get; set; } = 45f;
+    public float Width { get; set; } = 0.045f;
+    public float WallSteepness { get; set; } = 3.0f;
+    public float Frequency { get; set; } = 0.003f;
+    public float Meander { get; set; } = 0.6f;
+    public int TerraceSteps { get; set; } = 3;
+    public int Seed { get; set; } = 0;
+
+    public BiomeCanyonNode()
+    {
+        Name = "Canyon";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddInput("Depth", BiomeDataType.Float, 45f);
+        AddOutput("HeightDelta", BiomeDataType.Float);
+        AddOutput("CanyonMask", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomePlateauNode : BiomeNode
+{
+    public float Height { get; set; } = 55f;
+    public float TopFlatness { get; set; } = 0.85f;
+    public float RimSteepness { get; set; } = 4.0f;
+    public float Frequency { get; set; } = 0.0028f;
+    public float Threshold { get; set; } = 0.58f;
+    public int Seed { get; set; } = 0;
+
+    public BiomePlateauNode()
+    {
+        Name = "Plateau";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddInput("Height", BiomeDataType.Float, 55f);
+        AddOutput("HeightDelta", BiomeDataType.Float);
+        AddOutput("MesaTopMask", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeTerraceNode : BiomeNode
+{
+    public int StepCount { get; set; } = 6;
+    public float Sharpness { get; set; } = 0.75f;
+    public float MinAltitude { get; set; } = 0.15f;
+    public float MaxAltitude { get; set; } = 0.85f;
+    public float Strength { get; set; } = 1f;
+
+    public BiomeTerraceNode()
+    {
+        Name = "Terrace";
+        AddInput("Height", BiomeDataType.Float, 0f);
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("Height", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeArchipelagoNode : BiomeNode
+{
+    public float IslandScale { get; set; } = 0.012f;
+    public float Density { get; set; } = 0.45f;
+    public float MaxHeight { get; set; } = 38f;
+    public float AtollRingBias { get; set; } = 0.35f;
+    public bool OceanOnly { get; set; } = true;
+    public int Seed { get; set; } = 0;
+
+    public BiomeArchipelagoNode()
+    {
+        Name = "Archipelago";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("LandMask", BiomeDataType.Float);
+        AddOutput("HeightDelta", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeSandDunesNode : BiomeNode
+{
+    public float Amplitude { get; set; } = 7.5f;
+    public float Wavelength { get; set; } = 0.035f;
+    public float WindDirectionDeg { get; set; } = 35f;
+    public float Asymmetry { get; set; } = 0.65f;
+    public string TargetBiome { get; set; } = "Desert";
+    public int Seed { get; set; } = 0;
+
+    public BiomeSandDunesNode()
+    {
+        Name = "Sand Dunes";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("HeightDelta", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeGlacierNode : BiomeNode
+{
+    public float Depth { get; set; } = 36f;
+    public float Width { get; set; } = 0.04f;
+    public float Frequency { get; set; } = 0.004f;
+    public float MinLatitude { get; set; } = 0.55f;
+    public float FjordCarveDepth { get; set; } = 22f;
+    public float IceBias { get; set; } = 0.8f;
+    public int Seed { get; set; } = 0;
+
+    public BiomeGlacierNode()
+    {
+        Name = "Glacier";
+        AddInput("Temperature", BiomeDataType.Float, 0.2f);
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("HeightDelta", BiomeDataType.Float);
+        AddOutput("Water", BiomeDataType.Water);
+    }
+}
+
+public sealed class BiomeTectonicPlatesNode : BiomeNode
+{
+    public int PlateCount { get; set; } = 12;
+    public float BoundaryWidth { get; set; } = 0.09f;
+    public float UpliftHeight { get; set; } = 65f;
+    public float TrenchDepth { get; set; } = 45f;
+    public float Jitter { get; set; } = 0.85f;
+    public int Seed { get; set; } = 0;
+
+    public BiomeTectonicPlatesNode()
+    {
+        Name = "Tectonic Plates";
+        AddInput("Frequency", BiomeDataType.Float, 1f);
+        AddOutput("BoundaryMask", BiomeDataType.Float);
+        AddOutput("ElevationBias", BiomeDataType.Float);
+        AddOutput("PlateId", BiomeDataType.Float);
+    }
+}
+
+// ──  Hydrology, Subterranean Caves & Hazards ──
+
+public sealed class BiomeWaterfallSpringNode : BiomeNode
+{
+    public float MinAltitude { get; set; } = 0.55f;
+    public float SpringDensity { get; set; } = 0.25f;
+    public float ChannelWidth { get; set; } = 0.015f;
+    public float PlungePoolDepth { get; set; } = 9f;
+    public float MistIntensity { get; set; } = 0.8f;
+    public int Seed { get; set; } = 0;
+
+    public BiomeWaterfallSpringNode()
+    {
+        Name = "Waterfall Spring";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("Water", BiomeDataType.Water);
+        AddOutput("FlowMask", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeGeyserNode : BiomeNode
+{
+    public float Density { get; set; } = 0.2f;
+    public float BasinRadius { get; set; } = 0.012f;
+    public float PoolDepth { get; set; } = 3.5f;
+    public float EruptionIntervalSec { get; set; } = 12f;
+    public float PlumeHeight { get; set; } = 18f;
+    public string TargetBiome { get; set; } = "Volcanic";
+    public int Seed { get; set; } = 0;
+
+    public BiomeGeyserNode()
+    {
+        Name = "Geyser";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("HazardMask", BiomeDataType.Float);
+        AddOutput("Water", BiomeDataType.Water);
+    }
+}
+
+public sealed class BiomeLavaRiverNode : BiomeNode
+{
+    public float Width { get; set; } = 0.018f;
+    public float Depth { get; set; } = 6f;
+    public float Frequency { get; set; } = 0.004f;
+    public float Meander { get; set; } = 0.55f;
+    public string TargetBiome { get; set; } = "Volcanic";
+    public float BankCharWidth { get; set; } = 0.03f;
+    public int Seed { get; set; } = 0;
+
+    public BiomeLavaRiverNode()
+    {
+        Name = "Lava River";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddInput("Width", BiomeDataType.Float, 0.018f);
+        AddOutput("Water", BiomeDataType.Water);
+        AddOutput("LavaMask", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeCoralReefNode : BiomeNode
+{
+    public float MinDepth { get; set; } = 2f;
+    public float MaxDepth { get; set; } = 18f;
+    public float ShelfRaise { get; set; } = 4.5f;
+    public float CoralDensity { get; set; } = 0.65f;
+    public float FishBoost { get; set; } = 1.5f;
+    public float ShallowTintR { get; set; } = 0.06f;
+    public float ShallowTintG { get; set; } = 0.58f;
+    public float ShallowTintB { get; set; } = 0.56f;
+    public string ProfileId { get; set; } = "Ocean";
+    public int Seed { get; set; } = 0;
+
+    public BiomeCoralReefNode()
+    {
+        Name = "Coral Reef";
+        AddInput("Water", BiomeDataType.Water);
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("Water", BiomeDataType.Water);
+        AddOutput("Life", BiomeDataType.Life);
+    }
+}
+
+public sealed class BiomeCaveBiomeNode : BiomeNode
+{
+    public string CaveBiomeName { get; set; } = "CrystalCavern";
+    public float MinDepth { get; set; } = 25f;
+    public float MaxDepth { get; set; } = 180f;
+    public float CavernScale { get; set; } = 1.35f;
+    public float TunnelFrequency { get; set; } = 0.003f;
+    public float Openness { get; set; } = 0.65f;
+    public string TargetSurfaceBiome { get; set; } = "";
+    public float ResourceVeinBoost { get; set; } = 1.5f;
+    public int Seed { get; set; } = 0;
+
+    public BiomeCaveBiomeNode()
+    {
+        Name = "Cave Biome";
+        AddInput("CaveMask", BiomeDataType.Float, 0.5f);
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("CaveMask", BiomeDataType.Float);
+    }
+}
+
+// ──  Ecosystem, POI, Visual, Physics & Audio ──
+
+public sealed class BiomeEcotoneNode : BiomeNode
+{
+    public string BiomeA { get; set; } = "Forest";
+    public string BiomeB { get; set; } = "Grassland";
+    public float TransitionWidth { get; set; } = 0.25f;
+    public float EdgeNoiseAmp { get; set; } = 0.12f;
+    public float BlendSharpness { get; set; } = 1.5f;
+
+    public BiomeEcotoneNode()
+    {
+        Name = "Ecotone";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("Climate", BiomeDataType.Climate);
+    }
+}
+
+public sealed class BiomeLandmarkPoiNode : BiomeNode
+{
+    public string PoiId { get; set; } = "Ruins";
+    public string PrefabPath { get; set; } = "";
+    public string TargetBiome { get; set; } = "";
+    public float MinSpacing { get; set; } = 180f;
+    public int MaxCount { get; set; } = 12;
+    public float FlattenRadius { get; set; } = 18f;
+    public float Scale { get; set; } = 1f;
+    public bool AlignToNormal { get; set; } = false;
+    public float MinSlope { get; set; } = 0f;
+    public float MaxSlope { get; set; } = 22f;
+    public int Seed { get; set; } = 0;
+
+    public BiomeLandmarkPoiNode()
+    {
+        Name = "Landmark POI";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("Scatter", BiomeDataType.Scatter);
+        AddOutput("Life", BiomeDataType.Life);
+    }
+}
+
+public sealed class BiomeClearingNode : BiomeNode
+{
+    public string TargetBiome { get; set; } = "Forest";
+    public float Frequency { get; set; } = 0.015f;
+    public float ClearingSize { get; set; } = 0.35f;
+    public float EdgeSoftness { get; set; } = 0.15f;
+    public bool KeepGrass { get; set; } = true;
+    public int Seed { get; set; } = 0;
+
+    public BiomeClearingNode()
+    {
+        Name = "Clearing";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("Life", BiomeDataType.Life);
+    }
+}
+
+public sealed class BiomeSnowDriftNode : BiomeNode
+{
+    public float SnowLineAltitude { get; set; } = 0.68f;
+    public float MaxSlopeDeg { get; set; } = 32f;
+    public float DriftDepth { get; set; } = 2.8f;
+    public float WindDirectionDeg { get; set; } = 25f;
+    public float Frequency { get; set; } = 0.025f;
+    public int Seed { get; set; } = 0;
+
+    public BiomeSnowDriftNode()
+    {
+        Name = "Snow Drift";
+        AddInput("Temperature", BiomeDataType.Float, 0.25f);
+        AddInput("Slope", BiomeDataType.Float, 0.2f);
+        AddOutput("HeightDelta", BiomeDataType.Float);
+        AddOutput("SnowMask", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomePlanetaryRingsNode : BiomeNode
+{
+    public float InnerRadiusMul { get; set; } = 1.35f;
+    public float OuterRadiusMul { get; set; } = 2.35f;
+    public float TiltDeg { get; set; } = 24f;
+    public float RollDeg { get; set; } = 12f;
+    public float BandFrequency { get; set; } = 18f;
+    public float Opacity { get; set; } = 0.72f;
+    public float ColorR { get; set; } = 0.86f;
+    public float ColorG { get; set; } = 0.80f;
+    public float ColorB { get; set; } = 0.70f;
+
+    public BiomePlanetaryRingsNode()
+    {
+        Name = "Planetary Rings";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("Atmosphere", BiomeDataType.Atmosphere);
+    }
+}
+
+public sealed class BiomeAuroraNode : BiomeNode
+{
+    public float MinLatitude { get; set; } = 0.68f;
+    public float Intensity { get; set; } = 0.85f;
+    public float Altitude { get; set; } = 140f;
+    public float Speed { get; set; } = 0.35f;
+    public float CurtainScale { get; set; } = 4.5f;
+    public float ColorAR { get; set; } = 0.15f;
+    public float ColorAG { get; set; } = 0.95f;
+    public float ColorAB { get; set; } = 0.55f;
+    public float ColorBR { get; set; } = 0.45f;
+    public float ColorBG { get; set; } = 0.25f;
+    public float ColorBB { get; set; } = 0.95f;
+
+    public BiomeAuroraNode()
+    {
+        Name = "Aurora";
+        AddInput("Atmosphere", BiomeDataType.Atmosphere);
+        AddOutput("Atmosphere", BiomeDataType.Atmosphere);
+    }
+}
+
+public sealed class BiomePlanetPhysicsNode : BiomeNode
+{
+    public float SurfaceGravity { get; set; } = 9.81f;
+    public float AirDragMultiplier { get; set; } = 1f;
+    public float JumpHeightScale { get; set; } = 1f;
+    public float ZoneMinAltitude { get; set; } = 0f;
+    public float ZoneMaxAltitude { get; set; } = 1f;
+    public string TargetBiome { get; set; } = "";
+
+    public BiomePlanetPhysicsNode()
+    {
+        Name = "Planet Physics";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("Atmosphere", BiomeDataType.Atmosphere);
+    }
+}
+
+public sealed class BiomeAmbientSoundscapeNode : BiomeNode
+{
+    public string TargetBiome { get; set; } = "Forest";
+    public string DayClipPath { get; set; } = "";
+    public string NightClipPath { get; set; } = "";
+    public string UnderwaterClipPath { get; set; } = "";
+    public float Volume { get; set; } = 0.5f;
+    public float CrossfadeSeconds { get; set; } = 2.5f;
+
+    public BiomeAmbientSoundscapeNode()
+    {
+        Name = "Ambient Soundscape";
+        AddInput("Mask", BiomeDataType.Float, 1f);
+        AddOutput("Life", BiomeDataType.Life);
+    }
+}

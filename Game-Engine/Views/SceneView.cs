@@ -1679,7 +1679,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         {
             long now = Stopwatch.GetTimestamp();
             double since = (now - _lastPlayPreviewTicks) / (double)Stopwatch.Frequency;
-            if (since < 0.45)
+            // Keep Scene View alive as a low-rate overview while Game View owns the shared GL context.
+            if (since < 1.0)
             {
                 _renderInFlight = false;
                 return;
@@ -2043,6 +2044,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetAtmosphere(g, res.PlanetAtmosphere, res.Cache,
                         view, proj, planet, atmo, camPos, pc);
+                    if (res.PlanetRings != null)
+                        SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache,
+                            view, proj, planet, atmo, camPos, pc);
                 }
             }
 

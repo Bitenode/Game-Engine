@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text.Json.Serialization;
 using Game_Engine.Core.Biome;
 using Game_Engine.Core.Biome.Graph;
@@ -161,14 +162,131 @@ public sealed class PlanetConfig
     [JsonIgnore]
     public ulong RecipeHash { get; set; }
 
-    /// <summary>Compiled continent / crater / volcano / cliff tables from the biome graph.</summary>
+    /// <summary>Compiled scalar subgraph program and per-node mask slots from the biome graph.</summary>
+    [JsonIgnore] public CompiledScalarGraph? ScalarGraph { get; set; }
+    [JsonIgnore] public int HeightProgramSlot { get; set; } = -1;
+    [JsonIgnore] public Dictionary<string, int> NodeMaskSlots { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>Compiled continent / crater / volcano / cliff / landform tables from the biome graph.</summary>
     [JsonIgnore] public ContinentRecipe[] Continents { get; set; } = Array.Empty<ContinentRecipe>();
     [JsonIgnore] public CraterRecipe[] Craters { get; set; } = Array.Empty<CraterRecipe>();
     [JsonIgnore] public VolcanoRecipe[] Volcanoes { get; set; } = Array.Empty<VolcanoRecipe>();
     [JsonIgnore] public CliffRecipe[] Cliffs { get; set; } = Array.Empty<CliffRecipe>();
     [JsonIgnore] public DomainWarpRecipe[] DomainWarps { get; set; } = Array.Empty<DomainWarpRecipe>();
+    [JsonIgnore] public MountainRangeRecipe[] MountainRanges { get; set; } = Array.Empty<MountainRangeRecipe>();
+    [JsonIgnore] public CanyonRecipe[] Canyons { get; set; } = Array.Empty<CanyonRecipe>();
+    [JsonIgnore] public PlateauRecipe[] Plateaus { get; set; } = Array.Empty<PlateauRecipe>();
+    [JsonIgnore] public TerraceRecipe[] Terraces { get; set; } = Array.Empty<TerraceRecipe>();
+    [JsonIgnore] public ArchipelagoRecipe[] Archipelagos { get; set; } = Array.Empty<ArchipelagoRecipe>();
+    [JsonIgnore] public SandDunesRecipe[] SandDunes { get; set; } = Array.Empty<SandDunesRecipe>();
+    [JsonIgnore] public GlacierRecipe[] Glaciers { get; set; } = Array.Empty<GlacierRecipe>();
+    [JsonIgnore] public TectonicPlatesRecipe[] TectonicPlates { get; set; } = Array.Empty<TectonicPlatesRecipe>();
     [JsonIgnore] public LatitudeBandRecipe[] LatitudeBands { get; set; } = Array.Empty<LatitudeBandRecipe>();
     [JsonIgnore] public IceSheetRecipe[] IceSheets { get; set; } = Array.Empty<IceSheetRecipe>();
     [JsonIgnore] public WetlandRecipe[] Wetlands { get; set; } = Array.Empty<WetlandRecipe>();
+    [JsonIgnore] public WaterfallSpringRecipe[] WaterfallSprings { get; set; } = Array.Empty<WaterfallSpringRecipe>();
+    [JsonIgnore] public GeyserRecipe[] Geysers { get; set; } = Array.Empty<GeyserRecipe>();
+    [JsonIgnore] public LavaRiverRecipe[] LavaRivers { get; set; } = Array.Empty<LavaRiverRecipe>();
+    [JsonIgnore] public CoralReefRecipe[] CoralReefs { get; set; } = Array.Empty<CoralReefRecipe>();
+    [JsonIgnore] public CaveBiomeRecipe[] CaveBiomes { get; set; } = Array.Empty<CaveBiomeRecipe>();
+    [JsonIgnore] public EcotoneRecipe[] Ecotones { get; set; } = Array.Empty<EcotoneRecipe>();
+    [JsonIgnore] public LandmarkPoiRecipe[] LandmarkPois { get; set; } = Array.Empty<LandmarkPoiRecipe>();
+    [JsonIgnore] public ClearingRecipe[] Clearings { get; set; } = Array.Empty<ClearingRecipe>();
+    [JsonIgnore] public SnowDriftRecipe[] SnowDrifts { get; set; } = Array.Empty<SnowDriftRecipe>();
+    [JsonIgnore] public PlanetaryRingsRecipe[] PlanetaryRings { get; set; } = Array.Empty<PlanetaryRingsRecipe>();
+    [JsonIgnore] public AuroraRecipe[] Auroras { get; set; } = Array.Empty<AuroraRecipe>();
+    [JsonIgnore] public PlanetPhysicsRecipe[] PlanetPhysics { get; set; } = Array.Empty<PlanetPhysicsRecipe>();
+    [JsonIgnore] public AmbientSoundscapeRecipe[] AmbientSoundscapes { get; set; } = Array.Empty<AmbientSoundscapeRecipe>();
     [JsonIgnore] public Game_Engine.Core.Noise.SimplexNoise? GeologyNoise { get; set; }
+    [JsonIgnore] public Game_Engine.Core.Noise.CellularNoise? GeologyCellular { get; set; }
+
+    /// <summary>
+    /// Samples effective surface gravity (m/s^2) at the given unit sphere direction and normalized altitude [0..1].
+    /// Returns 9.81 when no <see cref="PlanetPhysics"/> nodes are compiled.
+    /// </summary>
+    public float SampleSurfaceGravity(System.Numerics.Vector3 sphereDir, float normalizedAlt = 0.5f, BiomeMap? biomeMap = null)
+    {
+        var list = PlanetPhysics;
+        if (list == null || list.Length == 0) return 9.81f;
+        float wSum = 0f;
+        float gSum = 0f;
+        for (int i = 0; i < list.Length; i++)
+        {
+            float w = EvalPhysicsZoneWeight(list[i], sphereDir, normalizedAlt, biomeMap);
+            if (w <= 1e-4f) continue;
+            wSum += w;
+            gSum += MathF.Max(0.05f, list[i].SurfaceGravity) * w;
+        }
+        return wSum > 1e-4f ? gSum / wSum : 9.81f;
+    }
+
+    /// <summary>
+    /// Samples effective air drag multiplier at the given unit sphere direction and normalized altitude [0..1].
+    /// Returns 1.0 when no <see cref="PlanetPhysics"/> nodes are compiled.
+    /// </summary>
+    public float SampleAirDragMultiplier(System.Numerics.Vector3 sphereDir, float normalizedAlt = 0.5f, BiomeMap? biomeMap = null)
+    {
+        var list = PlanetPhysics;
+        if (list == null || list.Length == 0) return 1f;
+        float wSum = 0f;
+        float dSum = 0f;
+        for (int i = 0; i < list.Length; i++)
+        {
+            float w = EvalPhysicsZoneWeight(list[i], sphereDir, normalizedAlt, biomeMap);
+            if (w <= 1e-4f) continue;
+            wSum += w;
+            dSum += MathF.Max(0f, list[i].AirDragMultiplier) * w;
+        }
+        return wSum > 1e-4f ? dSum / wSum : 1f;
+    }
+
+    /// <summary>
+    /// Samples effective jump height scale at the given unit sphere direction and normalized altitude [0..1].
+    /// Returns 1.0 when no <see cref="PlanetPhysics"/> nodes are compiled.
+    /// </summary>
+    public float SampleJumpHeightScale(System.Numerics.Vector3 sphereDir, float normalizedAlt = 0.5f, BiomeMap? biomeMap = null)
+    {
+        var list = PlanetPhysics;
+        if (list == null || list.Length == 0) return 1f;
+        float wSum = 0f;
+        float jSum = 0f;
+        for (int i = 0; i < list.Length; i++)
+        {
+            float w = EvalPhysicsZoneWeight(list[i], sphereDir, normalizedAlt, biomeMap);
+            if (w <= 1e-4f) continue;
+            wSum += w;
+            jSum += MathF.Max(0.1f, list[i].JumpHeightScale) * w;
+        }
+        return wSum > 1e-4f ? jSum / wSum : 1f;
+    }
+
+    float EvalPhysicsZoneWeight(PlanetPhysicsRecipe p, System.Numerics.Vector3 sphereDir, float normalizedAlt, BiomeMap? biomeMap)
+    {
+        float minA = MathF.Min(p.ZoneMinAltitude, p.ZoneMaxAltitude);
+        float maxA = MathF.Max(p.ZoneMinAltitude, p.ZoneMaxAltitude);
+        if (normalizedAlt < minA - 0.05f || normalizedAlt > maxA + 0.05f)
+            return 0f;
+        float altW = 1f;
+        if (normalizedAlt < minA)
+            altW = Math.Clamp((normalizedAlt - (minA - 0.05f)) / 0.05f, 0f, 1f);
+        else if (normalizedAlt > maxA)
+            altW = Math.Clamp(((maxA + 0.05f) - normalizedAlt) / 0.05f, 0f, 1f);
+
+        float mask = PlanetSurfaceUtility.SampleNodeMask(this, p.NodeId, sphereDir, normalizedAlt);
+        float w = altW * mask;
+        if (w <= 1e-4f) return 0f;
+
+        if (!string.IsNullOrWhiteSpace(p.TargetBiome) && biomeMap != null)
+        {
+            var blends = biomeMap.GetBiomes(sphereDir, normalizedAlt);
+            float bw = 0f;
+            for (int b = 0; b < blends.Length; b++)
+            {
+                if (string.Equals(blends[b].Biome.Name, p.TargetBiome, StringComparison.OrdinalIgnoreCase))
+                    bw += blends[b].Weight;
+            }
+            w *= Math.Clamp(bw * 1.5f, 0f, 1f);
+        }
+        return w;
+    }
 }

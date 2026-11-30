@@ -788,26 +788,24 @@ The Biome Graph panel provides a node-based biome authoring workflow for `Planet
 The panel uses the same theme-aware toolbar and rounded `editor-panel` framing as the rest of the editor: a **Graph** path strip (filename + full-path tooltip), a compact action toolbar (horizontally scrollable when the window is narrow), a dark node canvas for contrast, and a framed **Properties** sidebar.
 
 ### Features
+- **Searchable categorized node picker** — click **+ Add Node** (or right-click the canvas) to search across 68 addable node types (69 total including `Output`) organized by category (`Core & Inputs`, `Math & Shaping`, `Noise & Masks`, `Landforms & Geology`, `Water & Hydrology`, `Climate & Weather`, `Life & Ecosystems`, `Atmosphere & Weather`, `Utilities`) via `BiomeNodeRegistry`
 - **Node graph editing** — add/move/connect biome nodes on a zoomable canvas
 - **Undo/Redo** — graph-level history (`Ctrl+Z` / `Ctrl+Y`)
-- **Validation** — checks for missing output wiring, missing biome layers, and circular links
+- **Validation** — checks for missing output wiring, missing biome layers, circular links, and `GraphMerge` wiring
 - **Preview** — equirectangular biome color preview generated from compiled graph data
-- **Compile & apply** — compiles graph and applies it to all scene `PlanetTerrain` components
+- **Compile & apply** — compiles graph (including a `CompiledScalarGraph` runtime mask/height program) and applies it to all scene `PlanetTerrain` components
 - **File workflow** — save/load `.biomegraph` files. Shipped starter: `Standard Assets/BiomeGraph/PlanetBiomes.biomegraph` with layer textures under `Standard Assets/Planet Textures/` (paths like `Assets/Standard Assets/Planet Textures/...` after project install)
+- **Math, noise & utility nodes** — `Remap`, `Curve` (Power/Bias/Gain/EaseIn/EaseOut/S-Curve/Bell), `Clamp`, `Invert`, `Smoothstep`, `CellularNoise` (3D Voronoi/Worley F1/F2-F1/CellId), `HeightBand`, `SlopeCurvature`, and 4-input `GraphMerge` (Life/Scatter/Climate/Atmosphere/Height)
+- **Landforms & geology nodes** — `Continent`, `MountainRange` (feeds orographic rain shadow), `Canyon`, `Plateau`, `Terrace`, `Archipelago` (raises ocean islands/atolls), `SandDunes`, `Glacier`, `TectonicPlates`, `Crater`, `Volcano`, `Cliff`, `DomainWarp`, `Erosion`, `Cave`, `CaveBiome` (depth-banded subterranean cavern/tunnel modulation), and `SnowDrift`
+- **Water & hydrology nodes** — `WaterBody` (Ocean / Lake / Pond), `WaterPath`, legacy `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring` (highland channels, plunge pools, mist emitters), `Geyser` (geothermal basins, travertine rims, pulsing steam plumes), `LavaRiver` (glowing magma channels, charred banks, vegetation clearing), and `CoralReef` (shallow coastal shelves, tropical water tint, coral/fish boost)
+- **Climate nodes** — `Temperature`, `Moisture`, `Climate`, `RainShadow`, `Season`, `LatitudeBand`, and `Ecotone` (per-pair biome edge noise and blend sharpness overrides)
+- **Life, POI & audio nodes** — `FloraLayer`, `ScatterLayer`, `FaunaLayer`, `UnderwaterLife`, `ResourceVein`, `LandmarkPOI` (deterministic prefab/FBX scatter with smoothed terrain pads), `Clearing` (opens forest glades while optionally preserving grass), and `AmbientSoundscape` (biome/day/night/underwater crossfading audio via `PlanetAmbientAudio`)
+- **Atmosphere, visual & physics nodes** — `Atmosphere`, `WeatherProfile`, `CloudLayer`, `PlanetaryRings` (tilted annular rings with planet shadow casting), `Aurora` (animated polar nightside curtain ribbons), and `PlanetPhysics` (surface gravity, air drag multiplier, and jump height scale per planet or zone)
 - **Vegetation profile management** — select or create vegetation profiles per biome layer (`New`, `Save`, `Delete`, `Reload`)
 - **Per-biome vegetation tuning** — `VegetationDensity`, `TreeDensity`, `Patchiness`, and `SeasonalGrowthMultiplier` are exposed directly under profile controls
 - **Multi-item grass/tree authoring** — each profile supports multiple weighted grass and tree entries with per-item model path, density multiplier, and scale range
-- **Water graph nodes** — `WaterBody` (Ocean / Lake / Pond), `WaterPath`, legacy `River`, `Shore`, `WaterMerge`; wire into **Output.Water** (up to 8 bodies and 8 paths). Compile rebuilds terrain carving, dry-only shore sand, orbit shell, and per-chunk water meshes on all scene planets.
-- **Flora layer** — **Grass Min Scale** / **Grass Max Scale** on `FloraLayer` nodes override per-biome grass clump height (0 = preset default).
-- **Geology nodes** — `Continent`, `Crater`, `Volcano`, `Cliff`, `DomainWarp`. Continents carve ocean basins with a narrow coastal shelf; **Cliff** adds ocean-side drops on that band; **Volcano** adds inland stratovolcanoes with caldera **lava lakes** (not swim water). Volcano centers are filtered inland so cones do not sit on the continent rim.
-- **Climate nodes** — `Climate`, `RainShadow`, `Season`, `LatitudeBand`. Compile writes `AltitudeLapseRate`, `WaterMoistureBoost`, `RainShadowStrength` / width, `SnowLineAltitude`, and optional `UseSelectClassifier`.
-- **Life / scatter nodes** — `FloraLayer`, `ScatterLayer`, `FaunaLayer`, `UnderwaterLife`, `ResourceVein` compile into `PlanetRecipe` tables. Runtime companions (`PlanetFloraSpawner`, `PlanetScatterRenderer`, `PlanetFaunaTableBehavior`, `PlanetLifeStreaming`) receive those tables on compile.
-- **Output port scalars** — wire **Life**, **Scatter**, or **Atmosphere** on the Output node to multiply vegetation/fauna density, scatter density, or atmosphere strength at compile time.
-- **FaunaLayer** — **Scale** (uniform rig multiplier, default `1`) per species layer; **Biome Mask** comma list; density and herd spacing. Recompile and restart play to respawn with new scales.
-- **FloraLayer extras** — **Bush Density**, **Grass Min/Max Scale**, and vegetation profile lists per target biome.
-- **Season** — **Phase** offsets the planet weather season curve (`SeasonPhase` on the terrain config).
-- **Atmosphere extras** — `Atmosphere` / `CloudLayer` apply onto `PlanetAtmosphere` when present; `IceSheet` / `Wetland` drive polar ice and wetland moisture/flood behavior.
-- **Biome Layer climate box** — optional Min/Max temperature, moisture, and altitude so custom biome names keep distinct Whittaker regions.
+- **Output port scalars** — wire **Life**, **Scatter**, or **Atmosphere** on the Output node to multiply vegetation/fauna density, scatter density, or atmosphere strength at compile time
+- **Biome Layer climate box** — optional Min/Max temperature, moisture, and altitude so custom biome names keep distinct Whittaker regions
 - Compile also bakes a `PlanetClimateAtlas` (256² per cube face) and a `RecipeHash` that keys the chunk mesh cache.
 
 ### Typical workflow

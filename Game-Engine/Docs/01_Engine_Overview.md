@@ -81,6 +81,7 @@ Game-Engine/
 │   │   │   ├── PlanetFloraSpawner.cs # Unique imported-mesh cap for trees
 │   │   │   ├── PlanetScatterRenderer.cs # Instanced rock/grass buffer hook
 │   │   │   ├── PlanetFaunaTableBehavior.cs # Biome-graph fauna spawn + herd locomotion
+│   │   │   ├── PlanetAmbientAudio.cs    # Graph-driven ambient loops (biome / day-night / underwater)
 │   │   │   ├── VegetationClearZone.cs # Clear grass/trees around props and buildings
 │   │   │   ├── Tree.cs          # Procedural/imported trees with wind
 │   │   │   ├── TreeLOD.cs       # Tree level-of-detail management
@@ -120,7 +121,7 @@ Game-Engine/
 │   │   ├── UI/                  # Runtime UI rendering
 │   │   │   ├── CanvasRenderer.cs # Batched quad renderer for UI canvases
 │   │   │   └── UIEventSystem.cs # Pointer input dispatch for UI elements
-│   │   ├── Shaders/             # 47 modular .glsl sources (embedded + dev hot-reload)
+│   │   ├── Shaders/             # 51 modular .glsl sources (embedded + dev hot-reload)
 │   │   └── GPU/                 # OpenGL wrappers
 │   │       ├── GLContext.cs     # OpenGL context (ANGLE detection)
 │   │       ├── ResourceCache.cs # Mesh/texture GPU caching
@@ -167,7 +168,7 @@ Game-Engine/
 │   │   ├── PlanetDensityRaycast.cs # Density ray/spherecast queries
 │   │   ├── PlanetNoiseCache.cs  # Shared per-planet noise instances
 │   │   ├── PlanetSpace.cs       # World ↔ local unscaled transforms
-│   │   ├── PlanetSurfaceUtility.cs # Continent/crater/volcano/cliff height + inland lava lakes
+│   │   ├── PlanetSurfaceUtility.cs # Height + geology/water masks; CompiledScalarGraph node masks at runtime
 │   │   ├── PlanetChunkMeshCache.cs # RecipeHash-keyed in-memory mesh cache
 │   │   ├── PlanetWater.cs       # Orbit sea-level shell; chunk patches in PlanetMeshGenerator
 │   │   ├── PlanetWaterSampler.cs # Water table, carving, dry-only shore sand, lava
@@ -175,10 +176,11 @@ Game-Engine/
 │   │   └── QuadNode.cs          # Quadtree node state + interior LOD priority
 │   ├── Biome/                   # Biome map + graph compile
 │   │   ├── BiomeMap.cs          # Altitude-aware blends, lapse / rain shadow / shore climate
-│   │   └── Graph/               # BiomeGraph, BiomeNode, BiomeGraphEvaluator, PlanetRecipe
+│   │   └── Graph/               # BiomeGraph, BiomeNode, BiomeNodeRegistry, CompiledScalarGraph, BiomeGraphEvaluator, PlanetRecipe, BiomeGraphSmokeChecks
 │   ├── Noise/                   # Procedural noise utilities
 │   │   ├── SimplexNoise.cs      # Base 2D/3D simplex noise
-│   │   └── FractalNoise.cs      # FBM/ridged/billow noise wrapper
+│   │   ├── FractalNoise.cs      # FBM/ridged/billow noise wrapper
+│   │   └── CellularNoise.cs     # 3D Voronoi / Worley (biome graph CellularNoise node)
 │   ├── Physics/                 # Collision detection and physics
 │   │   ├── CollisionWorld.cs    # Runtime collision manager
 │   │   ├── Physics.cs           # Static convenience wrapper (Unity-style)

@@ -251,10 +251,21 @@ namespace Game_Engine.Core.Component
             // ---------- Gravity / Jump ----------
             if (UseGravity)
             {
+                float effGravity = Gravity;
+                float effJumpHeight = JumpHeight;
+                if (onPlanet && planet!.Config is { PlanetPhysics.Length: > 0 } pCfg)
+                {
+                    float normAlt = planet.BiomeMap != null
+                        ? planet.BiomeMap.NormalizeAltitude((pos - planetCenter).Length() / MathF.Max(0.0001f, pCfg.WorldRadiusScale) - pCfg.Radius)
+                        : 0.5f;
+                    effGravity = Gravity * (pCfg.SampleSurfaceGravity(LocalUp, normAlt, planet.BiomeMap) / 9.81f);
+                    effJumpHeight = JumpHeight * pCfg.SampleJumpHeightScale(LocalUp, normAlt, planet.BiomeMap);
+                }
+
                 if (jump && _coyoteTimer > 0f)
                 {
-                    float g = Math.Max(0.0001f, Gravity);
-                    float h = Math.Max(0.01f, JumpHeight);
+                    float g = Math.Max(0.0001f, effGravity);
+                    float h = Math.Max(0.01f, effJumpHeight);
                     VerticalVelocity = MathF.Sqrt(2f * g * h);
 
                     if (onPlanet && !_surfaceMode)
@@ -291,7 +302,7 @@ namespace Game_Engine.Core.Component
                     VerticalVelocity = 0f;
                 }
 
-                VerticalVelocity -= Gravity * dt;
+                VerticalVelocity -= effGravity * dt;
 
                 // Apply vertical displacement along local up
                 pos += LocalUp * (VerticalVelocity * dt);

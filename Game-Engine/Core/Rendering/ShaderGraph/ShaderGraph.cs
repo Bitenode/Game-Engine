@@ -483,7 +483,7 @@ namespace Game_Engine.Core.Rendering.ShaderGraph
     }
 
     /// <summary>
-    /// Compiles a <see cref="ShaderGraph"/> into the unified Phase 1–4 <c>Surface</c> <c>.shader</c> format.
+    /// Compiles a <see cref="ShaderGraph"/> into the unified <c>Surface</c> <c>.shader</c> format.
     /// Performs cycle detection, topological traversal, type auto-casting, helper emission, and property reflection.
     /// </summary>
     public sealed class ShaderGraphCompiler

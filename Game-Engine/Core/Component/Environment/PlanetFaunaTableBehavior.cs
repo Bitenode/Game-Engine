@@ -40,10 +40,20 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     int _nextLayer;
     int _spawnPass;
 
-    /// <summary>Spot searches run per spawn pass. Each is up to 16 biome and water samples.</summary>
-    const int MaxSpotSearchesPerPass = 4;
+    /// <summary>Spot searches run per spawn pass. Kept to 1 so failed searches spread smoothly across passes.</summary>
+    const int MaxSpotSearchesPerPass = 1;
     const float FailedSearchRetrySec = 3f;
     const float FailedSearchMoveM = 15f;
+
+#if XBOX_UWP
+    [Persist] public int MaxTotalActiveFauna { get; set; } = 12;
+    [Persist] public int MaxPerSpecies { get; set; } = 2;
+#else
+    [Persist] public int MaxTotalActiveFauna { get; set; } = 24;
+    [Persist] public int MaxPerSpecies { get; set; } = 3;
+#endif
+    /// <summary>World distance from the player/camera beyond which active fauna despawn to free slots.</summary>
+    [Persist] public float DespawnRadius { get; set; } = 120f;
 
     public FaunaLayerRecipe[] Layers => _layers;
 
@@ -132,6 +142,8 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         SN.Vector3 center = terrain.GetWorldCenter();
         bool haveCam = TryPlayerAnchor(terrain, center, out var anchor);
         SN.Vector3 camDir = haveCam ? SN.Vector3.Normalize(anchor - center) : SN.Vector3.UnitY;
+        float despawnR = MathF.Max(25f, DespawnRadius);
+        float despawnSq = despawnR * despawnR;
         // The camera's cell is the same for the whole herd this frame.
         int edge = StreamingCellsPerEdge();
         var camCell = haveCam ? CellFor(camDir, edge) : default;
@@ -143,9 +155,10 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                 _herd.RemoveAt(i);
                 continue;
             }
-            if (haveCam && !CellInCameraRing(animal, camCell, camDir))
+            if (haveCam && (!CellInCameraRing(animal, camCell, camDir)
+                || SN.Vector3.DistanceSquared(animal.WorldPos, anchor) > despawnSq))
             {
-                animal.Go.RemoveFromParent();
+                DespawnAnimal(animal);
                 _herd.RemoveAt(i);
                 continue;
             }
@@ -160,13 +173,34 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             }
         }
 
+        // If the cap was lowered at runtime, trim the farthest animals first.
+        int maxTotal = Math.Max(0, MaxTotalActiveFauna);
+        while (_herd.Count > maxTotal)
+        {
+            int dropIdx = _herd.Count - 1;
+            if (haveCam)
+            {
+                float farSq = -1f;
+                for (int i = 0; i < _herd.Count; i++)
+                {
+                    float dSq = SN.Vector3.DistanceSquared(_herd[i].WorldPos, anchor);
+                    if (dSq > farSq) { farSq = dSq; dropIdx = i; }
+                }
+            }
+            DespawnAnimal(_herd[dropIdx]);
+            _herd.RemoveAt(dropIdx);
+        }
+
         _playerSearchWait -= dt;
         _spawnWait -= dt;
         if (_spawnWait > 0f) return;
+        // A rig copy is a frame hitch. Don't stack it on a frame that is already late.
+        if (dt > 0.04f)
+            return;
 #if XBOX_UWP
         _spawnWait = 0.45f;
 #else
-        _spawnWait = 0.35f;
+        _spawnWait = 0.75f;
 #endif
         TrySpawnOne(terrain);
     }
@@ -184,10 +218,9 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         int searches = 0;
         int count = _layers.Length;
         if (_layerInfo.Length != count) return;
-#if XBOX_UWP
-        // A handful of skinned animals. Importing the whole table locks the player.
-        if (_herd.Count >= 4) return;
-#endif
+        int maxTotal = Math.Max(0, MaxTotalActiveFauna);
+        if (maxTotal == 0 || _herd.Count >= maxTotal) return;
+        int maxPerSpecies = Math.Max(1, MaxPerSpecies);
 
         // The search budget used to be spent on Deer while the player stood in the ocean,
         // so nothing that lives there was reached. Most passes only try this biome.
@@ -215,13 +248,9 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                 continue;
 
             float fish = info.Aquatic ? AquaticFishScale(terrain) : 1f;
-            if (fish <= 0.001f) continue;
-#if XBOX_UWP
-            int want = Math.Clamp((int)MathF.Round(Math.Max(layer.Density, 0.2f) * 12f * fish), 0, 2);
-#else
-            int want = Math.Clamp((int)MathF.Round(Math.Max(layer.Density, 0.2f) * 30f * fish), 0, 6);
-#endif
-            if (want < 1) continue;
+            float scaledDensity = layer.Density * fish;
+            if (scaledDensity <= 0.001f) continue;
+            int want = Math.Clamp((int)MathF.Ceiling(scaledDensity * 12f), 1, maxPerSpecies);
             int have = 0;
             for (int i = 0; i < _herd.Count; i++)
                 if (string.Equals(_herd[i].Species, species, StringComparison.OrdinalIgnoreCase))
@@ -366,7 +395,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         bool wantNote = !_loggedIdle && _herd.Count == 0;
         bool aquatic = info.Aquatic;
         int edge = StreamingCellsPerEdge();
-        for (int attempt = 0; attempt < 16; attempt++)
+        for (int attempt = 0; attempt < 4; attempt++)
         {
             float ang = (Hash01(species, _herd.Count * 17 + attempt * 13) * 2f - 1f) * MathF.PI;
             // Far enough to leave the shore biome the player often starts in.
@@ -374,7 +403,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             float dist = attempt == 0 ? (aquatic ? 18f : 8f) : Math.Clamp(4f + Hash01(species, 90 + attempt) * reach, 4f, reach);
             var tangent = Tangent(camDir, ang);
             dir = SN.Vector3.Normalize(camDir + tangent * (dist / stand));
-            if (!TryReadSurface(terrain, dir, wantNote, aquatic, out var biome, out _, out last))
+            if (!TryReadSurface(terrain, dir, wantNote, aquatic, out var biome, out float ground, out last))
                 continue;
             biomeName = biome?.Name ?? "land";
             if (biome != null && !AllowsBiome(layer, info.Mask, biome))
@@ -384,14 +413,13 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             // Biome name "Ocean" still covers dry shore. Swimmers need real water.
             if (aquatic)
             {
-                if (!IsSubmerged(terrain, dir, 1.2f)) continue;
+                if (!IsSubmerged(terrain, dir, 1.2f, ground)) continue;
             }
-            else if (IsSubmerged(terrain, dir, 0.35f))
+            else if (IsSubmerged(terrain, dir, 0.35f, ground))
                 continue;
-            float ground = terrain.SampleStandWorldRadius(dir);
             if (ground < 1f) continue;
             pos = center + dir * ground;
-            if (TooClose(species, pos, Math.Min(spacing, 12f))) continue;
+            if (TooClose(species, pos, Math.Clamp(spacing, 4f, 36f))) continue;
             var cell = CellFor(dir, edge);
             if (cell.IsSet && SpeciesOccupiesCell(species, cell)) continue;
             return true;
@@ -422,10 +450,49 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             return false;
         }
         float height = localR - terrain.Config.Radius;
-        float alt = terrain.Map?.NormalizeAltitude(height) ?? -1f;
-        biome = terrain.Map?.GetDominantBiome(dir, alt);
-        if (wantNote) note = $"{biome?.Name ?? "none"} h={height:F1} alt={alt:F2}";
+        biome = SampleDominantBiomeFast(terrain, dir, height);
+        if (wantNote)
+        {
+            float alt = terrain.Map?.NormalizeAltitude(height) ?? -1f;
+            note = $"{biome?.Name ?? "none"} h={height:F1} alt={alt:F2}";
+        }
         return true;
+    }
+
+    /// <summary>
+    /// O(1) dominant biome lookup from the baked surface cubemap splat atlas when available,
+    /// avoiding full CPU biome-graph noise evaluation on every fauna spot search.
+    /// </summary>
+    static BiomeDefinition? SampleDominantBiomeFast(PlanetTerrain terrain, SN.Vector3 dir, float height)
+    {
+        var cubemap = terrain.SurfaceCubemap;
+        var biomes = terrain.Config?.Biomes;
+        if (cubemap != null && terrain.HasBakedStandSurface && biomes != null && biomes.Length > 0)
+        {
+            Span<float> w = stackalloc float[PlanetSurfaceCubemap.SplatLayerCount];
+            cubemap.SampleSplatWeights(dir, w);
+            int bestSlot = -1;
+            float bestW = 0.01f;
+            for (int i = 0; i < w.Length; i++)
+            {
+                if (w[i] > bestW) { bestW = w[i]; bestSlot = i; }
+            }
+            if (bestSlot >= 0)
+            {
+                BiomeDefinition? fallback = null;
+                for (int i = 0; i < biomes.Length; i++)
+                {
+                    var b = biomes[i];
+                    if (b == null) continue;
+                    if (b.BiomeIndex == bestSlot) return b;
+                    if (fallback == null && Math.Clamp((int)b.BiomeIndex, 0, PlanetSurfaceCubemap.SplatLayerCount - 1) == bestSlot)
+                        fallback = b;
+                }
+                if (fallback != null) return fallback;
+            }
+        }
+        float alt = terrain.Map?.NormalizeAltitude(height) ?? -1f;
+        return terrain.Map?.GetDominantBiome(dir, alt);
     }
 
     void LogIdle(string reason)
@@ -439,6 +506,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         RigTemplate rig, SN.Vector3 dir, SN.Vector3 pos)
     {
         string species = info.Species;
+        bool usedPrototype = rig.Prototype != null;
         GameObject model;
         try
         {
@@ -459,6 +527,9 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         model.Transform.Scale = new Vector3(scale, scale, scale);
         model.Transform.Position = new Vector3(0, 0, 0);
         PlantFeet(model);
+        // The prototype already has the species maps, and the copy shares that material.
+        // Applying them again re-reads the images on the game thread.
+        if (!usedPrototype)
         try
         {
             ApplySpeciesTextures(model, assets);
@@ -507,7 +578,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         bool aquatic = animal.Aquatic;
         if (aquatic && !IsSubmerged(terrain, animal.Dir, 0.6f))
         {
-            animal.Go!.RemoveFromParent();
+            DespawnAnimal(animal);
             return;
         }
         animal.IdleLeft -= dt;
@@ -515,15 +586,24 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         if (animal.IdleLeft < -4.5f)
             animal.IdleLeft = 2f + Hash01(animal.Species, (int)(animal.Heading * 8f) & 255) * 4f;
 
+        // Stationary animals already seated on the crust need no per-frame terrain/normal queries.
+        if (!walking && animal.Seated)
+        {
+            PlayLocomotion(animal, walking: false);
+            return;
+        }
+
         SN.Vector3 travel = SN.Vector3.Zero;
+        float knownRadius = 0f;
         if (walking)
         {
-            float radius = Math.Max(1f, terrain.SampleStandWorldRadius(animal.Dir));
+            float radius = animal.LastRadius > 1f ? animal.LastRadius : Math.Max(1f, terrain.SampleStandWorldRadius(animal.Dir));
             var tangent = Tangent(animal.Dir, animal.Heading);
             float step = 2.6f * dt / radius;
             var next = SN.Vector3.Normalize(animal.Dir + tangent * step);
+            float nextWorldR = terrain.SampleStandWorldRadius(next);
             // Land herds turn back at the shoreline. Swimmers turn back onto land.
-            bool nextWet = IsSubmerged(terrain, next, aquatic ? 0.8f : 0.35f);
+            bool nextWet = IsSubmerged(terrain, next, aquatic ? 0.8f : 0.35f, nextWorldR);
             bool blocked = aquatic ? !nextWet : nextWet;
             if (blocked)
                 animal.Heading += dt * 1.2f;
@@ -532,24 +612,26 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                 animal.Dir = next;
                 animal.Heading += dt * 0.12f;
                 travel = tangent;
+                knownRadius = nextWorldR;
             }
         }
 
-        Seat(terrain, animal, travel);
+        Seat(terrain, animal, travel, knownRadius);
         PlayLocomotion(animal, walking);
     }
 
-    void Seat(PlanetTerrain terrain, HerdAnimal animal, SN.Vector3 travel)
+    void Seat(PlanetTerrain terrain, HerdAnimal animal, SN.Vector3 travel, float knownWorldRadius = 0f)
     {
         if (animal.Go == null) return;
         var center = terrain.GetWorldCenter();
-        float r = terrain.SampleStandWorldRadius(animal.Dir);
+        float r = knownWorldRadius > 1f ? knownWorldRadius : terrain.SampleStandWorldRadius(animal.Dir);
+        animal.LastRadius = r;
         // Radial up plants the chest and leaves the downhill feet in the air.
         // Tilt onto the slope so the whole body stays on the hill.
         // Four shell samples per animal per frame was a visible hitch once a herd was up.
         SN.Vector3 up;
         bool reuseNormal = animal.HasNormal
-            && SN.Vector3.Dot(animal.Dir, animal.NormalDir) > 0.9999f;
+            && SN.Vector3.Dot(animal.Dir, animal.NormalDir) > 0.9995f;
         if (reuseNormal)
             up = animal.Normal;
         else
@@ -562,6 +644,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         var pos = center + animal.Dir * r;
         SceneGraphUtil.SetPositionWorld(animal.Go, pos);
         animal.WorldPos = pos;
+        animal.Seated = true;
         var fwd = travel.LengthSquared() > 1e-6f ? travel : Tangent(animal.Dir, animal.Heading);
         if (fwd.LengthSquared() > 1e-8f)
             animal.Facing = fwd;
@@ -732,15 +815,15 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     }
 
     /// <summary>True when the crust at <paramref name="dir"/> is at least <paramref name="minDepth"/> under the water surface.</summary>
-    static bool IsSubmerged(PlanetTerrain terrain, SN.Vector3 dir, float minDepth)
+    static bool IsSubmerged(PlanetTerrain terrain, SN.Vector3 dir, float minDepth, float knownWorldRadius = 0f)
     {
         if (terrain.Config == null || !terrain.EnableWater) return false;
-        // Every animal asks this each frame, and a walking one asks again for the step
-        // ahead. The water table is the costly half, so it comes from the per-cell cache
-        // and dry ground stops there. The crust stays exact for the direction asked.
+        // Fast quadtree check: dry chunks with no water patch never need river/lake noise evaluation.
+        if (!terrain.HasWaterChunkAt(dir)) return false;
         var water = terrain.SampleWaterSurfaceCached(dir);
         if (water.Mask < 0.18f || water.Kind == PlanetWaterKind.Lava) return false;
-        float crust = terrain.WorldToLocalLength(terrain.SampleStandWorldRadius(dir));
+        float worldR = knownWorldRadius > 1f ? knownWorldRadius : terrain.SampleStandWorldRadius(dir);
+        float crust = terrain.WorldToLocalLength(worldR);
         return water.Radius - crust >= minDepth;
     }
 
@@ -767,14 +850,17 @@ public sealed class PlanetFaunaTableBehavior : Behavior
 
     bool TooClose(string species, SN.Vector3 pos, float spacing)
     {
-        float min = spacing * spacing;
+        float sameMinSq = spacing * spacing;
+        float crossSpacing = MathF.Min(spacing * 0.5f, 6f);
+        float crossMinSq = crossSpacing * crossSpacing;
         for (int i = 0; i < _herd.Count; i++)
         {
             var other = _herd[i];
             if (other.Go == null) continue;
-            if (!string.Equals(other.Species, species, StringComparison.OrdinalIgnoreCase)) continue;
+            bool same = string.Equals(other.Species, species, StringComparison.OrdinalIgnoreCase);
             // Where Seat last put it, which is its world position.
-            if (SN.Vector3.DistanceSquared(other.WorldPos, pos) < min) return true;
+            float dSq = SN.Vector3.DistanceSquared(other.WorldPos, pos);
+            if (dSq < (same ? sameMinSq : crossMinSq)) return true;
         }
         return false;
     }
@@ -969,6 +1055,18 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         }
     }
 
+    /// <summary>Decode each clip once on the prototype so the first copied animal does not hitch.</summary>
+    static void WarmPrototypeClips(GameObject node)
+    {
+        foreach (var b in node.Behaviors)
+        {
+            if (b is Animator anim)
+                anim.EnsureBuilt();
+        }
+        foreach (var child in node.Children)
+            WarmPrototypeClips(child);
+    }
+
     static void WarmClips(GameObject node)
     {
         foreach (var b in node.Behaviors)
@@ -1001,14 +1099,14 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     /// </summary>
     void PrepareRig(RigTemplate rig, SpeciesAssets assets, string species)
     {
-#if XBOX_UWP
-        // The worker already imported this rig. Copying it through JSON on the
-        // game thread is a multi-second hitch for every species.
+        // Use the worker-imported rig directly as the in-memory prototype on both desktop and console.
+        // Round-tripping through JSON on the game thread caused ~95 ms spikes and multi-MB GC allocs per species.
         if (rig.Imported != null)
         {
             try
             {
                 ApplySpeciesTextures(rig.Imported, assets);
+                WarmPrototypeClips(rig.Imported);
                 rig.Prototype = rig.Imported;
                 rig.Imported = null;
             }
@@ -1021,7 +1119,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             }
             return;
         }
-#endif
+
         if (rig.Json.Length == 0)
         {
             try
@@ -1277,7 +1375,9 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                     break;
                 }
                 default:
-                    return null;
+                    // An extra FBX component must not abort the copy. Aborting is what
+                    // reimported the whole model on the game thread (~40 ms per animal).
+                    continue;
             }
 
             made.LogLifecycle = b.LogLifecycle;
@@ -1494,15 +1594,18 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         else SceneService.Add(_root);
     }
 
+    static void DespawnAnimal(HerdAnimal animal)
+    {
+        var go = animal.Go;
+        if (go == null) return;
+        try { SceneService.Destroy(go); }
+        catch { try { go.RemoveFromParent(); } catch { } }
+    }
+
     void ClearHerd()
     {
         for (int i = 0; i < _herd.Count; i++)
-        {
-            var go = _herd[i].Go;
-            if (go == null) continue;
-            try { SceneService.Destroy(go); }
-            catch { try { go.RemoveFromParent(); } catch { } }
-        }
+            DespawnAnimal(_herd[i]);
         _herd.Clear();
         if (_root != null)
         {
@@ -1534,6 +1637,8 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         public SN.Vector3 CellDir;
         /// <summary>World position from the last seat.</summary>
         public SN.Vector3 WorldPos;
+        public float LastRadius;
+        public bool Seated;
     }
 
     sealed class SpeciesAssets

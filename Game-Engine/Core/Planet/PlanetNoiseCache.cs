@@ -19,6 +19,7 @@ public sealed class PlanetNoiseCache
     public FractalNoise CaveDetailNoise { get; }
     public SimplexNoise RiverPrimary { get; }
     public SimplexNoise RiverMeander { get; }
+    public CellularNoise GeologyCellular { get; }
 
     PlanetNoiseCache(
         FractalNoise[] biomeNoises,
@@ -30,7 +31,8 @@ public sealed class PlanetNoiseCache
         FractalNoise caveCavernNoise,
         FractalNoise caveDetailNoise,
         SimplexNoise riverPrimary,
-        SimplexNoise riverMeander)
+        SimplexNoise riverMeander,
+        CellularNoise geologyCellular)
     {
         BiomeNoises = biomeNoises;
         ErosionNoise = erosionNoise;
@@ -42,6 +44,7 @@ public sealed class PlanetNoiseCache
         CaveDetailNoise = caveDetailNoise;
         RiverPrimary = riverPrimary;
         RiverMeander = riverMeander;
+        GeologyCellular = geologyCellular;
     }
 
     public static PlanetNoiseCache Create(PlanetConfig config)
@@ -130,6 +133,7 @@ public sealed class PlanetNoiseCache
 
         var riverPrimary = new SimplexNoise(seed + 10000);
         var riverMeander = new SimplexNoise(seed + 11000);
+        var geologyCellular = new CellularNoise(seed + 11500);
 
         return new PlanetNoiseCache(
             biomeNoises,
@@ -141,7 +145,8 @@ public sealed class PlanetNoiseCache
             caveCavernNoise,
             caveDetailNoise,
             riverPrimary,
-            riverMeander);
+            riverMeander,
+            geologyCellular);
     }
 
     public static FractalMode ParseMode(string mode) => mode switch

@@ -438,17 +438,17 @@ public static class SceneManager
                 lock (s_lock)
                     _additiveScenes.Clear();
 
-                callOnDestroyAll();
-                clearRegistries();
+            callOnDestroyAll();
+            clearRegistries();
 
                 SceneService.LoadFromFile(load.Path);
 
-                rebuildCaches();
-                callAwakeStart();
+            rebuildCaches();
+            callAwakeStart();
 
-                _currentSceneName = sceneName;
-                SceneLoaded?.Invoke(sceneName);
-                Log.Info($"[SceneManager] Scene '{sceneName}' loaded successfully.");
+            _currentSceneName = sceneName;
+            SceneLoaded?.Invoke(sceneName);
+            Log.Info($"[SceneManager] Scene '{sceneName}' loaded successfully.");
             }
             else
             {

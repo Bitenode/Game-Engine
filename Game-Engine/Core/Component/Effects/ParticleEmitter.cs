@@ -248,11 +248,24 @@ namespace Game_Engine.Core.Component
             SN.Vector3 gravityDir = -SN.Vector3.UnitY;
             PlanetTerrain? nearestSurfacePlanet = null;
             var nearestSurfaceCenter = SN.Vector3.Zero;
+            float planetGravity = 9.81f;
+            float planetAirDrag = 1f;
             if (UsePlanetGravity || StopOnPlanetSurfaceHit)
             {
                 EnsurePlanetCache(emitterPos);
                 if (UsePlanetGravity)
+                {
                     gravityDir = _cachedGravityDir;
+                    if (_cachedNearestPlanet?.Config is { PlanetPhysics.Length: > 0 } pCfg)
+                    {
+                        var upDir = -gravityDir;
+                        float normAlt = _cachedNearestPlanet.BiomeMap != null
+                            ? _cachedNearestPlanet.BiomeMap.NormalizeAltitude((emitterPos - _cachedNearestPlanetCenter).Length() / MathF.Max(0.0001f, pCfg.WorldRadiusScale) - pCfg.Radius)
+                            : 0.5f;
+                        planetGravity = pCfg.SampleSurfaceGravity(upDir, normAlt, _cachedNearestPlanet.BiomeMap);
+                        planetAirDrag = pCfg.SampleAirDragMultiplier(upDir, normAlt, _cachedNearestPlanet.BiomeMap);
+                    }
+                }
                 if (StopOnPlanetSurfaceHit)
                 {
                     nearestSurfacePlanet = _cachedNearestPlanet;
@@ -274,8 +287,8 @@ namespace Game_Engine.Core.Component
                     continue;
                 }
 
-                p.Velocity += gravityDir * (9.81f * GravityMultiplier * dt);
-                p.Velocity *= (1f - Drag * dt);
+                p.Velocity += gravityDir * (planetGravity * GravityMultiplier * dt);
+                p.Velocity *= (1f - Drag * planetAirDrag * dt);
                 p.Position += p.Velocity * dt;
 
                 if (StopOnPlanetSurfaceHit && HasHitPlanetSurface(p.Position, nearestSurfacePlanet, nearestSurfaceCenter))
