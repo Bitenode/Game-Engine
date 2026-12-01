@@ -174,14 +174,21 @@ public sealed class GPUFramebuffer : IDisposable
 
         if (status != GLEnum.FramebufferComplete)
         {
-            System.Diagnostics.Debug.WriteLine($"[GPUFramebuffer] HDR RGBA16F FBO incomplete ({status}); falling back to RGBA8");
+            Log.Warning($"[GPUFramebuffer] HDR RGBA16F FBO incomplete ({status}); falling back to RGBA8");
             while (_gl.GetError() != GLEnum.NoError) { }
             SetupColorDepth(width, height);
             return;
         }
 
         IsHdr = true;
+        if (!s_loggedHdrReady)
+        {
+            s_loggedHdrReady = true;
+            Log.Info($"[GPUFramebuffer] HDR RGBA16F FBO ready ({width}x{height})");
+        }
     }
+
+    private static bool s_loggedHdrReady;
 
     /// <summary>
     /// Configure as a G-buffer FBO with 3 color attachments (MRT) + shared depth.

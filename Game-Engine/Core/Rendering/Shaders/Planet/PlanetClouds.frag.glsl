@@ -28,7 +28,11 @@ uniform float uTime;
 out vec4 FragColor;
 
 // Bounded compile-time step limits for OpenGL ES 3.0 / ANGLE compatibility.
-#if defined(TARGET_ES) || defined(TARGET_XBOX)
+// Xbox can afford a bit more density than the original 8-step clamp without
+// reintroducing the HLSL link hangs that forced the ES/Xbox fork.
+#if defined(TARGET_XBOX)
+const int MAX_CLOUD_STEPS = 12;
+#elif defined(TARGET_ES)
 const int MAX_CLOUD_STEPS = 8;
 #else
 const int MAX_CLOUD_STEPS = 16;
@@ -239,8 +243,13 @@ void main()
     if (marchDist <= 0.01)
         discard;
 
-    // Ground view fills the sky. 8 steps is enough; 16 was a large slice of the 30 ms render.
+    // Ground view fills the sky — keep a tighter march than orbit, but allow Xbox's
+    // raised MAX_CLOUD_STEPS so clouds are denser than the old hard 8.
+#if defined(TARGET_XBOX)
+    int maxStepsForView = (camR <= rTop) ? min(MAX_CLOUD_STEPS, 10) : min(MAX_CLOUD_STEPS, 12);
+#else
     int maxStepsForView = (camR <= rTop) ? 8 : min(MAX_CLOUD_STEPS, 12);
+#endif
     int steps = clamp(uCloudStepCount, 4, maxStepsForView);
     float stepLen = marchDist / float(steps);
 

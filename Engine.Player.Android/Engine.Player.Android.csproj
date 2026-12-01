@@ -14,7 +14,13 @@
     <RunAOTCompilation>false</RunAOTCompilation>
     <ApplicationId>com.gameengine.player</ApplicationId>
     <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <InformationalVersion>1.0.0</InformationalVersion>
+    <Product>Game Engine</Product>
+    <Copyright>Copyright (c) 2025 Bitenode</Copyright>
     <AndroidManifest>Properties\AndroidManifest.xml</AndroidManifest>
     <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
   </PropertyGroup>
@@ -55,6 +61,7 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <!-- Avalonia.Android 12.x requires net10.0-android36.0; pin to 11.3.11 while targeting net9.0-android35.0. -->
     <PackageReference Include="Avalonia" Version="11.3.11" />
     <PackageReference Include="Avalonia.Android" Version="11.3.11" />
     <PackageReference Include="Xamarin.AndroidX.Core.SplashScreen" Version="1.2.0.1" />
@@ -63,6 +70,6 @@
     <PackageReference Include="BCnEncoder.Net" Version="2.3.0" />
     <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" />
     <PackageReference Include="SkiaSharp" Version="3.119.2" />
-    <PackageReference Include="System.Reactive" Version="6.1.0" />
+    <PackageReference Include="System.Reactive" Version="7.0.0" />
   </ItemGroup>
 </Project>

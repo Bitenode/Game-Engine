@@ -140,9 +140,14 @@ namespace Game_Engine.Core
 
                 MaterialLoadTrace($"[MatTrace:MatLoad] request='{relOrAbs}' -> abs='{abs}'");
 
-                var json = File.ReadAllText(abs);
+                var json = Game_Engine.Core.IO.AtomicFile.ReadAllTextWithBackupFallback(abs);
                 using var doc = JsonDocument.Parse(json);
                 var rootEl = doc.RootElement;
+
+                if (rootEl.TryGetProperty("version", out var verEl) && verEl.TryGetInt32(out int matVer) && matVer > MaterialAsset.CurrentFormatVersion)
+                {
+                    Log.Warning($"[Material] '{Path.GetFileName(abs)}' has format version {matVer} (supported: {MaterialAsset.CurrentFormatVersion}). Attempting to load anyway.");
+                }
 
                 // ---------- construct runtime Material ----------
                 var m = new Material();

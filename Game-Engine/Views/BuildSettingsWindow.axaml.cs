@@ -1335,12 +1335,24 @@ namespace Game_Engine.Views
 
         static void CopyInputBindings(Project proj, string dataDir)
         {
-            var src = Path.Combine(proj.RootPath, "ProjectSettings", "input.bindings.json");
-            if (!File.Exists(src)) return;
+            var srcDir = Path.Combine(proj.RootPath, "ProjectSettings");
             var dstDir = Path.Combine(dataDir, "ProjectSettings");
-            Directory.CreateDirectory(dstDir);
-            CopyReplacing(src, Path.Combine(dstDir, "input.bindings.json"));
-            Log.Info("[Build] Copied input.bindings.json");
+
+            var inputSrc = Path.Combine(srcDir, "input.bindings.json");
+            if (File.Exists(inputSrc))
+            {
+                Directory.CreateDirectory(dstDir);
+                CopyReplacing(inputSrc, Path.Combine(dstDir, "input.bindings.json"));
+                Log.Info("[Build] Copied input.bindings.json");
+            }
+
+            var renderSrc = Path.Combine(srcDir, "rendering.json");
+            if (File.Exists(renderSrc))
+            {
+                Directory.CreateDirectory(dstDir);
+                CopyReplacing(renderSrc, Path.Combine(dstDir, "rendering.json"));
+                Log.Info("[Build] Copied rendering.json");
+            }
         }
 
         private List<string> WriteDataManifest(string dataDir, List<string> scenePaths, BuildInfo info)

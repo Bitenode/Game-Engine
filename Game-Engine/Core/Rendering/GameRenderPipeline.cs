@@ -112,8 +112,12 @@ public static class GameRenderPipeline
         {
             SN.Matrix4x4.Invert(view, out var invV);
             var camFwd = new SN.Vector3(-invV.M31, -invV.M32, -invV.M33);
-            var sceneCenter = camPos + camFwd * 12f;
-            shadowVP = ShadowMapGPU.BuildDirectionalLightVP(sunShineDir, sceneCenter, 50f, res.Shadow.Width);
+            // Cover near mid-field like a single CSM slice so point-light / no-CSM
+            // fallbacks do not leave most of the frame unshadowed vs Editor.
+            float focusDist = Math.Clamp(res.Shadow.Width >= 512 ? 40f : 18f, 12f, 48f);
+            float radius = Math.Clamp(res.Shadow.Width >= 512 ? 95f : 55f, 40f, 110f);
+            var sceneCenter = camPos + camFwd * focusDist;
+            shadowVP = ShadowMapGPU.BuildDirectionalLightVP(sunShineDir, sceneCenter, radius, res.Shadow.Width);
             res.Shadow.LightVP = shadowVP;
             res.Shadow.Begin(g);
             g.Enable(EnableCap.DepthTest);
@@ -428,11 +432,15 @@ public static class GameRenderPipeline
         var depthTex = res.SceneFbo?.DepthTexture ?? res.GBufferFbo?.DepthTexture;
 
         // 1. SSR — screen-space reflections
+        bool sceneIsHdr = res.SceneFbo?.IsHdr == true;
         if (postSettings?.SSREnabled == true && res.Ssr != null && res.SceneFbo?.ColorTexture != null && res.GBufferFbo != null)
         {
             if (res.SsrFbo == null) res.SsrFbo = new GPUFramebuffer(g);
             if (res.SsrFbo.Width != W || res.SsrFbo.Height != H)
-                res.SsrFbo.SetupColorDepth(W, H);
+            {
+                if (sceneIsHdr) res.SsrFbo.SetupHdrColorDepth(W, H);
+                else res.SsrFbo.SetupColorDepth(W, H);
+            }
 
             res.SsrFbo.Bind();
             g.ClearColor(0f, 0f, 0f, 1f);
@@ -455,7 +463,10 @@ public static class GameRenderPipeline
         {
             if (res.VolFogFbo == null) res.VolFogFbo = new GPUFramebuffer(g);
             if (res.VolFogFbo.Width != W || res.VolFogFbo.Height != H)
-                res.VolFogFbo.SetupColorDepth(W, H);
+            {
+                if (sceneIsHdr) res.VolFogFbo.SetupHdrColorDepth(W, H);
+                else res.VolFogFbo.SetupColorDepth(W, H);
+            }
 
             res.VolFogFbo.Bind();
             g.ClearColor(0f, 0f, 0f, 1f);
@@ -531,16 +542,23 @@ public static class GameRenderPipeline
         {
             if (res.DofTempFbo == null) res.DofTempFbo = new GPUFramebuffer(g);
             if (res.DofTempFbo.Width != W || res.DofTempFbo.Height != H)
-                res.DofTempFbo.SetupColorDepth(W, H);
+            {
+                if (hdrInput) res.DofTempFbo.SetupHdrColorDepth(W, H);
+                else res.DofTempFbo.SetupColorDepth(W, H);
+            }
             if (res.DofOutFbo == null) res.DofOutFbo = new GPUFramebuffer(g);
             if (res.DofOutFbo.Width != W || res.DofOutFbo.Height != H)
-                res.DofOutFbo.SetupColorDepth(W, H);
+            {
+                if (hdrInput) res.DofOutFbo.SetupHdrColorDepth(W, H);
+                else res.DofOutFbo.SetupColorDepth(W, H);
+            }
 
             g.BindVertexArray(res.FsQuad.VAO);
             finalSceneTex = SceneRenderer.RenderDepthOfField(g, res.DepthOfField, res.FsQuad,
                 finalSceneTex, sceneDepthTex, res.DofTempFbo, res.DofOutFbo, W, H,
                 postSettings, nearP, farP);
             g.BindVertexArray(0);
+            hdrInput = res.DofOutFbo.IsHdr;
         }
 
         // Final PostProcess / Blit -> target framebuffer

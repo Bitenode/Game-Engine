@@ -104,7 +104,7 @@ Illuminates the scene. Supports directional, point, and spot light types.
 - `GetWorldPosition()` — returns world-space position (accumulates parent transforms — child lights on moving objects follow correctly)
 - `GetColorRGB()` — returns normalized RGB multiplied by intensity
 
-**Directional lights** use the Transform's forward direction and cast shadows via a 4-cascade texel-snapped `CascadedShadowMap` (CSM, up to 160 world units with 10% cascade-border blend and PCF) on desktop Editor & `Engine.Player`, or a lightweight single `ShadowMapGPU` on Xbox UWP.
+**Directional lights** use the Transform's forward direction and cast shadows via a 4-cascade texel-snapped `CascadedShadowMap` (CSM, up to 160 world units with 10% cascade-border blend and PCF) on desktop Editor & `Engine.Player`, or a **2-cascade** CSM (up to 512² per map, ~140 world units) on Xbox UWP, with single-map fallback when CSM is unavailable.
 
 **Point lights** illuminate a sphere of influence defined by `Range`.
 
@@ -832,7 +832,7 @@ Post-processing effects applied as a full-screen pass after scene rendering. Sup
 **Features:**
 - **Priority system** — higher-priority volumes override lower ones
 - **Global/Local scope** — global volumes affect the entire scene; oriented-box local volumes blend smoothly around the camera via `PostProcessVolume.SampleBlended(...)`
-- **Editor & Player parity** — full Deferred + SSAO + SSR + Volumetric Fog + TAA + DoF + PostProcess stack runs in both Editor `GameView` and standalone `Engine.Player` (`#if XBOX_UWP` stays forward)
+- **Editor & Player parity** — Editor `GameView` and desktop `Engine.Player` run the full deferred stack (SSAO + SSR + Volumetric Fog + TAA + DoF + PostProcess) when deferred is enabled. **Xbox UWP** stays on the forward path but still runs **PostProcess**, **DoF**, and **Volumetric Fog** when volumes are active; SSAO/SSR/TAA remain desktop-only until deferred is enabled safely on ANGLE.
 - **Underwater integration** — automatically activates underwater effects when the camera is below a Water surface
 
 ---
@@ -2110,7 +2110,7 @@ Key design rule:
 | `CloudSilverLining` | `float` | `0.65` | Henyey-Greenstein forward-scattering silver lining around the sun |
 | `CloudColorR/G/B` | `float` | `(1.0, 0.99, 0.97)` | Sunlit cloud tint (blends into warm sunset/sunrise along terminator) |
 | `CloudShadowColorR/G/B` | `float` | `(0.36, 0.44, 0.58)` | Shadowed underside and night-side ambient cloud tint |
-| `CloudStepCount` | `int` | `16` | Raymarch steps (clamped to `<= 24` desktop, `<= 10` on ES 3.0 / Xbox) |
+| `CloudStepCount` | `int` | `16` | Raymarch steps (clamped to `<= 24` desktop; on Xbox / GLES, shader path allows up to **12** steps, **10** from inside the cloud layer at ground level) |
 
 ### Aurora and planetary rings
 

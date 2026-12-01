@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Game_Engine.Views.WelcomeWindow"
-        Title="Project hub"
+        Title="Engine 1.0 Orrery — Project Hub"
         Width="560"
         Height="480"
         MinHeight="420"
@@ -10,7 +10,7 @@
         CanResize="True">
   <Grid Margin="20" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto">
     <TextBlock Grid.Row="0"
-               Text="Game Engine"
+               Text="Engine 1.0 Orrery"
                FontSize="22"
                FontWeight="SemiBold"
                Margin="0,0,0,8" />

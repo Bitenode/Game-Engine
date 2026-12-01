@@ -111,9 +111,22 @@ namespace Game_Engine.Core
         {
             WireSceneSerialization();
             var cfg = ReadConfig(buildJsonPath);
-            TempRoot = ExtractAssetDll(cfg.DataDir);
+            var extractedRoot = ExtractAssetDll(cfg.DataDir);
+            LoadPrepared(cfg, extractedRoot);
+            return cfg;
+        }
+
+        /// <summary>
+        /// Finish player startup using an already-read <see cref="BuildConfig"/> and an already-extracted
+        /// asset root (e.g. extracted on a background thread by the desktop host to keep the UI responsive).
+        /// </summary>
+        public static void LoadPrepared(BuildConfig cfg, string extractedRoot)
+        {
+            WireSceneSerialization();
+            TempRoot = extractedRoot;
             SetupProject(TempRoot, cfg.ProductName);
             TryInstallInputBindings(cfg.DataDir, TempRoot);
+            TryInstallRenderingSettings(cfg.DataDir, TempRoot);
 
             LastScriptError = null;
             var scriptsDll = Path.Combine(cfg.DataDir, "GameScripts.dll");
@@ -170,8 +183,6 @@ namespace Game_Engine.Core
                 else
                     Log.Warning($"[Player] Startup scene not found: {scenePath}");
             }
-
-            return cfg;
         }
 
         static bool s_redirectInstalled;
@@ -274,6 +285,28 @@ namespace Game_Engine.Core
             catch (Exception ex)
             {
                 Log.Warning($"[Player] Could not load input bindings: {ex.Message}");
+            }
+        }
+
+        public static void TryInstallRenderingSettings(string dataDir, string? projectRoot)
+        {
+            if (string.IsNullOrEmpty(projectRoot)) return;
+            var src = Path.Combine(dataDir, "ProjectSettings", "rendering.json");
+            if (!File.Exists(src)) return;
+            try
+            {
+                var dstDir = Path.Combine(projectRoot, "ProjectSettings");
+                var dst = Path.Combine(dstDir, "rendering.json");
+                if (!string.Equals(Path.GetFullPath(src), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
+                {
+                    Directory.CreateDirectory(dstDir);
+                    File.Copy(src, dst, overwrite: true);
+                }
+                Rendering.ProjectRenderingSettings.Load(ProjectService.Current);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Player] Could not load rendering settings: {ex.Message}");
             }
         }
     }

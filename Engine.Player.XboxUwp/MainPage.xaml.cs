@@ -102,6 +102,14 @@ public sealed partial class MainPage : Page
         {
             if (StatusText != null)
                 StatusText.Text = text ?? "";
+            if (!string.IsNullOrEmpty(text)
+                && (text.Contains("failed", StringComparison.OrdinalIgnoreCase)
+                    || text.Contains("error", StringComparison.OrdinalIgnoreCase))
+                && HostChrome != null)
+            {
+                HostChrome.Visibility = Visibility.Visible;
+                _chromeHidden = false;
+            }
         });
     }
 

@@ -68,10 +68,18 @@ namespace Engine.Player.XboxUwp
 
         public static void Write(string severity, string message)
         {
+            string line = "[" + DateTime.Now.ToString("HH:mm:ss.fff") + "] " + severity + ": " + message;
+            if (System.Diagnostics.Debugger.IsAttached &&
+                (string.Equals(severity, "Error", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(severity, "Fatal", StringComparison.OrdinalIgnoreCase)))
+            {
+                try { System.Diagnostics.Debugger.Log(0, severity, line + "\n"); }
+                catch { }
+            }
             lock (s_lock)
             {
                 if (s_writer == null) return;
-                try { s_writer.WriteLine("[" + DateTime.Now.ToString("HH:mm:ss.fff") + "] " + severity + ": " + message); }
+                try { s_writer.WriteLine(line); }
                 catch { }
             }
         }

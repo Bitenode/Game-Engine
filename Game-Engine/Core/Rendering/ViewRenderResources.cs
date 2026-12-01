@@ -59,7 +59,7 @@ public sealed class ViewRenderResources : IDisposable
         _includeEditorShaders = includeEditorShaders;
 #if XBOX_UWP
         _includeDeferred = false;
-        _includeVolFog = false;
+        _includeVolFog = includeVolFog;
         bool isXbox = true;
 #else
         _includeDeferred = includeDeferred;
@@ -83,7 +83,16 @@ public sealed class ViewRenderResources : IDisposable
         if (_includeDeferred)
         TiledLights = new TiledLightTextureSystem(g);
         Shadow = new ShadowMapGPU(g, shadowResolution, shadowResolution);
-#if !XBOX_UWP
+#if XBOX_UWP
+        // Cheap 2-cascade CSM: ANGLE-safe (no deferred), ~2 MB depth, closes the muddy
+        // single-map look vs Editor without the 4×1024 desktop budget.
+        if (csmResolution > 0)
+        {
+            int xboxCsmRes = Math.Clamp(csmResolution, 256, 512);
+            CascadedShadow = new CascadedShadowMap(g, cascadeCount: 2, resolution: xboxCsmRes);
+            CascadedShadow.MaxShadowDistance = 140f;
+        }
+#else
         if (csmResolution > 0)
             CascadedShadow = new CascadedShadowMap(g, cascadeCount: 4, resolution: csmResolution);
 #endif
@@ -166,10 +175,8 @@ public sealed class ViewRenderResources : IDisposable
         if (logProgress) Game_Engine.Core.Log.Info("[Shader] post");
         PostProcess = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.PostProcessFrag);
 
-#if !XBOX_UWP
         if (logProgress) Game_Engine.Core.Log.Info("[Shader] dof");
         DepthOfField = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DepthOfFieldFrag, throwOnInitialError: false);
-#endif
 
         if (_includeVolFog && !_includeDeferred)
         {

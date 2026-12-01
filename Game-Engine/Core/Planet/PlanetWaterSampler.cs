@@ -124,8 +124,15 @@ public static class PlanetWaterSampler
                 sphereDir.Z * freq * 1.9f + 19.4f)
             : 0f;
 
-        float line = MathF.Abs(n1 + n2 * Math.Clamp(path.Meander, 0f, 2f));
-        float riverWater = 1f - Math.Clamp(line / width, 0f, 1f);
+        // FBM warps the channel so it traces downhill instead of a straight noise isoline,
+        // and a small min width keeps the carved trench wide enough to hold visible water.
+        float n3 = primary.Noise3D(
+            sphereDir.X * freq * 0.37f + 9.1f,
+            sphereDir.Y * freq * 0.37f + 4.6f,
+            sphereDir.Z * freq * 0.37f + 12.8f);
+        float line = MathF.Abs(n1 + n2 * Math.Clamp(path.Meander, 0f, 2f) * 0.65f + n3 * 0.35f);
+        float wEff = MathF.Max(0.004f, width);
+        float riverWater = 1f - Math.Clamp(line / wEff, 0f, 1f);
         if (riverWater <= 0f)
             return 0f;
 
@@ -299,7 +306,8 @@ public static class PlanetWaterSampler
         float terrainRadius,
         SimplexNoise? riverPrimary,
         SimplexNoise? riverMeander,
-        Func<string, int> resolveBiomeIndex)
+        Func<string, int> resolveBiomeIndex,
+        PlanetClimateAtlas? climateAtlas = null)
     {
         if (sphereDir.LengthSquared() < 1e-8f)
             return PlanetWaterSurfaceSample.Empty;
@@ -328,7 +336,7 @@ public static class PlanetWaterSampler
                 if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Volcanic");
                 if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Mountains");
                 if (shoreIdx < 0) shoreIdx = 0;
-                float lavaSurfR = terrainRadius + MathF.Max(0.45f, lavaDepth * 0.25f * lavaMask);
+                float lavaSurfR = terrainRadius + MathF.Max(0.65f, MathF.Max(0.5f, lavaDepth) * 0.65f * Smooth01(0f, 1f, lavaMask));
                 return new PlanetWaterSurfaceSample(
                     lavaSurfR, Math.Clamp(lavaMask, 0.35f, 1f), shoreIdx, PlanetWaterKind.Lava, 6);
             }
@@ -372,15 +380,22 @@ public static class PlanetWaterSampler
         {
             float biomeWater = SpawnWaterWeight(blends);
             float riverWater = SampleLegacyRiverMask(sphereDir, config, riverPrimary, riverMeander, biomeMap);
-            float mask = Math.Clamp(Math.Max(biomeWater, riverWater), 0f, 1f);
+            float flowWater = (config.UseFlowAccumulationRivers && climateAtlas is { HasFlowRivers: true })
+                ? climateAtlas.SampleFlowRiver(sphereDir)
+                : 0f;
+            float maxRiver = MathF.Max(riverWater, flowWater);
+            float mask = Math.Clamp(Math.Max(biomeWater, maxRiver), 0f, 1f);
             if (mask <= 0.01f)
                 return PlanetWaterSurfaceSample.Empty;
 
             float radius = config.SeaLevel;
-            if (riverWater > biomeWater)
+            if (maxRiver > biomeWater)
             {
-                // Carving already lowered the bed; water sits on the carved surface.
-                radius = terrainRadius + 0.35f;
+                // Carving already lowered the bed; fill ~65% of the carved trench
+                // so the water surface sits visibly inside the banks without overflowing.
+                float depth = flowWater >= riverWater ? config.FlowRiverDepth : config.RiverDepth;
+                float fill = MathF.Max(0.65f, depth * 0.65f * Smooth01(0f, 1f, maxRiver));
+                radius = terrainRadius + fill;
             }
 
             if (radius <= terrainRadius + 0.05f)
@@ -392,7 +407,7 @@ public static class PlanetWaterSampler
                 radius,
                 mask,
                 shoreIdx,
-                riverWater > biomeWater ? PlanetWaterKind.River : PlanetWaterKind.Ocean,
+                maxRiver > biomeWater ? PlanetWaterKind.River : PlanetWaterKind.Ocean,
                 0);
         }
 
@@ -475,10 +490,10 @@ public static class PlanetWaterSampler
                 if (riverMask <= 0f)
                     continue;
 
-                float riverR = terrainRadius + 0.35f;
+                float fill = MathF.Max(0.65f, path.Depth * 0.65f * Smooth01(0f, 1f, riverMask));
+                float riverR = terrainRadius + fill;
                 if (path.FlowToOcean && terrainRadius < oceanFillR)
-                    riverR = terrainRadius + 0.35f
-                        + (oceanFillR - terrainRadius - 0.35f) * riverMask * 0.25f;
+                    riverR = oceanFillR;
 
                 int sandIdx = resolveBiomeIndex(path.SandBiomeName);
                 if (sandIdx < 0) sandIdx = bestShore;
@@ -498,13 +513,28 @@ public static class PlanetWaterSampler
             float riverMask = SampleLegacyRiverMask(sphereDir, config, riverPrimary, riverMeander, biomeMap);
             if (riverMask > 0f)
             {
-                float riverR = terrainRadius + 0.35f;
-                if (terrainRadius < oceanFillR)
-                    riverR = terrainRadius + 0.35f;
+                float fill = MathF.Max(0.65f, config.RiverDepth * 0.65f * Smooth01(0f, 1f, riverMask));
+                float riverR = terrainRadius + fill;
                 if (riverR >= bestRadius || bestKind == PlanetWaterKind.None)
                 {
                     bestRadius = riverR;
                     bestMask = MathF.Max(bestMask, riverMask);
+                    bestKind = PlanetWaterKind.River;
+                }
+            }
+        }
+
+        if (config.UseFlowAccumulationRivers && climateAtlas is { HasFlowRivers: true })
+        {
+            float flow = climateAtlas.SampleFlowRiver(sphereDir);
+            if (flow > 0.01f)
+            {
+                float fill = MathF.Max(0.65f, config.FlowRiverDepth * 0.65f * Smooth01(0f, 1f, flow));
+                float flowR = terrainRadius + fill;
+                if (flowR >= bestRadius || bestKind == PlanetWaterKind.None)
+                {
+                    bestRadius = flowR;
+                    bestMask = MathF.Max(bestMask, flow);
                     bestKind = PlanetWaterKind.River;
                 }
             }

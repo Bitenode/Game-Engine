@@ -499,6 +499,7 @@ The `Profiler` class tracks per-frame performance metrics:
 | `VertexCount` | Total vertices rendered |
 | `TriangleCount` | Total triangles rendered (on-screen pass only) |
 | `ShadowPassDepth` | Internal counter while shadow maps are drawn; draw/triangle/batch stats are suppressed so cascaded shadow passes do not multiply HUD counts |
+| `FrameProfile` | Per-pass frame time buckets (Shadows, Scene, Planet*, PostFX, UI, Present, …) surfaced in the Profiler panel and Xbox `player.log` host reports |
 
 Access in-editor via the **Profiler Panel** (Window > Profiler) or programmatically via `Profiler.CurrentFPS`, `Profiler.FrameTimeMs`, etc.
 
@@ -546,7 +547,7 @@ If you add a **custom** host or client entry point without going through those v
 ### NetworkTransport
 Low-level UDP transport (used by `NetworkManager`):
 - **Unreliable datagrams** — fast state updates (position, rotation)
-- **Reliable messages** — RPCs and critical state changes (sequence + ACK)
+- **Reliable messages** — RPCs and critical state changes (sequence + ACK, retransmission with deduplication/reordering, bounded RTT for latency stats; `TryParseDataPacket` length checks on decode)
 - **Connection management** — connect / connect-ack handshake, explicit `MSG_DISCONNECT`, **last-seen tracking** on every inbound packet
 - **Keepalive & idle timeout** — the **server** broadcasts `MSG_PING` on a short interval; clients reply with `MSG_PONG`. If a peer sends no traffic for the idle window (~12 seconds by default), the transport removes the peer and raises **`OnPeerDisconnected`**
 - **Endpoint matching** — IPv4 and IPv4-mapped IPv6 endpoints are normalized so disconnect and routing stay consistent on loopback and dual-stack hosts

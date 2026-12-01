@@ -832,6 +832,7 @@ The Profiler panel and Game View HUD display real-time performance metrics:
 | **Planet Chunks** | Active planet quadtree leaves with meshes (Game View HUD when playing) |
 | **Script costs** | Per-behavior Update ms when sampling is enabled (Game View HUD + Profiler) |
 | **GC / allocation** | Managed allocation rate (smoothed KB/frame, raw this-frame in parentheses), managed heap MB, and cumulative Gen0 / Gen1 / Gen2 collection counts |
+| **Pass breakdown** | `FrameProfile` ms per slice (Shadows, Scene, Planet ground/water/plants, PostFX, UI, Present, etc.) in the Profiler panel and on the Xbox host’s rolling `player.log` reports |
 
 Access the full Profiler panel via **Window > Profiler**.
 

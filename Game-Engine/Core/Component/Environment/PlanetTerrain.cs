@@ -788,7 +788,8 @@ public sealed class PlanetTerrain : Behavior
             undugR,
             _riverNoisePrimary,
             _riverNoiseMeander,
-            FindBiomeIndex);
+            FindBiomeIndex,
+            _climateAtlas);
     }
 
     const int WaterCacheBits = 14;
@@ -1405,7 +1406,7 @@ public sealed class PlanetTerrain : Behavior
         _planetWater = new PlanetWater(waterR, 56);
         if (_planetWater.WaterMesh == null) return;
 
-        WaterGO = new GameObject("PlanetWater");
+        WaterGO = new GameObject("PlanetWater") { IsRuntimeGenerated = true };
 
         var mf = new MeshFilter();
         WaterGO.AddBehavior(mf);
@@ -2446,6 +2447,9 @@ public sealed class PlanetTerrain : Behavior
             AdaptiveActiveChunkBoost = src.AdaptiveActiveChunkBoost,
             MergeDistanceScale = src.MergeDistanceScale,
             HasRiver = src.HasRiver,
+            UseFlowAccumulationRivers = src.UseFlowAccumulationRivers,
+            FlowRiverDepth = src.FlowRiverDepth,
+            FlowRiverThreshold = src.FlowRiverThreshold,
             RiverWidth = src.RiverWidth,
             RiverDepth = src.RiverDepth,
             RiverFrequency = src.RiverFrequency,
@@ -2541,6 +2545,9 @@ public sealed class PlanetTerrain : Behavior
         _config.TemperatureNoiseWeight = result.TemperatureNoiseWeight;
         _config.MoistureNoiseScale = result.MoistureNoiseScale;
         _config.HasRiver = result.HasRiver;
+        _config.UseFlowAccumulationRivers = result.UseFlowAccumulationRivers;
+        _config.FlowRiverDepth = result.FlowRiverDepth;
+        _config.FlowRiverThreshold = result.FlowRiverThreshold;
         _config.RiverWidth = result.RiverWidth;
         _config.RiverDepth = result.RiverDepth;
         _config.RiverFrequency = result.RiverFrequency;

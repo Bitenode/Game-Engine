@@ -818,8 +818,9 @@ public static class PlanetSurfaceUtility
             float sOff = (lr.Seed & 1023) * 0.31f + i * 29.3f;
             float n1 = n.Noise3D(sphereDir.X * freq + sOff, sphereDir.Y * freq, sphereDir.Z * freq);
             float n2 = n.Noise3D(sphereDir.X * freq * 1.85f + 31.4f + sOff, sphereDir.Y * freq * 1.85f + 17.2f, sphereDir.Z * freq * 1.85f);
-            float line = MathF.Abs(n1 + n2 * Math.Clamp(lr.Meander, 0f, 2f));
-            float wEff = MathF.Max(0.002f, lr.Width * MathF.Max(0.1f, widthMultiplier));
+            float n3 = n.Noise3D(sphereDir.X * freq * 0.41f + 7.3f + sOff, sphereDir.Y * freq * 0.41f + 21.9f, sphereDir.Z * freq * 0.41f + 13.6f);
+            float line = MathF.Abs(n1 + n2 * Math.Clamp(lr.Meander, 0f, 2f) * 0.65f + n3 * 0.35f);
+            float wEff = MathF.Max(0.004f, lr.Width * MathF.Max(0.1f, widthMultiplier));
             float m = (1f - Math.Clamp(line / wEff, 0f, 1f)) * mask * biomeW;
             if (m > best)
             {

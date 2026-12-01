@@ -1251,7 +1251,7 @@ public sealed class PlanetVegetationSystem : Behavior
     {
         int configured = Math.Max(8, MaxActiveAssetTrees);
         if (ConsoleTight)
-            return Math.Clamp(configured, 6, 12);
+            return Math.Clamp(configured, 24, 48);
         if (!PlayPerfLimited)
             return configured;
         return Math.Clamp(configured, 24, 96);
@@ -1261,7 +1261,7 @@ public sealed class PlanetVegetationSystem : Behavior
     {
         int configured = Math.Max(4, MaxActiveAssetGrassPatches);
         if (ConsoleTight)
-            return Math.Clamp(configured, 24, 64);
+            return Math.Clamp(configured, 40, 96);
         if (!PlayPerfLimited)
             return Math.Min(configured, 1024);
         return Math.Clamp(configured, 96, 280);
@@ -1841,10 +1841,11 @@ public sealed class PlanetVegetationSystem : Behavior
             fixBudget: ConsoleTight ? 3 : 6,
             h);
 
-        int cap = ConsoleTight ? 1100 : (PlayPerfLimited ? 18000 : 22000);
+        // Modest raise vs empty-looking Xbox carpets; budgets below still bound work.
+        int cap = ConsoleTight ? 1800 : (PlayPerfLimited ? 18000 : 22000);
         // Each new patch is a few cubemap/mesh samples; the frame deadline bounds the rest.
         int perTick = ConsoleTight
-            ? (moving ? 28 : 16)
+            ? (moving ? 36 : 22)
             : moving
                 ? (PlayPerfLimited ? 360 : 420)
                 : (PlayPerfLimited ? 300 : 360);
@@ -1857,8 +1858,8 @@ public sealed class PlanetVegetationSystem : Behavior
         _carpetDeadline = System.Diagnostics.Stopwatch.GetTimestamp()
             + (long)(System.Diagnostics.Stopwatch.Frequency * (ConsoleTight ? 0.0035 : CarpetFrameBudgetSec));
 
-        // Release grass behind the player before planting more. Console used to wait
-        // until 3500 patches filled, which froze after a short walk.
+        // Release grass behind the player only when the camera has actually traveled;
+        // triggering RecycleFarCarpet while standing still causes an infinite delete/replant loop at the outer edge.
         int softCap = ConsoleTight ? (int)(cap * 0.8f) : cap - perTick;
         int slack = cap - _carpetDirs.Count;
         float sinceRecycleM = float.IsNaN(_carpetRecycleDir.X)
@@ -1866,7 +1867,7 @@ public sealed class PlanetVegetationSystem : Behavior
             : (camDir - _carpetRecycleDir).Length() * radius;
         float recycleStepM = ConsoleTight ? 8f : 28f;
         float minKeepM = ConsoleTight ? 90f : 110f;
-        if (_carpetDirs.Count > softCap || (slack < perTick && sinceRecycleM > recycleStepM))
+        if (sinceRecycleM > recycleStepM && (_carpetDirs.Count > softCap || slack < perTick))
         {
             int need = Math.Max(perTick, _carpetDirs.Count - softCap);
             RecycleFarCarpet(camDir, radius, need, minKeepM, outer);
@@ -3535,13 +3536,13 @@ public sealed class PlanetVegetationSystem : Behavior
             _treeSettled = false;
 
         int cap = UseGpuInstancedTrees
-            ? (ConsoleTight ? 36 : (PlayPerfLimited ? 140 : 200))
-            : (ConsoleTight ? 14 : (PlayPerfLimited ? 56 : 80));
+            ? (ConsoleTight ? 56 : (PlayPerfLimited ? 140 : 200))
+            : (ConsoleTight ? 20 : (PlayPerfLimited ? 56 : 80));
         // Instanced trees write 48 bytes into a batch buffer (no GameObject allocation),
         // so we can fill far more trees per tick while staying within the 2 ms budget.
         int perTick = UseGpuInstancedTrees
-            ? (ConsoleTight ? 4 : (moving ? 10 : 8))
-            : (ConsoleTight ? 1 : (moving ? 3 : 2));
+            ? (ConsoleTight ? 6 : (moving ? 10 : 8))
+            : (ConsoleTight ? 2 : (moving ? 3 : 2));
         long treeDeadline = System.Diagnostics.Stopwatch.GetTimestamp()
             + (long)(System.Diagnostics.Stopwatch.Frequency * 0.002);
 
@@ -3552,7 +3553,8 @@ public sealed class PlanetVegetationSystem : Behavior
         float sinceRecycleM = float.IsNaN(_treeRecycleDir.X)
             ? float.MaxValue
             : (camDir - _treeRecycleDir).Length() * radius;
-        if (liveTrees > softCap || (slack < perTick && sinceRecycleM > (ConsoleTight ? 8f : 15f)))
+        float treeRecycleStepM = ConsoleTight ? 8f : 15f;
+        if (sinceRecycleM > treeRecycleStepM && (liveTrees > softCap || slack < perTick))
         {
             int need = Math.Max(perTick, liveTrees - softCap);
             RecycleFarTrees(camDir, radius, need, minKeepM: ConsoleTight ? 55f : 90f);
@@ -4294,7 +4296,10 @@ public sealed class PlanetVegetationSystem : Behavior
             if (string.IsNullOrWhiteSpace(abs) || !File.Exists(abs))
                 continue;
             try { GetOrLoadTreeTemplate(abs); }
-            catch { }
+            catch (Exception ex)
+            {
+                Log.Warning($"[PlanetVegetationSystem] Failed to load tree template '{abs}': {ex.Message}");
+            }
             if (TryGetReadyTreeTemplate(abs, out _))
                 return;
         }
@@ -4659,7 +4664,11 @@ public sealed class PlanetVegetationSystem : Behavior
                     var mat = r.Material;
                     if (mat == null && r.MaterialPaths != null && r.MaterialPaths.Count > 0)
                     {
-                        try { mat = ProjectService.MaterialsLoad(r.MaterialPaths[0]); } catch { }
+                        try { mat = ProjectService.MaterialsLoad(r.MaterialPaths[0]); }
+                        catch (Exception ex)
+                        {
+                            Log.Warning($"[PlanetVegetationSystem] Failed to load vegetation material '{r.MaterialPaths[0]}': {ex.Message}");
+                        }
                     }
                     if (mat != null)
                     {
@@ -5237,7 +5246,11 @@ public sealed class PlanetVegetationSystem : Behavior
                     break;
                 var p = BuildPlacementFromLeaf(leaf, biome, isGrass: false, treeCount + 17, profile);
                 if (p == null || !PlacementHasUsableTreeAsset(p, _assetPlacements.Count))
+                {
+                    treeCount++;
+                    spawnBudget--;
                     continue;
+                }
                 _assetPlacements.Add(p);
                 RegisterAssetPlacementAt(_assetPlacements.Count - 1);
                 treeCount++;
@@ -5247,7 +5260,11 @@ public sealed class PlanetVegetationSystem : Behavior
             if (_deferSpawnForTemplate)
                 break;
             if (go == null)
+            {
+                treeCount++;
+                spawnBudget--;
                 continue;
+            }
             var dir = RadialDirFromLocalPosition(new SN.Vector3(
                 (float)go.Transform.Position.X,
                 (float)go.Transform.Position.Y,
@@ -6946,7 +6963,10 @@ public sealed class PlanetVegetationSystem : Behavior
             while (s_pendingTemplateLoads.TryDequeue(out var path))
             {
                 try { GetOrLoadTreeTemplate(path); }
-                catch { /* import is best-effort; spawn retries next tick */ }
+                catch (Exception ex)
+                {
+                    Log.Warning($"[PlanetVegetationSystem] Background tree template load failed for '{path}': {ex.Message}");
+                }
                 lock (s_treeTemplateLock)
                     s_queuedTemplateLoads.Remove(path);
             }
@@ -6961,16 +6981,29 @@ public sealed class PlanetVegetationSystem : Behavior
 
     void QueueProfileTemplateLoads()
     {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int queued = 0;
-        int limit = ConsoleTight ? 2 : int.MaxValue;
+        int limit = ConsoleTight ? 6 : int.MaxValue;
         foreach (var profile in _vegProfiles.Values)
         {
             if (profile == null) continue;
             if (queued >= limit) break;
-            QueueStoredModelLoad(profile.TreeModelPath);
-            queued++;
-            if (!ConsoleTight)
-                QueueItemModelLoads(profile.TreeItems);
+            if (!string.IsNullOrWhiteSpace(profile.TreeModelPath) && seen.Add(profile.TreeModelPath))
+            {
+                QueueStoredModelLoad(profile.TreeModelPath);
+                queued++;
+            }
+            if (profile.TreeItems != null)
+            {
+                foreach (var it in profile.TreeItems)
+                {
+                    if (queued >= limit) break;
+                    if (it == null || string.IsNullOrWhiteSpace(it.ModelPath) || !seen.Add(it.ModelPath))
+                        continue;
+                    QueueStoredModelLoad(it.ModelPath);
+                    queued++;
+                }
+            }
         }
     }
 
@@ -6978,7 +7011,7 @@ public sealed class PlanetVegetationSystem : Behavior
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int queued = 0;
-        int limit = ConsoleTight ? 2 : 8;
+        int limit = ConsoleTight ? 6 : 8;
         for (int t = 0; t < _treePlacementIdx.Count && queued < limit; t++)
         {
             int i = _treePlacementIdx[t];
@@ -7063,7 +7096,11 @@ public sealed class PlanetVegetationSystem : Behavior
                 tpl.Material = mr.Material;
             else if (mr != null && mr.MaterialPaths.Count > 0)
             {
-                try { tpl.Material = ProjectService.MaterialsLoad(mr.MaterialPaths[0]); } catch { }
+                try { tpl.Material = ProjectService.MaterialsLoad(mr.MaterialPaths[0]); }
+                catch (Exception ex)
+                {
+                    Log.Warning($"[PlanetVegetationSystem] Failed to load tree template material '{mr.MaterialPaths[0]}': {ex.Message}");
+                }
             }
         }
         catch { }
@@ -8718,7 +8755,8 @@ public sealed class PlanetVegetationSystem : Behavior
         {
             _runtimeRoot = new GameObject(RuntimeRootName)
             {
-                HideInHierarchy = true
+                HideInHierarchy = true,
+                IsRuntimeGenerated = true
             };
             _terrain.gameObject.AddChild(_runtimeRoot);
         }
@@ -8729,6 +8767,7 @@ public sealed class PlanetVegetationSystem : Behavior
         if (go == null || _terrain?.gameObject == null)
             return;
 
+        go.IsRuntimeGenerated = true;
         EnsureRuntimeRoot();
         var parent = _runtimeRoot ?? _terrain.gameObject;
         if (go.Parent != parent)

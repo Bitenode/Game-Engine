@@ -72,7 +72,8 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
     static readonly Color FallbackSkyTop = Color.FromRgb(0x1f, 0x1f, 0x1f);
     static readonly Color FallbackSkyBot = Color.FromRgb(0x0a, 0x0a, 0x0a);
-    static readonly Typeface HudTypeface = new("Segoe UI");
+    // Uses the bundled Inter font registered via AppBuilder.WithInterFont()
+    static readonly Typeface HudTypeface = new(new FontFamily("fonts:Inter#Inter, Inter"));
     static readonly IBrush HudText = Brushes.White;
     static readonly IBrush HudBg = new SolidColorBrush(Color.FromArgb(0x80, 0x00, 0x00, 0x00));
     #endregion

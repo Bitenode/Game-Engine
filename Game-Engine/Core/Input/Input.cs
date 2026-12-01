@@ -818,8 +818,11 @@ namespace Game_Engine.Core.Input
             public List<GamepadButton> GamepadButtons { get; set; }
         }
 
+        public const int CurrentBindingsFormatVersion = 1;
+
         class BindingsFile
         {
+            public int Version { get; set; } = CurrentBindingsFormatVersion;
             public float MouseSensitivity { get; set; }
             public float GamepadDeadzone { get; set; } = 0.20f;
             public float GamepadLookSensitivity { get; set; } = 2.5f;
@@ -852,6 +855,7 @@ namespace Game_Engine.Core.Input
 
             var bf = new BindingsFile
             {
+                Version = CurrentBindingsFormatVersion,
                 MouseSensitivity = MouseSensitivity,
                 GamepadDeadzone = GamepadDeadzone,
                 GamepadLookSensitivity = GamepadLookSensitivity,
@@ -894,7 +898,7 @@ namespace Game_Engine.Core.Input
             var json = JsonSerializer.Serialize(bf, s_json);
             if (path != null)
             {
-                File.WriteAllText(path, json);
+                Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(path, json);
                 Core.Log.Success("Saved input bindings.");
             }
             return path;
@@ -904,11 +908,36 @@ namespace Game_Engine.Core.Input
         public static bool TryLoadBindingsFromProject()
         {
             var path = GetBindingsPathForCurrentProject();
-            if (path == null || !File.Exists(path)) return false;
+            if (path == null || (!File.Exists(path) && !File.Exists(path + ".bak"))) return false;
 
-            var text = File.ReadAllText(path);
-            var bf = JsonSerializer.Deserialize<BindingsFile>(text, s_json);
-            if (bf == null) return false;
+            BindingsFile bf;
+            try
+            {
+                var text = Game_Engine.Core.IO.AtomicFile.ReadAllTextWithBackupFallback(path);
+                bf = JsonSerializer.Deserialize<BindingsFile>(text, s_json);
+                if (bf == null)
+                    throw new InvalidDataException("Deserialized input bindings object was null.");
+            }
+            catch (Exception ex)
+            {
+                Core.Log.Error($"[Input] Failed to load input bindings from '{path}': {ex.Message}. Falling back to default bindings.");
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        string corruptBackup = $"{path}.corrupt.{DateTime.UtcNow:yyyyMMdd-HHmmss}.bak";
+                        File.Copy(path, corruptBackup, overwrite: true);
+                        Core.Log.Warning($"[Input] Preserved corrupt bindings file at '{corruptBackup}'.");
+                    }
+                }
+                catch { /* best-effort backup of corrupt file */ }
+                return false;
+            }
+
+            if (bf.Version > CurrentBindingsFormatVersion)
+            {
+                Core.Log.Warning($"[Input] '{Path.GetFileName(path)}' has format version {bf.Version} (supported: {CurrentBindingsFormatVersion}). Attempting to load anyway.");
+            }
 
             MouseSensitivity = bf.MouseSensitivity;
             if (bf.GamepadDeadzone > 0f) GamepadDeadzone = bf.GamepadDeadzone;

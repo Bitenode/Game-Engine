@@ -198,6 +198,46 @@ float addSlot(int slot, int idx, float wt)
     return c == slot ? max(wt, 0.0) : 0.0;
 }
 
+// One cheap hash (no FBM loop) so wet ground gets patchiness without ANGLE link hangs.
+float wetHash3(vec3 p)
+{
+    return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+vec3 underForBiome(int idx, vec3 worldPos, vec3 surfN, vec3 topSample, float nDotRadial)
+{
+    vec3 underCol = uBiomeUnderColor[clamp(idx, 0, 7)];
+    if (idx >= 0 && idx < 4 && uBiomeHasUnder[idx] > 0.5)
+    {
+        underCol = painted(
+            triplanarArray(uUnderTexArray, idx, worldPos, surfN, max(uBiomeUnderTiling[idx], 0.25)),
+            underCol);
+    }
+    else if (idx >= 0 && idx < 4)
+    {
+        // Match desktop: missing under map reuses the biome top at under tiling.
+        underCol = painted(
+            triplanarArray(uBiomeTexArray, idx, worldPos, surfN, max(uBiomeUnderTiling[idx], 0.25)),
+            underCol);
+    }
+    underCol = mix(underCol, max(underCol, vec3(0.12)), clamp(nDotRadial, 0.0, 1.0));
+    return mix(underCol, topSample * 0.62, 0.22);
+}
+
+void addPointLightXbox(inout vec3 lit, vec3 finalColor, vec3 N, vec3 worldPos, vec4 posRange, vec4 col)
+{
+    vec3 toL = posRange.xyz - worldPos;
+    float dist = length(toL);
+    float range = max(posRange.w, 0.001);
+    if (dist >= range) return;
+    vec3 Lp = toL / max(dist, 0.0001);
+    float nd = max(dot(N, Lp), 0.0);
+    float wrap = nd * 0.9 + 0.1;
+    float t = dist / range;
+    float atten = (1.0 - t * t) / (1.0 + t * t);
+    lit += finalColor * col.rgb * wrap * atten;
+}
+
 void main()
 {
     vec3 vertexN = normalize(vWorldNormal);
@@ -214,7 +254,8 @@ void main()
         // Soft mix: pure derivative normals facet every coarse triangle.
         N = normalize(mix(vertexN, geoN, 0.72));
     }
-    float slope = abs(dot(N, radialDir));
+    float nDotRadial = dot(N, radialDir);
+    float slope = abs(nDotRadial);
     float cliffFactor = smoothstep(0.10, 0.35, 1.0 - slope);
     float slopeBlend = 1.0 - cliffFactor;
 
@@ -235,51 +276,87 @@ void main()
         w7 = addSlot(7, vBlendIdx.x, vBlendWt.x) + addSlot(7, vBlendIdx.y, vBlendWt.y) + addSlot(7, vBlendIdx.z, vBlendWt.z) + addSlot(7, vBlendIdx.w, vBlendWt.w);
     }
 
-    vec3 t0 = painted(triplanarArray(uBiomeTexArray, 0, vWorldPos, vertexN, uBiomeTiling[0]), uBiomeBaseColor[0]);
-    vec3 t1 = painted(triplanarArray(uBiomeTexArray, 1, vWorldPos, vertexN, uBiomeTiling[1]), uBiomeBaseColor[1]);
-    vec3 t2 = painted(triplanarArray(uBiomeTexArray, 2, vWorldPos, vertexN, uBiomeTiling[2]), uBiomeBaseColor[2]);
-    vec3 t3 = painted(triplanarArray(uBiomeTexArray, 3, vWorldPos, vertexN, uBiomeTiling[3]), uBiomeBaseColor[3]);
-    vec3 t4 = painted(triplanarArray(uBiomeTexArray, 4, vWorldPos, vertexN, uBiomeTiling[4]), uBiomeBaseColor[4]);
-    vec3 t5 = painted(triplanarArray(uBiomeTexArray, 5, vWorldPos, vertexN, uBiomeTiling[5]), uBiomeBaseColor[5]);
-    vec3 t6 = painted(triplanarArray(uBiomeTexArray, 6, vWorldPos, vertexN, uBiomeTiling[6]), uBiomeBaseColor[6]);
-    vec3 t7 = painted(triplanarArray(uBiomeTexArray, 7, vWorldPos, vertexN, uBiomeTiling[7]), uBiomeBaseColor[7]);
+    // Project triplanar from the lit normal so cliffs match desktop orientation.
+    vec3 projN = N;
+    vec3 t0 = painted(triplanarArray(uBiomeTexArray, 0, vWorldPos, projN, uBiomeTiling[0]), uBiomeBaseColor[0]);
+    vec3 t1 = painted(triplanarArray(uBiomeTexArray, 1, vWorldPos, projN, uBiomeTiling[1]), uBiomeBaseColor[1]);
+    vec3 t2 = painted(triplanarArray(uBiomeTexArray, 2, vWorldPos, projN, uBiomeTiling[2]), uBiomeBaseColor[2]);
+    vec3 t3 = painted(triplanarArray(uBiomeTexArray, 3, vWorldPos, projN, uBiomeTiling[3]), uBiomeBaseColor[3]);
+    vec3 t4 = painted(triplanarArray(uBiomeTexArray, 4, vWorldPos, projN, uBiomeTiling[4]), uBiomeBaseColor[4]);
+    vec3 t5 = painted(triplanarArray(uBiomeTexArray, 5, vWorldPos, projN, uBiomeTiling[5]), uBiomeBaseColor[5]);
+    vec3 t6 = painted(triplanarArray(uBiomeTexArray, 6, vWorldPos, projN, uBiomeTiling[6]), uBiomeBaseColor[6]);
+    vec3 t7 = painted(triplanarArray(uBiomeTexArray, 7, vWorldPos, projN, uBiomeTiling[7]), uBiomeBaseColor[7]);
     vec3 topCol = t0 * w0 + t1 * w1 + t2 * w2 + t3 * w3 + t4 * w4 + t5 * w5 + t6 * w6 + t7 * w7;
-
-    vec3 u0 = painted(triplanarArray(uUnderTexArray, 0, vWorldPos, vertexN, uBiomeUnderTiling[0]), uBiomeUnderColor[0]);
-    vec3 u1 = painted(triplanarArray(uUnderTexArray, 1, vWorldPos, vertexN, uBiomeUnderTiling[1]), uBiomeUnderColor[1]);
-    vec3 u2 = painted(triplanarArray(uUnderTexArray, 2, vWorldPos, vertexN, uBiomeUnderTiling[2]), uBiomeUnderColor[2]);
-    vec3 u3 = painted(triplanarArray(uUnderTexArray, 3, vWorldPos, vertexN, uBiomeUnderTiling[3]), uBiomeUnderColor[3]);
-    vec3 underCol = u0 * w0 + u1 * w1 + u2 * w2 + u3 * w3
-        + uBiomeUnderColor[4] * w4 + uBiomeUnderColor[5] * w5
-        + uBiomeUnderColor[6] * w6 + uBiomeUnderColor[7] * w7;
     float wSum = w0 + w1 + w2 + w3 + w4 + w5 + w6 + w7;
-    if (wSum > 0.001) { topCol /= wSum; underCol /= wSum; }
-    else topCol = painted(triplanarArray(uBiomeTexArray, 0, vWorldPos, vertexN, uBiomeTiling[0]), uBiomeBaseColor[0]);
+    if (wSum > 0.001) topCol /= wSum;
+    else topCol = painted(triplanarArray(uBiomeTexArray, 0, vWorldPos, projN, uBiomeTiling[0]), uBiomeBaseColor[0]);
 
-    vec3 cliffCol = mix(underCol, topCol * 0.62, 0.22);
-    vec3 finalColor = mix(cliffCol, topCol, slopeBlend);
+    // Open ground keeps top albedo (desktop topW > 0.92 early-out). Cliffs sample under.
+    vec3 finalColor = topCol;
+    if (slopeBlend < 0.92)
+    {
+        vec3 underCol =
+              underForBiome(0, vWorldPos, projN, t0, nDotRadial) * w0
+            + underForBiome(1, vWorldPos, projN, t1, nDotRadial) * w1
+            + underForBiome(2, vWorldPos, projN, t2, nDotRadial) * w2
+            + underForBiome(3, vWorldPos, projN, t3, nDotRadial) * w3
+            + underForBiome(4, vWorldPos, projN, t4, nDotRadial) * w4
+            + underForBiome(5, vWorldPos, projN, t5, nDotRadial) * w5
+            + underForBiome(6, vWorldPos, projN, t6, nDotRadial) * w6
+            + underForBiome(7, vWorldPos, projN, t7, nDotRadial) * w7;
+        if (wSum > 0.001) underCol /= wSum;
+        finalColor = mix(underCol, topCol, slopeBlend);
+    }
 
     float distFromCenter = length(vWorldPos - uPlanetCenter);
     float outdoor = smoothstep(uPlanetRadius - 2.0, uPlanetRadius, distFromCenter);
+    float interior = 1.0 - outdoor;
     float weatherOn = clamp(uWeatherEnabled, 0.0, 1.0) * outdoor;
     float groundFlat = smoothstep(0.48, 0.82, slope);
     float wetAmt = clamp(uWetness, 0.0, 1.0) * weatherOn;
     float snowAmt = clamp(uSnowCoverage, 0.0, 1.0) * weatherOn;
-    finalColor *= mix(vec3(1.0), vec3(0.86, 0.90, 0.93), wetAmt * groundFlat * 0.28);
+    float wetSheen = wetAmt * groundFlat * (1.0 - snowAmt);
+    float nDetail = 0.5;
+    float puddle = 0.0;
+    if (wetAmt > 0.001 || snowAmt > 0.001)
+    {
+        vec3 puddleCoord = radialDir * max(uPlanetRadius, 1.0) * 0.045;
+        nDetail = wetHash3(floor(puddleCoord * 1.7 + vec3(4.7, 11.2, 2.9)));
+        if (wetAmt > 0.001)
+        {
+            float nLow = wetHash3(floor(puddleCoord));
+            float puddleMask = smoothstep(0.48, 0.66, nLow * 0.82 + nDetail * 0.18) * groundFlat;
+            puddle = wetSheen * puddleMask;
+        }
+    }
+    finalColor *= mix(vec3(1.0), vec3(0.86, 0.90, 0.93), wetSheen * 0.28);
+    finalColor *= mix(vec3(1.0), vec3(0.72, 0.80, 0.85), puddle * 0.30);
 
     vec3 L = normalize(-uLightDir);
     float diffuse = max(dot(N, L), 0.0) * uDiffuseK;
     vec3 V = normalize(uCamPos - vWorldPos);
     vec3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.06 * slopeBlend;
-    spec += pow(max(dot(N, H), 0.0), 28.0) * wetAmt * groundFlat * 0.18;
-    float shadow = SampleShadowCascaded(vWorldPos, vertexN, uLightDir, 0.004, 0.04);
-    float ao = mix(1.0, 0.35, clamp(-dot(N, radialDir), 0.0, 1.0));
-    vec3 lit = finalColor * (uAmbient + diffuse * shadow) * ao + vec3(spec) * shadow;
+    spec += pow(max(dot(N, H), 0.0), mix(20.0, 52.0, puddle)) * (wetSheen * 0.14 + puddle * 0.38);
+    float fres = atmoPow(1.0 - max(dot(N, V), 0.0), 4.0) * (wetSheen * 0.08 + puddle * 0.18);
+    vec3 R = reflect(-V, N);
+    vec3 skyRefCol = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+    float skyRef = atmoPow(max(dot(normalize(R), radialDir), 0.0), 1.4) * puddle * 0.42;
+    float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004, 0.04);
+    float ao = mix(1.0, 0.35, clamp(-nDotRadial, 0.0, 1.0));
+    float ambient = uAmbient * mix(1.0, 0.7, interior);
+    vec3 lit = finalColor * (ambient + diffuse * shadow) * ao;
+    // Unrolled point lights (desktop uses a 4-iter loop; keep branchy adds ANGLE-friendly).
+    if (uPointCount > 0) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[0], uPointColor[0]);
+    if (uPointCount > 1) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[1], uPointColor[1]);
+    if (uPointCount > 2) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[2], uPointColor[2]);
+    if (uPointCount > 3) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[3], uPointColor[3]);
+    lit += vec3(spec + fres) * shadow * ao;
+    lit += skyRefCol * skyRef * shadow * ao;
 
     lit += evalAtmosphere(vWorldPos, V, radialDir);
 
-    lit = mix(lit, lit * 0.45 + vec3(0.86, 0.90, 0.94) * 0.55, snowAmt * groundFlat * 0.35);
+    lit = mix(lit, lit * 0.45 + vec3(0.86, 0.90, 0.94) * 0.55, snowAmt * groundFlat * mix(0.2, 0.5, nDetail));
     if (uHdrOutput == 0)
         lit = lit / (lit + vec3(1.0));
     FragColor = vec4(lit, 1.0);

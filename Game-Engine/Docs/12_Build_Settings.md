@@ -310,7 +310,7 @@ Desktop **Engine.Player** calls `PlayerBootstrap` from `Program.cs` / `PlayerRoo
 
 **PlayerView** (standalone build) runs the same class of work as **Game View**: render the 3D frame, then overlay UI, then pump input and networking.
 
-- **OpenGL** — forward path, heightmap terrain, **planet** terrain / atmosphere / clouds / water (`PlanetTerrain*` / `PlanetAtmosphere*` / `PlanetClouds*` / `PlanetWater*` shaders), `PlanetTerrain.RefreshLodAroundCamera`, optional post-processing
+- **OpenGL** — forward path on Xbox UWP (`PreferForward`); heightmap terrain; **planet** terrain / atmosphere / clouds / water (`PlanetTerrain*` / `PlanetAtmosphere*` / `PlanetClouds*` / `PlanetWater*` shaders), `PlanetTerrain.RefreshLodAroundCamera`; **2×512 CSM** shadows; `PostProcessVolume` bloom/fog/grading/FXAA/**DoF**/**Volumetric Fog** (no SSAO/SSR/TAA). See [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md).
 - **Canvas** — **`CanvasRenderer.RenderOverlays`** draws **Screen Space Overlay** canvases on top of the framebuffer
 - **Input** — **`UIEventSystem.ProcessEvents`**, viewport size, **`Input.FeedMousePosition`** on pointer move
 - **Networking** — **`NetworkManager.Update()`** when `IsActive` ([Game loop integration](09_Scene_And_Project_Management.md#game-loop-integration))

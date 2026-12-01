@@ -122,7 +122,9 @@ namespace Engine.Player.XboxUwp
                 var res = new ViewRenderResources();
                 // This host is an ES 3 context. A desktop #version 330 shader makes ANGLE's
                 // HLSL compile sit inside glLinkProgram and the player never presents a frame.
-                res.Initialize(glCtx.GL, true, shadowResolution: 256);
+                // 512 single-map fallback + 2×512 CSM (ViewRenderResources clamps Xbox CSM ≤512).
+                // 256 was muddy next to Editor's 4×1024 cascades; stay under Dev Mode App VRAM.
+                res.Initialize(glCtx.GL, true, shadowResolution: 512, csmResolution: 512);
                 XboxPlayerLog.Write("Info", "[Host] Render resources (shaders) ready in " + phase.ElapsedMilliseconds + " ms");
                 var frame = new PlayerFrameState { Res = res, Playing = true };
                 frame.FpsTick.Restart();
@@ -142,9 +144,12 @@ namespace Engine.Player.XboxUwp
                 var part = new System.Diagnostics.Stopwatch();
                 long perfFrames = 0, updateTicks = 0, fixedTicks = 0, renderTicks = 0, swapTicks = 0;
                 int perfReports = 0;
+                int consecutiveFrameErrors = 0;
                 FrameProfile.StartWindow();
                 while (!_stop)
                 {
+                    try
+                    {
                     FrameProfile.Enter(FrameProfile.Part.Other);
                     // The first frames after a scene load do the Awake/Start, collider and GPU upload work.
                     bool timed = frameIndex < 3 || SceneManager.HasPendingLoad;
@@ -209,6 +214,7 @@ namespace Engine.Player.XboxUwp
                     egl.Swap();
                     swapTicks += part.ElapsedTicks;
                     FrameProfile.EndFrame();
+                    consecutiveFrameErrors = 0;
                     if (timed)
                         XboxPlayerLog.Write("Info", "[Host] Frame " + frameIndex + ": update " + simMs
                             + " ms, render " + (phase.ElapsedMilliseconds - simMs) + " ms");
@@ -242,6 +248,16 @@ namespace Engine.Player.XboxUwp
                         updateTicks = fixedTicks = renderTicks = swapTicks = 0;
                         perf.Restart();
                     }
+                    }
+                    catch (Exception frameEx)
+                    {
+                        consecutiveFrameErrors++;
+                        string detail = frameEx.GetType().Name;
+                        if (!string.IsNullOrWhiteSpace(frameEx.Message)) detail += ": " + frameEx.Message;
+                        XboxPlayerLog.Write("Error", $"[Host] Frame {frameIndex} error ({consecutiveFrameErrors}/10): {detail}\n{frameEx}");
+                        if (consecutiveFrameErrors >= 10)
+                            throw;
+                    }
                 }
             }
             catch (Exception ex)
@@ -251,7 +267,7 @@ namespace Engine.Player.XboxUwp
                 if (!string.IsNullOrWhiteSpace(ex.Message)) detail += ": " + ex.Message;
                 if (ex.InnerException != null)
                     detail += " | inner " + ex.InnerException.GetType().Name + ": " + ex.InnerException.Message;
-                XboxPlayerLog.Write("Error", "[Host] " + detail + "\n" + ex);
+                XboxPlayerLog.Write("Error", "[Host] FATAL " + detail + "\n" + ex);
                 report("ANGLE / game loop failed: " + detail);
             }
             finally

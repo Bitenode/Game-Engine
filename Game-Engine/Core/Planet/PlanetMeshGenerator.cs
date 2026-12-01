@@ -171,7 +171,8 @@ public sealed class PlanetMeshGenerator
                     undugR,
                     _noise.RiverPrimary,
                     _noise.RiverMeander,
-                    ResolveBiomeIndex);
+                    ResolveBiomeIndex,
+                    _climateAtlas);
 
                 // Classify lava against the visible bowl, not undug height.
                 if (sample.Kind != PlanetWaterKind.Lava
@@ -193,14 +194,22 @@ public sealed class PlanetMeshGenerator
                 undugRAt[idx] = undugR;
                 terrainPos[idx] = dir * MathF.Max(1f, terrainR);
                 bool isLava = sample.Kind == PlanetWaterKind.Lava;
-                if (isLava && PlanetSurfaceUtility.SampleContinentLand(_config, dir) < 0.55f)
+                if (isLava
+                    && PlanetSurfaceUtility.SampleContinentLand(_config, dir) < 0.55f
+                    && (_config.LavaRivers is not { Length: > 0 }
+                        || PlanetSurfaceUtility.SampleLavaRiverMask(_config, dir, _biomeMap) <= 0.12f))
                 {
                     sample = PlanetWaterSurfaceSample.Empty;
                     isLava = false;
                 }
-                if (!isLava && sample.Kind == PlanetWaterKind.Ocean
-                    && !PlanetSurfaceUtility.IsOceanBasinColumn(_config, dir))
-                    sample = PlanetWaterSurfaceSample.Empty;
+                if (!isLava && sample.Kind == PlanetWaterKind.None
+                    && undugR < oceanFillR - 0.2f
+                    && terrainR < oceanFillR - 0.05f
+                    && PlanetSurfaceUtility.SampleMagmaBowl(_config, dir) <= 0.18f)
+                {
+                    int shoreIdx = ResolveBiomeIndex("Beach");
+                    sample = new PlanetWaterSurfaceSample(oceanFillR, 0.85f, shoreIdx, PlanetWaterKind.Ocean, 0);
+                }
 
                 bool spawnWater = sample.Mask >= 0.01f && (
                     isLava
@@ -321,8 +330,6 @@ public sealed class PlanetMeshGenerator
                     var dir = terrainPos[idx].LengthSquared() > 1e-8f
                         ? SN.Vector3.Normalize(terrainPos[idx])
                         : SN.Vector3.UnitY;
-                    if (!PlanetSurfaceUtility.IsOceanBasinColumn(_config, dir))
-                        continue;
                     if (PlanetSurfaceUtility.SampleMagmaBowl(_config, dir) > 0.18f)
                         continue;
                     positions[idx] = dir * oceanFillR;
@@ -553,15 +560,15 @@ public sealed class PlanetMeshGenerator
                 InspectWetCorner(c);
                 InspectWetCorner(d);
 
-                if (!hasRiver && wetCount > 0)
+                if (wetCount > 0)
                 {
                     float cellWr = wrSum / wetCount;
                     bool DryCornerSafe(int idx)
                     {
                         if (wet[idx]) return true;
-                        // Above water/lava: buried inside opaque terrain and depth-clipped cleanly.
+                        // Above water/lava/river: buried inside opaque terrain and depth-clipped cleanly.
                         if (terrainRAt[idx] >= cellWr - 0.02f) return true;
-                        if (hasLava) return false;
+                        if (hasLava || hasRiver) return false;
                         // Naturally submerged coastal shelf (not a player-dug pit or magma bowl).
                         if (undugRAt[idx] < cellWr - 0.02f)
                         {

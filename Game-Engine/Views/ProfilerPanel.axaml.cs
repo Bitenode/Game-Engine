@@ -40,6 +40,7 @@ public partial class ProfilerPanel : UserControl
             FpsLabel.Text = "FPS: --";
             FrameTimeLabel.Text = "Frame: -- ms";
             GcStatsLabel.Text = "Alloc: -- KB/f | Heap: -- MB | GC: --/--/--";
+            RenderPassesLabel.Text = "Passes: Shadow -- | Streaming -- | Deferred -- | PostFX -- | UI -- ms";
             return;
         }
 
@@ -74,6 +75,7 @@ public partial class ProfilerPanel : UserControl
         PlanetJobsLabel.Text = $"Planet Jobs: {latest.PlanetActiveJobs}/{latest.PlanetPendingJobs}";
         PlanetMsLabel.Text = $"Planet LOD/Render: {latest.PlanetLodMs:F2}/{latest.PlanetRenderMs:F2} ms";
         GcStatsLabel.Text = $"Alloc: {latest.AllocKbSmoothed:F1} KB/f ({latest.AllocKbThisFrame:F1}) | Heap: {latest.ManagedHeapMb:F1} MB | GC: {latest.GcGen0}/{latest.GcGen1}/{latest.GcGen2}";
+        RenderPassesLabel.Text = $"Passes: Shadow {latest.ShadowMs:F2} | Streaming {latest.StreamingMs:F2} | Deferred {latest.DeferredMs:F2} | PostFX {latest.PostFxMs:F2} | UI {latest.UiMs:F2} ms";
 
         DrawGraph();
     }

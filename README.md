@@ -1,4 +1,4 @@
-# Game Engine
+# Game Engine — **Engine 1.0 Orrery**
 
 A full-featured 3D game engine and editor built from the ground up in **C# (.NET 9.0)**, using **Avalonia 12** for the cross-platform UI framework and **Silk.NET OpenGL** for GPU-accelerated rendering. The architecture follows a component-based design inspired by Unity, providing a complete scene graph, visual editor, runtime scripting, physics, audio, animation, post-processing, and more.
 
@@ -16,7 +16,7 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 - **Play Mode** — Scene snapshot and restore, ensuring runtime changes don't persist after stopping
 
 ### Rendering
-- **Real-Time 3D Rendering** — Forward & Deferred Cook-Torrance GGX PBR pipelines with 4-cascade texel-snapped CSM shadows, real-time 6-face `ReflectionProbe` cubemap IBL, frustum culling, multi-level LOD, and full Editor ↔ `Engine.Player` rendering parity
+- **Real-Time 3D Rendering** — Forward & Deferred Cook-Torrance GGX PBR pipelines with 4-cascade texel-snapped CSM shadows (2-cascade on Xbox UWP), real-time 6-face `ReflectionProbe` cubemap IBL, frustum culling, multi-level LOD; Editor ↔ desktop `Engine.Player` deferred parity; Xbox UWP forward path with HDR post-process, DoF, and volumetric fog (SSAO/SSR/TAA desktop-only)
 - **Shader Graph v2** — Visual node editor with **GPU live preview** (`ShaderPreviewControl`), compiling to unified **Surface** `.shader` assets (Forward + deferred GBuffer + shadow passes)
 - **Custom Shaders** — `Surface { surf(...) }` or explicit `VERTEX`/`FRAGMENT` `.shader` files, `MaterialPropertyBag` Inspector properties, hot-reload; modular **51 embedded GLSL** modules under `Core/Rendering/Shaders/`
 - **Water Rendering** — Gerstner wave displacement, Fresnel-based transparency, foam, and underwater post-processing effects
@@ -49,7 +49,9 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 - **Networking** — Static `NetworkManager` API (server/client, RPCs, UDP transport with keepalive and idle disconnect) plus Inspector components NetworkIdentity, NetworkTransform (interpolated sync), and NetworkAnimator (state sync); Standard Assets include sample menu/server UI (`MainMenuController`, `ServerHostController` / `Main Menu.scene`, `Server.scene`). The game loop invokes `NetworkManager.Update` automatically in Game View and Engine.Player.
 
 ### Tools & Profiling
-- **Profiler** — Real-time FPS, frame time, draw call, triangle/chunk counts, managed allocation/heap/GC gen stats, and per-script timing (Game View HUD + Profiler panel)
+- **Profiler** — Real-time FPS, frame time, draw call, triangle/chunk counts, managed allocation/heap/GC gen stats, per-pass render breakdown (`FrameProfile`), and per-script timing (Game View HUD + Profiler panel); Xbox host logs the same pass buckets to `player.log`
+- **Automated tests** — `Engine.Tests` (xUnit) for core transport, serialization, and versioned asset formats
+- **Player file logging** — `FileLogger` async disk log + crash hooks on Editor, desktop, and Android players (Xbox uses `XboxPlayerLog` → `LocalState\player.log`)
 - **Build Settings** — Package games for Windows, macOS, Linux (x64/ARM64), Android, **Xbox Dev Mode** (UWP + ANGLE), and **Xbox GDK** (native XAudio2 / GameInput / XSAPI scaffold); scene- and script-aware asset collection with Xbox loose `Data/Assets` staging
 - **Wind System** — Global wind parameters driving tree and vegetation animation
 
@@ -60,14 +62,14 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 | Layer             | Technology                             | Version   |
 |-------------------|----------------------------------------|-----------|
 | Runtime           | .NET                                   | 9.0       |
-| UI Framework      | Avalonia                               | 12.*      |
+| UI Framework      | Avalonia                               | 12.1.1 (11.3.11 on Android `net9.0-android35.0`) |
 | Rendering         | Silk.NET OpenGL / OpenGL ES 3.0 (ANGLE)| 2.23.0    |
-| Audio Playback    | Silk.NET OpenAL (cross-platform)       | 2.23.0    |
-| Audio Decoding    | NAudio (WAV/MP3/OGG file reading)      | 3.0.1     |
-| 3D Model Import   | AssimpNet                              | 5.0.0-beta1 |
-| Image Loading     | SkiaSharp                              | 2.88.9    |
-| Scripting         | Roslyn (Microsoft.CodeAnalysis.CSharp) | 4.14.0    |
-| Reactive          | System.Reactive                        | 6.1.0     |
+| Audio (Windows)   | NAudio (decoding + shared mixer)       | 3.0.1     |
+| Audio (Non-Win)   | Native OpenAL (`openal` P/Invoke, PCM WAV) | system |
+| 3D Model Import   | AssimpNet                              | 4.1.0     |
+| Image / Textures  | SkiaSharp, BCnEncoder.Net, Magick.NET  | 4.151.1 (`3.119.2` on Android), 2.3.0, 14.16.0 |
+| Scripting         | Roslyn (Microsoft.CodeAnalysis.CSharp) | 5.9.0     |
+| Reactive          | System.Reactive                        | 7.0.0     |
 | Code Generation   | AutoConstructor                        | 5.6.0     |
 
 ---
@@ -97,7 +99,9 @@ Github Engine/
 ├── Engine.Player.XboxUwp/      # Xbox Dev Mode UWP host (ANGLE on SwapChainPanel)
 ├── Engine.Player.Gdk/          # Native Microsoft GDK bootstrap (Live / audio / pads)
 ├── Engine.Player.Android/      # Android APK host
+├── Engine.Tests/               # xUnit tests (core + asset version helpers)
 │
+├── LICENSE                     # MIT (Engine 1.0 Orrery)
 └── README.md                   # This file
 ```
 

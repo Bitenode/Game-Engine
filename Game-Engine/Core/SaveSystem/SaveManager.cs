@@ -111,8 +111,9 @@ namespace Game_Engine.Core.SaveSystem
             try
             {
                 var path = GetSlotPath(slotId);
-                if (!File.Exists(path)) return false;
-                var saveData = JsonSerializer.Deserialize<SaveData>(File.ReadAllText(path), _jsonOpts);
+                if (!File.Exists(path) && !File.Exists(path + ".bak")) return false;
+                var json = Game_Engine.Core.IO.AtomicFile.ReadAllTextWithBackupFallback(path);
+                var saveData = JsonSerializer.Deserialize<SaveData>(json, _jsonOpts);
                 if (saveData == null) return false;
                 ApplySaveData(saveData);
                 return true;

@@ -1,8 +1,8 @@
-# Game Engine
+# Game Engine (Editor project)
 
-A full-featured 3D game engine and editor built in C# (.NET 9.0) with Avalonia 12 and Silk.NET OpenGL. Features 34+ built-in components, a visual shader graph editor, physics with joints and BVH, skeletal animation with IK and blend trees, 2D support (Camera2D, SpriteRenderer, Tilemap), a GPU-rendered runtime UI system (Canvas, Text, Image, Button, Slider, Toggle, InputField), runtime scene loading, networking, audio mixing with reverb zones, and multi-platform build publishing.
+**Engine 1.0 Orrery** — full-featured 3D engine and editor in C# (.NET 9.0) with Avalonia 12 and Silk.NET OpenGL. Features 34+ built-in components, a visual shader graph editor, physics with joints and BVH, skeletal animation with IK and blend trees, 2D support, GPU UI, runtime scene loading, networking, audio mixing, and multi-platform players (desktop, Android, Xbox UWP, Xbox GDK).
 
-See the [main README](../README.md) at the repository root for the full project description, features, and getting started guide.
+See the [main README](../README.md) for the full feature list, **Engine.Tests**, Xbox UWP rendering notes, and getting started.
 
 ## Quick Start
 

@@ -66,6 +66,12 @@ public class GameObject : INotifyPropertyChanged
         }
     }
 
+    /// <summary>
+    /// Marks transient runtime-generated objects (e.g., grass chunks, planet water, vegetation batches)
+    /// that are regenerated at runtime and should be excluded when saving scenes.
+    /// </summary>
+    public bool IsRuntimeGenerated { get; set; }
+
     /// <summary>String tag for filtering (e.g. Player). Used by trigger volumes and gameplay queries.</summary>
     public string Tag
     {

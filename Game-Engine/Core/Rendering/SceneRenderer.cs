@@ -977,9 +977,14 @@ namespace Game_Engine.Core
             }
             else
             {
-                // Bloom
+                // Bloom: if the scene FBO fell back to LDR (RGBA8), forward shaders already ran
+                // in-shader Reinhard c/(c+1), so map the linear threshold through the same curve
+                // so bright highlights still trigger bloom instead of getting clipped to zero.
                 postShader.SetInt("uBloomEnabled", settings.BloomEnabled ? 1 : 0);
-                postShader.SetFloat("uBloomThreshold", settings.BloomThreshold);
+                float effectiveBloomThresh = hdrInput
+                    ? settings.BloomThreshold
+                    : settings.BloomThreshold / (MathF.Max(settings.BloomThreshold, 0f) + 1f);
+                postShader.SetFloat("uBloomThreshold", effectiveBloomThresh);
                 postShader.SetFloat("uBloomIntensity", settings.BloomIntensity);
 
                 // Fog (real depth & height fog)
@@ -991,7 +996,8 @@ namespace Game_Engine.Core
                 postShader.SetInt("uFogHeightBased", settings.FogHeightBased ? 1 : 0);
                 postShader.SetFloat("uFogHeightFalloff", settings.FogHeightFalloff);
 
-                // Color Grading (guarantee single-pass tone mapping when presenting linear HDR)
+                // Color Grading (guarantee single-pass tone mapping when presenting linear HDR;
+                // on LDR fallback, forward shaders already applied Reinhard so skip a second tone map)
                 if (settings.ColorGradingEnabled)
                 {
                     postShader.SetInt("uColorGradingEnabled", 1);
@@ -999,7 +1005,7 @@ namespace Game_Engine.Core
                     postShader.SetFloat("uContrast", settings.Contrast);
                     postShader.SetFloat("uSaturation", settings.Saturation);
                     postShader.SetFloat("uExposure", settings.Exposure);
-                    postShader.SetInt("uToneMap", (int)settings.ToneMap);
+                    postShader.SetInt("uToneMap", (hdrInput || toneMapCompare) ? (int)settings.ToneMap : 0);
                 }
                 else if (needDefaultHdrToneMap)
                 {
@@ -3687,7 +3693,9 @@ namespace Game_Engine.Core
             }
 
             gl.Disable(EnableCap.DepthTest);
+            gl.Disable(EnableCap.Blend);
             gl.Disable(EnableCap.CullFace);
+            gl.ColorMask(true, true, true, true);
             fsQuad.Draw();
             gl.Enable(EnableCap.CullFace);
             gl.Enable(EnableCap.DepthTest);
@@ -4151,7 +4159,7 @@ namespace Game_Engine.Core
                 cloudColor: atmo?.CloudColor ?? new SN.Vector3(1.0f, 0.99f, 0.97f),
                 cloudShadowColor: atmo?.CloudShadowColor ?? new SN.Vector3(0.36f, 0.44f, 0.58f),
 #if XBOX_UWP
-                cloudStepCount: Math.Clamp(Math.Min(atmo?.CloudStepCount ?? 16, 10), 4, 10));
+                cloudStepCount: Math.Clamp(Math.Min(atmo?.CloudStepCount ?? 16, 12), 4, 12));
 #else
                 cloudStepCount: Math.Clamp(atmo?.CloudStepCount ?? 16, 4, 24));
 #endif

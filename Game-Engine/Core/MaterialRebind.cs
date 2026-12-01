@@ -138,7 +138,10 @@ namespace Game_Engine.Core
                         var m = ProjectService.MaterialsLoad(rel);
                         if (m != null) { mr.Material = m; changed = true; }
                     }
-                    catch { /* ignore bad path */ }
+                    catch (Exception ex)
+                    {
+                        Log.Warning($"[MaterialRebind] Failed to load material '{rel}': {ex.Message}");
+                    }
                 }
             }
 

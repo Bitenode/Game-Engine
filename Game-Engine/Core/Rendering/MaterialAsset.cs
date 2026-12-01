@@ -19,6 +19,16 @@ namespace Game_Engine.Core.Rendering
     /// </summary>
     public sealed class MaterialAsset
     {
+        public const int CurrentFormatVersion = 1;
+
+        private static readonly JsonSerializerOptions s_json = new()
+        {
+            WriteIndented = true,
+            IncludeFields = true,
+            PropertyNameCaseInsensitive = true
+        };
+
+        public int Version = CurrentFormatVersion;
         public string Name;
         public string ShaderPath;  // project-relative path to .shader
         public Dictionary<string, MaterialPropertyValue> Properties = new Dictionary<string, MaterialPropertyValue>(StringComparer.Ordinal);
@@ -26,12 +36,18 @@ namespace Game_Engine.Core.Rendering
         public static MaterialAsset Load(string absPath)
         {
             var json = Game_Engine.Core.IO.AtomicFile.ReadAllTextWithBackupFallback(absPath);
-            return JsonSerializer.Deserialize<MaterialAsset>(json);
+            var asset = JsonSerializer.Deserialize<MaterialAsset>(json, s_json);
+            if (asset != null && asset.Version > CurrentFormatVersion)
+            {
+                Log.Warning($"[MaterialAsset] '{Path.GetFileName(absPath)}' has format version {asset.Version} (supported: {CurrentFormatVersion}). Attempting to load anyway.");
+            }
+            return asset;
         }
 
         public static void Save(string absPath, MaterialAsset m)
         {
-            var json = JsonSerializer.Serialize(m, new JsonSerializerOptions { WriteIndented = true });
+            if (m.Version <= 0) m.Version = CurrentFormatVersion;
+            var json = JsonSerializer.Serialize(m, s_json);
             Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(absPath, json);
         }
     }

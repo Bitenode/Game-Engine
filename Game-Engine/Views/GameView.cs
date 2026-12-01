@@ -646,6 +646,7 @@ namespace Game_Engine.Views
                 shouldUpdatePlanetLod = true;
             }
 
+            long streamingT0 = Stopwatch.GetTimestamp();
             TerrainStreamer.SyncAll(planetLodCamPos);
 
             if (shouldUpdateLod)
@@ -675,6 +676,7 @@ namespace Game_Engine.Views
             }
 
             PlanetVegetationSystem.TickAllStreaming(planetLodCamPos, (float)dt);
+            double streamingMs = (Stopwatch.GetTimestamp() - streamingT0) * 1000.0 / Stopwatch.Frequency;
 
             var sunSD = fallbackPlanetSunDir;
 
@@ -716,6 +718,7 @@ namespace Game_Engine.Views
             GPUTexture? finalSceneTex = null;
             GPUTexture? sceneDepthTex = null;
             double planetRenderMs = 0;
+            long postFxT0 = 0;
 
             if (!useDeferred)
             {
@@ -793,6 +796,7 @@ namespace Game_Engine.Views
             }
 
             // Shared SSR -> Volumetric Fog -> TAA chain
+            postFxT0 = Stopwatch.GetTimestamp();
             GameRenderPipeline.RunPostDeferredEffects(g, res, W, H,
                 in view, in proj, camPos, sunSD, lightColorNorm,
                 shadowFBO, in shadowVP, postSettings,
@@ -802,6 +806,7 @@ namespace Game_Engine.Views
 
             } // end deferred branch
 
+            long postFxT1 = useDeferred ? 0 : Stopwatch.GetTimestamp();
             // DEPTH OF FIELD + POST-PROCESSING → Avalonia framebuffer
             if (finalSceneTex != null)
             {
@@ -819,19 +824,23 @@ namespace Game_Engine.Views
                 g.Viewport(0, 0, (uint)W, (uint)H);
                 SceneRenderer.RenderParticles(g, res.Particle, res.Cache!, view, proj, W, H, overlayPass: true);
             }
+            double postFxMs = (Stopwatch.GetTimestamp() - (useDeferred ? postFxT0 : postFxT1)) * 1000.0 / Stopwatch.Frequency;
 
             _tScene = sec.Elapsed.TotalMilliseconds;
 
             // CANVAS UI OVERLAY — draw screen-space UI canvases on top of everything
+            long uiT0 = Stopwatch.GetTimestamp();
             if (res.Canvas != null && res.Cache != null)
             {
                 res.Canvas.RenderOverlays(W, H, res.Cache);
             }
+            double uiMs = (Stopwatch.GetTimestamp() - uiT0) * 1000.0 / Stopwatch.Frequency;
 
             if (Profiler.Enabled)
             {
                 CollectPlanetProfilerStats(out int planetCount, out int chunkCount, out int activeJobs, out int pendingJobs);
                 Profiler.SetPlanetStats(planetCount, chunkCount, activeJobs, pendingJobs, planetLodMs, planetRenderMs);
+                Profiler.SetRenderPassTimings(_tShadow, streamingMs, planetRenderMs, postFxMs, uiMs);
             }
 
             Profiler.End(); // end "Render"

@@ -59,7 +59,7 @@
     <PackageReference Include="AssimpNet" Version="4.1.0">
       <ExcludeAssets>native</ExcludeAssets>
     </PackageReference>
-    <PackageReference Include="System.Reactive" Version="6.1.0" />
+    <PackageReference Include="System.Reactive" Version="7.0.0" />
   </ItemGroup>
 
   <!-- PackagingOutputs is what MSIX actually ships. Remove AssimpNet's desktop assimp.dll after NuGet adds it. -->

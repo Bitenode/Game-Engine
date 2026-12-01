@@ -48,6 +48,11 @@ namespace Game_Engine.Core
             public double AnimationMs;
             public double PlanetLodMs;
             public double PlanetRenderMs;
+            public double ShadowMs;
+            public double StreamingMs;
+            public double DeferredMs;
+            public double PostFxMs;
+            public double UiMs;
             public int DrawCalls;
             public int TriangleCount;
             public int BatchCount;
@@ -105,6 +110,11 @@ namespace Game_Engine.Core
         private static int _planetPendingJobs;
         private static double _planetLodMs;
         private static double _planetRenderMs;
+        private static double _shadowMs;
+        private static double _streamingMs;
+        private static double _deferredMs;
+        private static double _postFxMs;
+        private static double _uiMs;
         private static long _lastAllocatedBytes;
         private static double _smoothedAllocKb;
 
@@ -145,6 +155,11 @@ namespace Game_Engine.Core
             _planetPendingJobs = 0;
             _planetLodMs = 0;
             _planetRenderMs = 0;
+            _shadowMs = 0;
+            _streamingMs = 0;
+            _deferredMs = 0;
+            _postFxMs = 0;
+            _uiMs = 0;
             if (_lastAllocatedBytes == 0)
                 _lastAllocatedBytes = GC.GetTotalAllocatedBytes(false);
         }
@@ -192,6 +207,11 @@ namespace Game_Engine.Core
                 AnimationMs = animMs,
                 PlanetLodMs = _planetLodMs,
                 PlanetRenderMs = _planetRenderMs,
+                ShadowMs = _shadowMs,
+                StreamingMs = _streamingMs,
+                DeferredMs = _deferredMs,
+                PostFxMs = _postFxMs,
+                UiMs = _uiMs,
                 DrawCalls = _drawCalls,
                 TriangleCount = _triangles,
                 BatchCount = _batches,
@@ -444,6 +464,22 @@ namespace Game_Engine.Core
             _planetPendingJobs = pendingJobs;
             _planetLodMs = lodMs;
             _planetRenderMs = renderMs;
+        }
+
+        /// <summary>Record per-pass render timings (ms) for the current frame.</summary>
+        public static void SetRenderPassTimings(
+            double shadowMs,
+            double streamingMs,
+            double deferredMs,
+            double postFxMs,
+            double uiMs)
+        {
+            if (!Enabled) return;
+            _shadowMs = shadowMs;
+            _streamingMs = streamingMs;
+            _deferredMs = deferredMs;
+            _postFxMs = postFxMs;
+            _uiMs = uiMs;
         }
 
         // ── Helpers ──

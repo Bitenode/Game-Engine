@@ -15,6 +15,12 @@ namespace Game_Engine.Core
     /// </summary>
     public sealed class Prefab
     {
+        public const int CurrentFormatVersion = 1;
+
+        /// <summary>Format version of this prefab file (missing in legacy files -> treated as 1).</summary>
+        [System.Text.Json.Serialization.JsonPropertyName("version")]
+        public int Version { get; set; } = CurrentFormatVersion;
+
         /// <summary>Display name of the prefab.</summary>
         public string Name { get; set; } = "New Prefab";
 
@@ -76,14 +82,16 @@ namespace Game_Engine.Core
             if (_cache.TryGetValue(abs, out var cached))
                 return cached;
 
-            if (!File.Exists(abs)) return null;
+            if (!File.Exists(abs) && !File.Exists(abs + ".bak")) return null;
 
             try
             {
-                var json = File.ReadAllText(abs);
+                var json = Game_Engine.Core.IO.AtomicFile.ReadAllTextWithBackupFallback(abs);
                 var prefab = JsonSerializer.Deserialize<Prefab>(json);
                 if (prefab != null)
                 {
+                    if (prefab.Version > CurrentFormatVersion)
+                        Log.Warning($"[Prefab] '{Path.GetFileName(abs)}' has format version {prefab.Version} (supported: {CurrentFormatVersion}). Attempting to load anyway.");
                     prefab.FilePath = path;
                     _cache[abs] = prefab;
                 }

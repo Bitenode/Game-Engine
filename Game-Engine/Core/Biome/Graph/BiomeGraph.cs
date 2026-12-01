@@ -49,6 +49,9 @@ public sealed class BiomeGraphResult
     public float RiverMeander { get; set; } = 0.5f;
     public string[] RiverAllowedBiomes { get; set; } = Array.Empty<string>();
     public bool HasRiver { get; set; } = false;
+    public bool UseFlowAccumulationRivers { get; set; }
+    public float FlowRiverDepth { get; set; } = 4f;
+    public float FlowRiverThreshold { get; set; } = 0.62f;
 
     public PlanetWaterBody[] WaterBodies { get; set; } = Array.Empty<PlanetWaterBody>();
     public PlanetWaterPath[] WaterPaths { get; set; } = Array.Empty<PlanetWaterPath>();
@@ -1943,10 +1946,14 @@ public sealed class BiomeGraph
     }
 
     // ── Serialization ──
+    public const int CurrentFormatVersion = 1;
 
     public void SaveToFile(string path)
     {
-        var root = new JsonObject();
+        var root = new JsonObject
+        {
+            ["version"] = CurrentFormatVersion
+        };
         var nodesArr = new JsonArray();
         foreach (var node in Nodes)
         {
@@ -1985,6 +1992,14 @@ public sealed class BiomeGraph
         var text = Game_Engine.Core.IO.AtomicFile.ReadAllTextWithBackupFallback(path);
         var root = JsonNode.Parse(text);
         if (root == null) return g;
+
+        var verNode = root["version"];
+        if (verNode != null)
+        {
+            int fileVer = verNode.GetValue<int>();
+            if (fileVer > CurrentFormatVersion)
+                Log.Warning($"[BiomeGraph] '{Path.GetFileName(path)}' has format version {fileVer} (supported: {CurrentFormatVersion}). Attempting to load anyway.");
+        }
 
         var nodesArr = root["nodes"]?.AsArray();
         if (nodesArr != null)

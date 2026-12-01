@@ -158,12 +158,14 @@ namespace Game_Engine.Core.Rendering.ShaderGraph
         }
 
         // ── Serialization ─────────────────────────────────────────────────────
+        public const int CurrentFormatVersion = 1;
 
         /// <summary>Save the shader graph to a JSON file.</summary>
         public void SaveToFile(string path)
         {
             var root = new JsonObject
             {
+                ["version"] = CurrentFormatVersion,
                 ["name"] = Name,
                 ["nodes"] = SerializeNodes(),
                 ["connections"] = SerializeConnections()
@@ -184,6 +186,13 @@ namespace Game_Engine.Core.Rendering.ShaderGraph
         public static ShaderGraph LoadFromJson(string json)
         {
             var root = JsonNode.Parse(json)!.AsObject();
+
+            if (root["version"] != null)
+            {
+                int fileVer = root["version"]!.GetValue<int>();
+                if (fileVer > CurrentFormatVersion)
+                    Log.Warning($"[ShaderGraph] Shader graph has format version {fileVer} (supported: {CurrentFormatVersion}). Attempting to load anyway.");
+            }
 
             var graph = new ShaderGraph();
             graph.Nodes.Clear(); // Remove default output node

@@ -198,6 +198,7 @@ public sealed class PlanetClimateAtlas
                     ? Math.Clamp((t - threshold) / MathF.Max(1e-4f, 1f - threshold), 0f, 1f)
                     : 0f;
             }
+
         }
 
         HasFlowRivers = true;

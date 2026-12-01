@@ -14,6 +14,16 @@ namespace Game_Engine
         [STAThread]
         public static void Main(string[] args)
         {
+            // Initialize file logging and global crash handlers under %LOCALAPPDATA%/GameEngine/Logs
+            try
+            {
+                var logsDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "GameEngine", "Logs");
+                FileLogger.Start(logsDir, "editor");
+            }
+            catch { }
+
             // Cache linked shader binaries on disk so ANGLE doesn't re-run HLSL compilation
             // on every launch or when opening additional Scene/Game views.
             try

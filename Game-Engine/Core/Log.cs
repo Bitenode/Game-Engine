@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 
 namespace Game_Engine.Core
@@ -29,10 +29,14 @@ namespace Game_Engine.Core
             Write(LogSeverity.Error, msg);
         }
 
+        /// <summary>When true, mirrors log entries to <see cref="Debug.WriteLine(string)"/> in Debug builds (off by default to avoid debugger OutputDebugString stalls).</summary>
+        public static bool WriteToDebugOutput { get; set; } = false;
+
         private static void Write(LogSeverity sev, string msg)
         {
             var item = new LogItem { Severity = sev, Message = msg };
-         //   Debug.WriteLine(item.ToString());
+            if (WriteToDebugOutput)
+                System.Diagnostics.Debug.WriteLine(item.ToString());
             Logged?.Invoke(null, item);
         }
     }

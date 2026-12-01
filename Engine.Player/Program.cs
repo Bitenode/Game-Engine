@@ -11,6 +11,16 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // Initialize file logging and global crash handlers in writable user data (not install dir)
+        try
+        {
+            var logsDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "GameEnginePlayer", "Logs");
+            FileLogger.Start(logsDir, "player");
+        }
+        catch { }
+
         // Locate build.json: either passed as arg or next to the executable in Data/
         string? buildJson = null;
         bool showFps = false;

@@ -65,8 +65,10 @@ These are the main switches—desktop editor Game View is unchanged unless noted
 
 **Rendering**
 
-- **Forward-only** on UWP: deferred, SSAO, SSR, and volumetric fog shaders are not linked in the player (they used to hang ANGLE on first present).
-- Planet crust uses **`PlanetTerrainFragXbox`** (lighter fragment than the full desktop planet shader).
+- **Forward path** (`GameRenderPipeline.PreferForward = true`, `_includeDeferred = false`): GBuffer, SSAO, SSR, and TAA are **not** linked or run—deferred still risks ANGLE stalls inside `glLinkProgram` on first present. **Post-processing on forward still runs** when a `PostProcessVolume` is active: HDR `SceneFbo` (`RGBA16F` with RGBA8 fallback), bloom, distance/height fog, color grading + ACES/Reinhard tone map, vignette, FXAA, **Depth of Field**, and **Volumetric Fog** (forward pass in `PlayerFrameRenderer`; intermediate effect FBOs use HDR when the scene is HDR). LDR fallback remaps bloom threshold and skips a second in-shader tone map so highlights are not crushed.
+- **Shadows:** **2-cascade CSM** at up to **512×512** per cascade (`MaxShadowDistance` ≈ **140** world units) plus fallback single `ShadowMapGPU`; editor/desktop uses **4-cascade** CSM (typically 1024). `ViewRenderResources.Initialize` on the host passes `shadowResolution: 512`, `csmResolution: 512`.
+- Planet crust uses the **`TARGET_XBOX`** branch in `PlanetTerrain.frag.glsl` (unrolled ANGLE-friendly triplanar/splat path with desktop-closer wet/puddle weather, interior ambient, and `SampleShadowCascaded` on blended geo normals—not a separate shader asset).
+- **Planet clouds:** raymarch capped at **12** steps (up to **10** from ground view on Xbox); desktop allows more steps via `CloudStepCount`.
 - **GLES skinning** uses `uBones[48]` (128 matrices exceed `MAX_VERTEX_UNIFORM_VECTORS`); bone indices are clamped in the ES shader path.
 - **No `glBindVertexArray(0)`** on Xbox after mesh/grass/fullscreen setup—ANGLE treats it as illegal and the next draw can AV.
 - **GPUMesh** re-binds VAO/VBO/EBO and vertex layout each draw so grass instancing does not leave skinning attribs enabled on static meshes.
@@ -77,9 +79,9 @@ These are the main switches—desktop editor Game View is unchanged unless noted
 - Height **bake resolution** 256 on console (512 on desktop), aligned between terrain and density sampling.
 - Biome **CPU textures** decode on a **background thread** one file at a time; the render thread only binds finished results (stops multi-second “planet ground” frames during load).
 - Cubemap splat upload: **RGBA8 atlas**, one face per frame on Xbox.
-- **PlanetScatterRenderer**: scene may still say `MaxInstances: 8192`; runtime caps tracked scatter at **96** on UWP.
+- **PlanetScatterRenderer**: runtime caps GPU scatter at **512** on UWP (`MaxInstances` in the scene can be higher; see `PlanetScatterRenderer`).
 - **Grass**: instanced draws split into batches of 64 instances on Xbox.
-- Vegetation waits for biome streaming to finish before tree model imports; grass carpet still runs.
+- Vegetation waits for biome streaming to finish before tree model imports; grass carpet still runs. `ConsoleTight` budgets are tighter than desktop but were raised modestly after a tree-spawn loop fix (invalid placements no longer spin forever).
 
 **Fauna**
 
@@ -94,6 +96,7 @@ These are the main switches—desktop editor Game View is unchanged unless noted
 **Host loop**
 
 - `GpuMeshReleaseQueue.Drain` runs before each frame’s draw pass so replaced chunk meshes are freed without evicting the whole mesh cache mid-walk.
+- The game loop **catches per-frame exceptions** (logs full stack to `player.log` and, when a debugger is attached, to Visual Studio Output); only aborts after **10 consecutive** frame failures. Fatal loop errors unhide host chrome and show status text instead of freezing on the last frame.
 
 ## Audio, input, textures
 

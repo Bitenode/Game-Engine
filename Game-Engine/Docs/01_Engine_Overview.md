@@ -13,11 +13,11 @@ A full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalon
 | Runtime           | .NET                                          | 9.0       | Core runtime and language features         |
 | UI Framework      | Avalonia                                      | 12.*      | Cross-platform desktop UI (Windows/macOS/Linux) |
 | Rendering         | Silk.NET OpenGL / OpenGL ES 3.0 (ANGLE)      | 2.23.0    | Modular GLSL, UBO globals, Surface shaders, deferred GBuffer |
-| 3D Import         | AssimpNet                                     | 5.0.0-beta1 | FBX, OBJ, glTF 2 / GLB, DAE model loading |
-| Image Loading     | SkiaSharp                                     | 2.88.9    | PNG, JPG, BMP texture decoding             |
-| Scripting         | Roslyn (Microsoft.CodeAnalysis.CSharp)        | 4.14.0    | Runtime C# compilation and hot-reload      |
-| Audio             | NAudio                                        | 3.0.1     | Windows playback, shared mixer, clip cache |
-| Reactive          | System.Reactive                               | 6.1.0     | Event-driven programming patterns          |
+| 3D Import         | AssimpNet                                     | 4.1.0     | FBX, OBJ, glTF 2 / GLB, DAE model loading |
+| Image Loading     | SkiaSharp                                     | 4.151.1 (desktop); 3.119.2 Android | PNG, JPG, BMP texture decoding |
+| Scripting         | Roslyn (Microsoft.CodeAnalysis.CSharp)        | 5.9.0     | Runtime C# compilation and hot-reload      |
+| Audio             | NAudio (Windows) / OpenAL (non-Windows)       | 3.0.1     | Playback, shared mixer, clip cache        |
+| Reactive          | System.Reactive                               | 7.0.0     | Event-driven programming patterns          |
 | Code Generation   | AutoConstructor                               | 5.6.0     | Source-generated constructors               |
 
 ### Build Configuration

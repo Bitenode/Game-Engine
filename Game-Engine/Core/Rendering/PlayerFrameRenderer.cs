@@ -270,13 +270,51 @@ namespace Game_Engine.Core.Rendering
 
                 finalSceneTex = usePostFX ? s.SceneFbo?.ColorTexture : null;
                 sceneDepthTex = usePostFX ? s.SceneFbo?.DepthTexture : null;
+
+                // Forward-path Volumetric Fog (does not require G-Buffer; only needs scene color + depth)
+                if (usePostFX && res.VolFog != null && res.FsQuad != null
+                    && postSettings?.VolumetricFogEnabled == true
+                    && finalSceneTex != null && sceneDepthTex != null)
+                {
+                    if (res.VolFogFbo == null) res.VolFogFbo = new GPUFramebuffer(g);
+                    if (res.VolFogFbo.Width != W || res.VolFogFbo.Height != H)
+                    {
+                        if (s.SceneFbo?.IsHdr == true)
+                            res.VolFogFbo.SetupHdrColorDepth(W, H);
+                        else
+                            res.VolFogFbo.SetupColorDepth(W, H);
+                    }
+
+                    res.VolFogFbo.Bind();
+                    g.ClearColor(0f, 0f, 0f, 1f);
+                    g.Clear(ClearBufferMask.ColorBufferBit);
+
+                    g.BindVertexArray(res.FsQuad.VAO);
+                    SceneRenderer.RenderVolumetricFog(g, res.VolFog, res.FsQuad,
+                        finalSceneTex, sceneDepthTex,
+                        view, proj, camPos,
+                        sunSD, lightColorNorm,
+                        shadowFBO, shadowVP, postSettings,
+                        (float)Time.time);
+                    g.BindVertexArray(0);
+
+                    finalSceneTex = res.VolFogFbo.ColorTexture;
+                }
+
                 s.PrevViewProj = view * proj;
             }
 
             FrameProfile.Enter(FrameProfile.Part.Post);
             if (finalSceneTex != null && res.PostProcess != null)
             {
-                bool hdrInput = (useDeferred ? res.SceneFbo?.IsHdr : s.SceneFbo?.IsHdr) == true;
+                bool hdrInput;
+                if (finalSceneTex == res.VolFogFbo?.ColorTexture)
+                    hdrInput = res.VolFogFbo.IsHdr;
+                else if (finalSceneTex == res.SsrFbo?.ColorTexture)
+                    hdrInput = res.SsrFbo.IsHdr;
+                else
+                    hdrInput = (useDeferred ? res.SceneFbo?.IsHdr : s.SceneFbo?.IsHdr) == true;
+
                 GameRenderPipeline.RunPostProcessAndPresent(g, res, (uint)fb, W, H,
                     in view, in proj, camPos, finalSceneTex, sceneDepthTex,
                     usePostFX ? postSettings : null, usePostFX ? underwater : null,

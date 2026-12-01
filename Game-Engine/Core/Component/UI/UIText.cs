@@ -37,6 +37,8 @@ namespace Game_Engine.Core.Component.UI
 
         // ── Font caching ──
         private static readonly Dictionary<string, BitmapFont> s_fontCache = new();
+        private static string? s_cachedDefaultFontRoot;
+        private static string? s_cachedDefaultFontPath;
 
         /// <summary>
         /// Load or return the cached BitmapFont for the current FontPath.
@@ -49,27 +51,34 @@ namespace Game_Engine.Core.Component.UI
         {
             string path = fontPath;
 
-            // Try to resolve the default font if no path specified
+            // Try to resolve the default font if no path specified (cached per project root)
             if (string.IsNullOrEmpty(path))
             {
                 var proj = ProjectService.Current;
-                if (proj != null)
+                if (proj == null) return null;
+
+                if (string.Equals(s_cachedDefaultFontRoot, proj.RootPath, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrEmpty(s_cachedDefaultFontPath))
+                {
+                    path = s_cachedDefaultFontPath;
+                }
+                else
                 {
                     string defaultPath = Path.Combine(proj.AssetsPath, "Standard Assets", "Fonts", "Default.fnt");
                     if (!File.Exists(defaultPath))
                         defaultPath = Path.Combine(proj.RootPath, "Standard Assets", "Fonts", "Default.fnt");
                     if (!File.Exists(defaultPath))
                     {
-                        // Auto-generate the default font
                         var generated = DefaultFontGenerator.EnsureDefaultFont();
                         if (generated != null) defaultPath = generated;
                     }
-                    if (File.Exists(defaultPath))
-                        path = defaultPath;
-                    else
+                    if (!File.Exists(defaultPath))
                         return null;
+
+                    s_cachedDefaultFontRoot = proj.RootPath;
+                    s_cachedDefaultFontPath = defaultPath;
+                    path = defaultPath;
                 }
-                else return null;
             }
 
             if (s_fontCache.TryGetValue(path, out var cached))

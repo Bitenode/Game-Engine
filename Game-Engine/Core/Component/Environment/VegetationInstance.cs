@@ -629,7 +629,7 @@ namespace Game_Engine.Core.Component
             float pad = ModelExclusionRadius;
 
             // Create "Grass" container
-            var grassParent = new GameObject("Grass");
+            var grassParent = new GameObject("Grass") { IsRuntimeGenerated = true };
             gameObject.AddChild(grassParent);
 
             // Terrain bounds (centered)

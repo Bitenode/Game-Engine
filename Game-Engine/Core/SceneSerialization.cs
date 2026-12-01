@@ -156,12 +156,14 @@ namespace Game_Engine.Core
             }
         };
 
+        public const int CurrentSceneVersion = 2;
+
         // ---------------- Public API ----------------
         public static void SaveScene(string path, IEnumerable<GameObject> root)
         {
             var dto = new SceneDTO
             {
-                Version = 2,
+                Version = CurrentSceneVersion,
                 Root = root.Select(ToDTO).ToList()
             };
 
@@ -184,6 +186,10 @@ namespace Game_Engine.Core
         {
             var dto = JsonSerializer.Deserialize<SceneDTO>(json, _json);
             if (dto == null) throw new InvalidDataException("Scene file is empty or invalid.");
+            if (dto.Version > CurrentSceneVersion)
+            {
+                Log.Warning($"[SceneSerialization] Scene file has format version {dto.Version} (supported: {CurrentSceneVersion}). Attempting to load anyway.");
+            }
             return dto;
         }
 
@@ -192,14 +198,43 @@ namespace Game_Engine.Core
             => dto.Root.Select(FromDTO).ToList();
 
         // ---------------- GameObject/Behavior mapping ----------------
-        /// <summary>Children to skip during serialization (generated at runtime, e.g. grass chunks).</summary>
-        static bool IsGeneratedChild(GameObject child)
-            => child.Name == "Grass" || child.Name.StartsWith("grass_") || child.Name.StartsWith("chunk_")
-            || child.Name.StartsWith("PlanetChunk_") || child.Name == "PlanetWater"
-            || child.Name == PlanetVegetationSystem.RuntimeRootName
-            || child.Name.StartsWith("BiomeGrass") || child.Name.StartsWith("BiomeTree")
-            || child.Name.StartsWith("AssetGrass") || child.Name.StartsWith("AssetTree")
-            || child.Name.StartsWith("planet_grass_");
+        /// <summary>
+        /// Children to skip during serialization (generated at runtime, e.g. grass chunks, planet water).
+        /// Checks the explicit <see cref="GameObject.IsRuntimeGenerated"/> marker first; falls back to
+        /// legacy name prefixes only when hidden in hierarchy or parented under a known terrain/vegetation
+        /// generator so user-created objects with ordinary names are never silently dropped on save.
+        /// </summary>
+        internal static bool IsGeneratedChild(GameObject child)
+        {
+            if (child.IsRuntimeGenerated) return true;
+            if (child.HideInHierarchy || HasLegacyGeneratorParent(child))
+                return IsLegacyGeneratedName(child.Name);
+            return false;
+        }
+
+        private static bool HasLegacyGeneratorParent(GameObject child)
+        {
+            for (var p = child.Parent; p != null; p = p.Parent)
+            {
+                foreach (var b in p.Behaviors)
+                {
+                    if (b is PlanetTerrain || b is PlanetVegetationSystem || b is VegetationPainter || b is Terrain)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsLegacyGeneratedName(string? name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return name == "Grass" || name.StartsWith("grass_") || name.StartsWith("chunk_")
+                || name.StartsWith("PlanetChunk_") || name == "PlanetWater"
+                || name == PlanetVegetationSystem.RuntimeRootName
+                || name.StartsWith("BiomeGrass") || name.StartsWith("BiomeTree")
+                || name.StartsWith("AssetGrass") || name.StartsWith("AssetTree")
+                || name.StartsWith("planet_grass_");
+        }
 
         /// <summary>Serialize a single GameObject hierarchy to JSON (via the DTO pipeline).
         /// When <paramref name="includeAll"/> is true, no children are filtered (use for prefabs).</summary>
@@ -218,7 +253,11 @@ namespace Game_Engine.Core
                 if (dto == null) return null;
                 return FromDTO(dto);
             }
-            catch { return null; }
+            catch (Exception ex)
+            {
+                Log.Warning($"[SceneSerialization] Failed to deserialize GameObject JSON: {ex.Message}");
+                return null;
+            }
         }
 
         static GameObjectDTO ToDTO(GameObject go)
@@ -425,7 +464,11 @@ namespace Game_Engine.Core
             if (typeof(Component.Transform).IsAssignableFrom(type)) return;
 
             Behavior instance = null;
-            try { instance = Activator.CreateInstance(type) as Behavior; } catch { }
+            try { instance = Activator.CreateInstance(type) as Behavior; }
+            catch (Exception ex)
+            {
+                Log.Warning($"[SceneSerialization] Failed to instantiate behavior '{type.FullName}' on '{go.Name}': {ex.Message}");
+            }
             if (instance == null) return;
 
             // Do not use AddBehavior(): it calls OnEnable() before persisted properties exist.
@@ -627,9 +670,10 @@ namespace Game_Engine.Core
                                 // NOTE: If not resolved, we intentionally keep the current mesh (likely the default cube).
                                 // We no longer clear to an empty mesh to avoid “mesh removes after restore”.
                             }
-                            catch
+                            catch (Exception ex)
                             {
                                 // keep current mesh on failure
+                                Log.Warning($"[SceneSerialization] Failed to resolve mesh '{absModel}' on '{go.Name}': {ex.Message}");
                             }
                         }
                         // else: still missing — do nothing, keep current mesh (no removal).
@@ -640,12 +684,20 @@ namespace Game_Engine.Core
             // Allow components to reconcile scene-file data with external assets
             // (e.g., Terrain reloading heights from .terrain.json that were overwritten
             //  by stale [Persist] properties from the scene file).
-            try { instance.PostDeserialize(); } catch { }
+            try { instance.PostDeserialize(); }
+            catch (Exception ex)
+            {
+                Log.Warning($"[SceneSerialization] PostDeserialize failed for '{type.Name}' on '{go.Name}': {ex.Message}");
+            }
 
             // Single OnEnable for enabled components (skipped during AddBehaviorForDeserialization).
             if (instance.Enabled)
             {
-                try { instance.OnEnable(); } catch { /* keep scene load resilient */ }
+                try { instance.OnEnable(); }
+                catch (Exception ex)
+                {
+                    Log.Warning($"[SceneSerialization] OnEnable failed for '{type.Name}' on '{go.Name}': {ex.Message}");
+                }
             }
         }
 
@@ -1520,7 +1572,8 @@ namespace Game_Engine.Core
                             if (string.IsNullOrWhiteSpace(absT) || !File.Exists(absT)) continue;
 
                             Texture2D t2 = null;
-                            try { t2 = Texture2D.FromFile(absT); } catch { }
+                            try { t2 = Texture2D.FromFile(absT); }
+                            catch (Exception ex) { Log.Warning($"[SceneSerialization] Failed to load texture '{absT}': {ex.Message}"); }
                             if (t2 == null) continue;
 
                             m.Textures.Add(new RuntimeTexSlot

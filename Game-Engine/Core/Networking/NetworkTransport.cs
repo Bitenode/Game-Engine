@@ -39,6 +39,9 @@ namespace Game_Engine.Core.Networking
         /// <summary>UTC time of the last inbound packet from this peer (keepalive / timeout).</summary>
         public DateTime LastHeardUtc { get; internal set; }
 
+        /// <summary>UTC time of the last outbound ping sent to this peer (for RTT measurement).</summary>
+        internal DateTime? LastPingSentUtc { get; set; }
+
         /// <summary>User-assigned data for this peer (e.g., player name).</summary>
         public object? UserData { get; set; }
     }
@@ -95,9 +98,55 @@ namespace Game_Engine.Core.Networking
         /// <summary>Client gives up waiting for <see cref="MSG_CONNECT_ACK"/>.</summary>
         const double ClientConnectTimeoutSeconds = 10.0;
 
+        /// <summary>Interval before retransmitting an unacknowledged reliable packet.</summary>
+        const double RetryIntervalMs = 200.0;
+
+        /// <summary>Maximum retransmission attempts before dropping an unacknowledged reliable packet.</summary>
+        const int MaxRetryAttempts = 5;
+
+        /// <summary>High bit used on the wire to keep ReliableUnordered sequence numbers disjoint from ReliableOrdered.</summary>
+        const uint UnorderedSeqFlag = 0x8000_0000u;
+
+        /// <summary>Maximum buffered out-of-order packets per peer for ReliableOrdered delivery.</summary>
+        const int MaxReorderBuffer = 256;
+
+        /// <summary>Maximum remembered sequence numbers per peer for ReliableUnordered deduplication.</summary>
+        const int MaxRecentUnordered = 256;
+
+        /// <summary>Header size of a MSG_DATA packet: type(1) + channel(1) + delivery(1) + seq(4) + length(4).</summary>
+        public const int DataPacketHeaderSize = 11;
+
+        private readonly struct PendingAck
+        {
+            public readonly IPEndPoint Target;
+            public readonly int PeerId;
+            public readonly byte[] Data;
+            public readonly DateTime SentTimeUtc;
+            public readonly int Retries;
+
+            public PendingAck(IPEndPoint target, int peerId, byte[] data, DateTime sentTimeUtc, int retries)
+            {
+                Target = target;
+                PeerId = peerId;
+                Data = data;
+                SentTimeUtc = sentTimeUtc;
+                Retries = retries;
+            }
+        }
+
+        private sealed class PeerReliabilityState
+        {
+            public uint NextOrderedSeq;
+            public uint NextUnorderedSeq;
+            public uint ExpectedOrderedSeq;
+            public readonly SortedDictionary<uint, NetworkMessage> OrderedBuffer = new();
+            public readonly HashSet<uint> RecentUnorderedSet = new();
+            public readonly Queue<uint> RecentUnorderedOrder = new();
+        }
+
         // ── Reliability ──
-        private uint _sequenceNumber;
-        private readonly Dictionary<uint, (byte[] data, DateTime sentTime, int retries)> _pendingAcks = new();
+        private readonly Dictionary<(int peerId, uint seq), PendingAck> _pendingAcks = new();
+        private readonly Dictionary<int, PeerReliabilityState> _peerReliability = new();
 
         // ── Protocol constants ──
         private const byte MSG_CONNECT = 0x01;
@@ -173,6 +222,66 @@ namespace Game_Engine.Core.Networking
         }
 
         /// <summary>
+        /// Build a wire-format MSG_DATA packet.
+        /// </summary>
+        public static byte[] BuildDataPacket(byte channel, DeliveryMode delivery, uint seq, byte[] data)
+        {
+            var payload = data ?? Array.Empty<byte>();
+            using var ms = new MemoryStream(DataPacketHeaderSize + payload.Length);
+            using var bw = new BinaryWriter(ms);
+
+            bw.Write(MSG_DATA);
+            bw.Write(channel);
+            bw.Write((byte)delivery);
+            bw.Write(seq);
+            bw.Write(payload.Length);
+            bw.Write(payload);
+            return ms.ToArray();
+        }
+
+        /// <summary>
+        /// Parse and bounds-check a wire-format MSG_DATA packet.
+        /// Returns false without throwing if the packet is truncated, has a negative or out-of-bounds length,
+        /// or carries an invalid delivery mode.
+        /// </summary>
+        public static bool TryParseDataPacket(
+            byte[]? data,
+            out byte channel,
+            out DeliveryMode delivery,
+            out uint seq,
+            out byte[] payload)
+        {
+            channel = 0;
+            delivery = DeliveryMode.Unreliable;
+            seq = 0;
+            payload = Array.Empty<byte>();
+
+            if (data == null || data.Length < DataPacketHeaderSize || data[0] != MSG_DATA)
+                return false;
+
+            channel = data[1];
+            byte rawDelivery = data[2];
+            if (rawDelivery > (byte)DeliveryMode.ReliableUnordered)
+                return false;
+
+            delivery = (DeliveryMode)rawDelivery;
+            seq = BitConverter.ToUInt32(data, 3);
+            int len = BitConverter.ToInt32(data, 7);
+
+            int remaining = data.Length - DataPacketHeaderSize;
+            if (len < 0 || len > remaining)
+                return false;
+
+            if (len > 0)
+            {
+                payload = new byte[len];
+                Buffer.BlockCopy(data, DataPacketHeaderSize, payload, 0, len);
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Send data to a specific peer.
         /// </summary>
         public void Send(int peerId, byte[] data, byte channel = 0, DeliveryMode delivery = DeliveryMode.ReliableOrdered)
@@ -180,25 +289,26 @@ namespace Game_Engine.Core.Networking
             if (!_peers.TryGetValue(peerId, out var peer) || peer.State != ConnectionState.Connected)
                 return;
 
-            using var ms = new MemoryStream();
-            using var bw = new BinaryWriter(ms);
+            uint seq;
+            lock (_lock)
+            {
+                var rel = GetOrCreateReliabilityState(peerId);
+                seq = delivery switch
+                {
+                    DeliveryMode.ReliableOrdered => rel.NextOrderedSeq++,
+                    DeliveryMode.ReliableUnordered => UnorderedSeqFlag | (rel.NextUnorderedSeq++ & ~UnorderedSeqFlag),
+                    _ => 0u
+                };
+            }
 
-            bw.Write(MSG_DATA);
-            bw.Write(channel);
-            bw.Write((byte)delivery);
-            bw.Write(_sequenceNumber);
-            bw.Write(data.Length);
-            bw.Write(data);
-
-            var packet = ms.ToArray();
+            var packet = BuildDataPacket(channel, delivery, seq, data);
 
             if (delivery != DeliveryMode.Unreliable)
             {
                 lock (_pendingAcks)
-                    _pendingAcks[_sequenceNumber] = (packet, DateTime.UtcNow, 0);
+                    _pendingAcks[(peerId, seq)] = new PendingAck(peer.EndPoint, peerId, packet, DateTime.UtcNow, 0);
             }
 
-            _sequenceNumber++;
             SendRaw(peer.EndPoint, packet);
         }
 
@@ -220,12 +330,23 @@ namespace Game_Engine.Core.Networking
         /// </summary>
         public void Poll()
         {
+            List<NetworkMessage>? batch = null;
             lock (_lock)
             {
-                while (_incomingQueue.Count > 0)
+                if (_incomingQueue.Count > 0)
                 {
-                    var msg = _incomingQueue.Dequeue();
-                    OnDataReceived?.Invoke(_peers.GetValueOrDefault(msg.PeerId)!, msg.Data, msg.Channel);
+                    batch = new List<NetworkMessage>(_incomingQueue.Count);
+                    while (_incomingQueue.Count > 0)
+                        batch.Add(_incomingQueue.Dequeue());
+                }
+            }
+
+            if (batch != null)
+            {
+                foreach (var msg in batch)
+                {
+                    if (_peers.TryGetValue(msg.PeerId, out var peer))
+                        OnDataReceived?.Invoke(peer, msg.Data, msg.Channel);
                 }
             }
 
@@ -244,6 +365,7 @@ namespace Game_Engine.Core.Networking
                 SendRaw(peer.EndPoint, new[] { MSG_DISCONNECT });
                 peer.State = ConnectionState.Disconnected;
                 _peers.Remove(peerId);
+                ClearPeerReliability(peerId);
                 OnPeerDisconnected?.Invoke(peer, "Disconnected");
             }
         }
@@ -261,6 +383,8 @@ namespace Game_Engine.Core.Networking
             }
 
             _peers.Clear();
+            lock (_lock) _peerReliability.Clear();
+            lock (_pendingAcks) _pendingAcks.Clear();
             _udp?.Close();
             _udp?.Dispose();
             _udp = null;
@@ -325,7 +449,7 @@ namespace Game_Engine.Core.Networking
                     break;
 
                 case MSG_ACK:
-                    HandleAck(data);
+                    HandleAck(from, data);
                     break;
 
                 case MSG_DISCONNECT:
@@ -333,11 +457,11 @@ namespace Game_Engine.Core.Networking
                     break;
 
                 case MSG_PING:
-                    SendRaw(from, new[] { MSG_PONG });
+                    HandlePing(from, data);
                     break;
 
                 case MSG_PONG:
-                    HandlePong(from);
+                    HandlePong(from, data);
                     break;
             }
         }
@@ -389,16 +513,11 @@ namespace Game_Engine.Core.Networking
 
         private void HandleData(IPEndPoint from, byte[] data)
         {
-            if (data.Length < 10) return;
-
-            using var ms = new MemoryStream(data, 1, data.Length - 1);
-            using var br = new BinaryReader(ms);
-
-            byte channel = br.ReadByte();
-            var delivery = (DeliveryMode)br.ReadByte();
-            uint seq = br.ReadUInt32();
-            int len = br.ReadInt32();
-            var payload = br.ReadBytes(len);
+            if (!TryParseDataPacket(data, out byte channel, out var delivery, out uint seq, out var payload))
+            {
+                Log.Warning($"[Network] Rejected malformed DATA packet from {from} ({data?.Length ?? 0} bytes).");
+                return;
+            }
 
             if (SimulatedIncomingPacketLossChance > 0 &&
                 SimulatedIncomingPacketLossChance < 1.0 &&
@@ -407,29 +526,72 @@ namespace Game_Engine.Core.Networking
 
             // Find peer
             int peerId = FindPeerByEndPoint(from);
+            if (peerId < 0) return;
 
-            // Send ack for reliable messages
+            // Always send ack for reliable messages (including duplicates whose previous ack may have been lost).
             if (delivery != DeliveryMode.Unreliable)
             {
-                using var ackMs = new MemoryStream();
-                using var ackBw = new BinaryWriter(ackMs);
-                ackBw.Write(MSG_ACK);
-                ackBw.Write(seq);
-                SendRaw(from, ackMs.ToArray());
+                var ack = new byte[5];
+                ack[0] = MSG_ACK;
+                BitConverter.TryWriteBytes(ack.AsSpan(1, 4), seq);
+                SendRaw(from, ack);
             }
+
+            var msg = new NetworkMessage(peerId, channel, payload, delivery);
 
             lock (_lock)
             {
-                _incomingQueue.Enqueue(new NetworkMessage(peerId, channel, payload, delivery));
+                if (delivery == DeliveryMode.Unreliable)
+                {
+                    _incomingQueue.Enqueue(msg);
+                    return;
+                }
+
+                var rel = GetOrCreateReliabilityState(peerId);
+                if (delivery == DeliveryMode.ReliableUnordered)
+                {
+                    if (!rel.RecentUnorderedSet.Add(seq))
+                        return; // Duplicate
+
+                    rel.RecentUnorderedOrder.Enqueue(seq);
+                    while (rel.RecentUnorderedOrder.Count > MaxRecentUnordered)
+                        rel.RecentUnorderedSet.Remove(rel.RecentUnorderedOrder.Dequeue());
+
+                    _incomingQueue.Enqueue(msg);
+                    return;
+                }
+
+                // DeliveryMode.ReliableOrdered: deduplicate and deliver strictly in sequence order.
+                if (seq < rel.ExpectedOrderedSeq)
+                    return; // Duplicate of already-delivered packet
+
+                if (seq == rel.ExpectedOrderedSeq)
+                {
+                    _incomingQueue.Enqueue(msg);
+                    rel.ExpectedOrderedSeq++;
+                    while (rel.OrderedBuffer.TryGetValue(rel.ExpectedOrderedSeq, out var buffered))
+                    {
+                        rel.OrderedBuffer.Remove(rel.ExpectedOrderedSeq);
+                        _incomingQueue.Enqueue(buffered);
+                        rel.ExpectedOrderedSeq++;
+                    }
+                    return;
+                }
+
+                // Out-of-order future packet: buffer within sliding window
+                if (seq - rel.ExpectedOrderedSeq < MaxReorderBuffer && !rel.OrderedBuffer.ContainsKey(seq))
+                    rel.OrderedBuffer[seq] = msg;
             }
         }
 
-        private void HandleAck(byte[] data)
+        private void HandleAck(IPEndPoint from, byte[] data)
         {
             if (data.Length < 5) return;
+            int peerId = FindPeerByEndPoint(from);
+            if (peerId < 0) return;
             uint seq = BitConverter.ToUInt32(data, 1);
             lock (_pendingAcks)
-                _pendingAcks.Remove(seq);
+                _pendingAcks.Remove((peerId, seq));
         }
 
         private void HandleDisconnect(IPEndPoint from)
@@ -440,40 +602,137 @@ namespace Game_Engine.Core.Networking
             {
                 peer.State = ConnectionState.Disconnected;
                 _peers.Remove(peerId);
+                ClearPeerReliability(peerId);
                 OnPeerDisconnected?.Invoke(peer, "Remote disconnect");
                 Log.Info($"[Network] Peer {peerId} disconnected.");
             }
         }
 
-        private void HandlePong(IPEndPoint from)
+        private void HandlePing(IPEndPoint from, byte[] data)
+        {
+            if (data.Length >= 9)
+            {
+                var pong = new byte[9];
+                pong[0] = MSG_PONG;
+                Buffer.BlockCopy(data, 1, pong, 1, 8);
+                SendRaw(from, pong);
+            }
+            else
+            {
+                SendRaw(from, new[] { MSG_PONG });
+            }
+        }
+
+        private void HandlePong(IPEndPoint from, byte[] data)
         {
             int peerId = FindPeerByEndPoint(from);
-            if (_peers.TryGetValue(peerId, out var peer))
+            if (peerId < 0 || !_peers.TryGetValue(peerId, out var peer))
+                return;
+
+            var now = DateTime.UtcNow;
+            if (data.Length >= 9)
             {
-                peer.Latency = (DateTime.UtcNow - peer.ConnectedAt).TotalMilliseconds;
+                long sentTicks = BitConverter.ToInt64(data, 1);
+                if (sentTicks > 0 && sentTicks <= now.Ticks)
+                {
+                    peer.Latency = (now - new DateTime(sentTicks, DateTimeKind.Utc)).TotalMilliseconds;
+                    return;
+                }
+            }
+
+            if (peer.LastPingSentUtc.HasValue)
+            {
+                double rtt = (now - peer.LastPingSentUtc.Value).TotalMilliseconds;
+                if (rtt >= 0)
+                    peer.Latency = rtt;
             }
         }
 
         private void RetryPending()
         {
+            List<(IPEndPoint target, byte[] data)>? toResend = null;
+            var now = DateTime.UtcNow;
+
             lock (_pendingAcks)
             {
-                var toRetry = new List<uint>();
-                foreach (var (seq, info) in _pendingAcks)
+                if (_pendingAcks.Count == 0) return;
+
+                List<(int peerId, uint seq)>? toGiveUp = null;
+                List<((int peerId, uint seq) key, PendingAck updated)>? toUpdate = null;
+
+                foreach (var (key, info) in _pendingAcks)
                 {
-                    if ((DateTime.UtcNow - info.sentTime).TotalMilliseconds > 200) // 200ms retry
+                    if ((now - info.SentTimeUtc).TotalMilliseconds < RetryIntervalMs)
+                        continue;
+
+                    if (info.Retries >= MaxRetryAttempts || !_peers.ContainsKey(info.PeerId))
                     {
-                        if (info.retries >= 5)
-                        {
-                            toRetry.Add(seq); // Give up after 5 retries
-                            continue;
-                        }
-                        // Retry would need the original endpoint — simplified here
-                        _pendingAcks[seq] = (info.data, DateTime.UtcNow, info.retries + 1);
+                        toGiveUp ??= new List<(int, uint)>();
+                        toGiveUp.Add(key);
+                        continue;
+                    }
+
+                    toResend ??= new List<(IPEndPoint, byte[])>();
+                    toResend.Add((info.Target, info.Data));
+
+                    toUpdate ??= new List<((int, uint), PendingAck)>();
+                    toUpdate.Add((key, new PendingAck(info.Target, info.PeerId, info.Data, now, info.Retries + 1)));
+                }
+
+                if (toUpdate != null)
+                {
+                    foreach (var (key, updated) in toUpdate)
+                        _pendingAcks[key] = updated;
+                }
+
+                if (toGiveUp != null)
+                {
+                    foreach (var key in toGiveUp)
+                    {
+                        _pendingAcks.Remove(key);
+                        Log.Warning($"[Network] Reliable packet seq={key.seq} to peer {key.peerId} dropped after {MaxRetryAttempts} retries.");
                     }
                 }
-                foreach (var seq in toRetry)
-                    _pendingAcks.Remove(seq);
+            }
+
+            if (toResend != null)
+            {
+                foreach (var (target, packet) in toResend)
+                    SendRaw(target, packet);
+            }
+        }
+
+        private PeerReliabilityState GetOrCreateReliabilityState(int peerId)
+        {
+            if (!_peerReliability.TryGetValue(peerId, out var state))
+            {
+                state = new PeerReliabilityState();
+                _peerReliability[peerId] = state;
+            }
+            return state;
+        }
+
+        private void ClearPeerReliability(int peerId)
+        {
+            lock (_lock)
+                _peerReliability.Remove(peerId);
+
+            lock (_pendingAcks)
+            {
+                List<(int, uint)>? remove = null;
+                foreach (var key in _pendingAcks.Keys)
+                {
+                    if (key.peerId == peerId)
+                    {
+                        remove ??= new List<(int, uint)>();
+                        remove.Add(key);
+                    }
+                }
+                if (remove != null)
+                {
+                    foreach (var k in remove)
+                        _pendingAcks.Remove(k);
+                }
             }
         }
 
@@ -528,7 +787,13 @@ namespace Game_Engine.Core.Networking
                     foreach (var peer in _peers.Values)
                     {
                         if (peer.State == ConnectionState.Connected)
-                            try { SendRaw(peer.EndPoint, new[] { MSG_PING }); } catch { }
+                        {
+                            peer.LastPingSentUtc = now;
+                            var ping = new byte[9];
+                            ping[0] = MSG_PING;
+                            BitConverter.TryWriteBytes(ping.AsSpan(1, 8), now.Ticks);
+                            try { SendRaw(peer.EndPoint, ping); } catch { }
+                        }
                     }
                 }
 
@@ -571,6 +836,7 @@ namespace Game_Engine.Core.Networking
 
             peer.State = ConnectionState.Disconnected;
             _peers.Remove(peerId);
+            ClearPeerReliability(peerId);
             OnPeerDisconnected?.Invoke(peer, reason);
             Log.Info($"[Network] Peer {peerId} closed: {reason}");
         }

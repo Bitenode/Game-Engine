@@ -12,20 +12,46 @@ namespace Game_Engine.Core
 {
 #if XBOX_UWP
 #elif !WINDOWS
-    /// <summary>OpenAL + PCM WAV backend for Linux/macOS/Android player builds.</summary>
+    /// <summary>
+    /// OpenAL + 16-bit PCM WAV backend for Linux/macOS/Android player builds.
+    /// Honors <see cref="AudioMixer"/> group volume/mute; non-WAV formats and DSP effects/reverb zones are not supported.
+    /// </summary>
     public static class AudioBackend
     {
         private static readonly List<WeakReference<AudioHandle>> s_activeHandles = new();
+        private static readonly List<AudioHandle> s_oneShots = new();
         static bool s_available = true;
 
         public static string? ResolveAudioPath(string filePath) => SharedAudioPaths.Resolve(filePath);
 
+        private static void ReapFinishedOneShots()
+        {
+            lock (s_oneShots)
+            {
+                for (int i = s_oneShots.Count - 1; i >= 0; i--)
+                {
+                    if (!s_oneShots[i].IsPlaying)
+                    {
+                        try { s_oneShots[i].Dispose(); } catch { }
+                        s_oneShots.RemoveAt(i);
+                    }
+                }
+            }
+        }
+
         public static AudioHandle? Play(string filePath, float volume, float pitch, bool loop, string? mixerGroup = null)
         {
             if (!s_available) return null;
+            ReapFinishedOneShots();
+
             var abs = ResolveAudioPath(filePath);
             if (abs == null) return null;
-            if (!OpenAlAudio.TryPlay(abs, volume, pitch, loop, out var handle) || handle == null)
+
+            var targetGroup = string.IsNullOrWhiteSpace(mixerGroup)
+                ? AudioMixer.Master
+                : (AudioMixer.FindGroup(mixerGroup) ?? AudioMixer.Master);
+
+            if (!OpenAlAudio.TryPlay(abs, volume, pitch, loop, targetGroup, out var handle) || handle == null)
             {
                 Log.Warning($"[AudioBackend] OpenAL could not play {Path.GetFileName(abs)}");
                 return null;
@@ -35,12 +61,24 @@ namespace Game_Engine.Core
         }
 
         public static void PlayOneShot(string filePath, float volume = 1f, string? mixerGroup = null)
-            => Play(filePath, volume, 1f, false, mixerGroup);
+        {
+            var handle = Play(filePath, volume, 1f, false, mixerGroup);
+            if (handle != null)
+            {
+                lock (s_oneShots) s_oneShots.Add(handle);
+            }
+        }
 
         public static void ClearCache() => AudioClipCache.ClearCache();
 
         public static void StopAll()
         {
+            lock (s_oneShots)
+            {
+                foreach (var h in s_oneShots)
+                    try { h.Stop(); } catch { }
+                s_oneShots.Clear();
+            }
             lock (s_activeHandles)
             {
                 foreach (var w in s_activeHandles)
@@ -62,33 +100,74 @@ namespace Game_Engine.Core
     public sealed class AudioHandle : IDisposable
     {
         readonly uint _source;
+        readonly uint _buffer;
+        readonly AudioMixerGroup? _mixerGroup;
         bool _disposed;
-        float _volume = 1f, _pan, _pitch = 1f;
+        float _volume, _pan, _pitch;
+        bool _loop;
 
-        internal AudioHandle(uint source, TimeSpan duration)
+        internal AudioHandle(
+            uint source,
+            uint buffer,
+            TimeSpan duration,
+            float volume,
+            float pitch,
+            bool loop,
+            AudioMixerGroup? mixerGroup)
         {
             _source = source;
+            _buffer = buffer;
             Duration = duration;
+            _volume = volume;
+            _pitch = pitch;
+            _loop = loop;
+            _mixerGroup = mixerGroup;
         }
 
         public bool IsPlaying => !_disposed && OpenAlAudio.IsPlaying(_source);
         public TimeSpan Duration { get; }
+        public string? MixerGroup => _mixerGroup?.Name;
+
         public float Volume
         {
             get => _volume;
-            set { _volume = value; if (!_disposed) OpenAlAudio.SetGain(_source, value); }
+            set
+            {
+                _volume = value;
+                if (!_disposed)
+                {
+                    float eff = value * (_mixerGroup?.EffectiveVolume ?? AudioMixer.Master.EffectiveVolume);
+                    OpenAlAudio.SetGain(_source, eff);
+                }
+            }
         }
+
         public float Pitch
         {
             get => _pitch;
-            set => _pitch = Math.Clamp(value <= 0f ? 1f : value, 0.1f, 4f);
+            set
+            {
+                _pitch = Math.Clamp(value <= 0f ? 1f : value, 0.1f, 3f);
+                if (!_disposed) OpenAlAudio.SetPitch(_source, _pitch);
+            }
         }
-        public bool Loop { get; set; }
+
+        public bool Loop
+        {
+            get => _loop;
+            set
+            {
+                _loop = value;
+                if (!_disposed) OpenAlAudio.SetLoop(_source, value);
+            }
+        }
+
         public float Pan
         {
             get => _pan;
             set { _pan = value; if (!_disposed) OpenAlAudio.SetPan(_source, value); }
         }
+
         public void Pause() { if (!_disposed) OpenAlAudio.Pause(_source); }
         public void Resume() { if (!_disposed) OpenAlAudio.Resume(_source); }
         public void Stop() => Dispose();
@@ -96,7 +175,7 @@ namespace Game_Engine.Core
         {
             if (_disposed) return;
             _disposed = true;
-            OpenAlAudio.Stop(_source);
+            OpenAlAudio.Stop(_source, _buffer);
         }
     }
 #else

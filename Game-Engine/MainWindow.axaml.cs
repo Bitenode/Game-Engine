@@ -113,6 +113,9 @@ public partial class MainWindow : Window
         if (this.FindControl<MenuItem>("InputRemappingMenu") is { } settings)
             settings.Click += (_, __) => InputRemappingAsync();
 
+        if (this.FindControl<MenuItem>("MI_About") is { } aboutItem)
+            aboutItem.Click += (_, __) => ShowAboutDialogAsync();
+
         if (this.FindControl<MenuItem>("MI_ClearConsoleOnPlay") is { } ccPlay)
         {
             ccPlay.IsChecked = EditorSettings.ClearConsoleOnPlay;
@@ -357,8 +360,8 @@ public partial class MainWindow : Window
         var project = ProjectService.Current;
         var dirty = SceneService.IsDirty && project is not null;
         var core = project is { } p
-            ? $"{p.Name} — Game Engine"
-            : "Game Engine";
+            ? $"{p.Name} — {ProjectService.EngineDisplayName}"
+            : ProjectService.EngineDisplayName;
         var prefix = playing ? "▶ " : "";
         var dirtyMark = dirty ? "* " : "";
         Title = $"{prefix}{dirtyMark}{core}";
@@ -1636,6 +1639,66 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             CanResize = true,
             Content = root
+        };
+        ok.Click += (_, __) => dlg.Close();
+        await dlg.ShowDialog(this);
+    }
+
+    async void ShowAboutDialogAsync()
+    {
+        var ok = new Button
+        {
+            Content = "Close",
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+            MinWidth = 88,
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+
+        var logPath = FileLogger.CurrentLogFilePath;
+        var infoLines = new System.Text.StringBuilder();
+        infoLines.AppendLine($"Version: {ProjectService.EngineVersion} ({ProjectService.EngineCodename})");
+        infoLines.AppendLine($"Runtime: .NET {Environment.Version}");
+        infoLines.AppendLine("License: MIT (Copyright (c) 2025 Bitenode)");
+        if (!string.IsNullOrWhiteSpace(logPath))
+            infoLines.AppendLine($"Log File: {logPath}");
+
+        var body = new StackPanel
+        {
+            Margin = new Thickness(20),
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = ProjectService.EngineDisplayName,
+                    FontSize = 20,
+                    FontWeight = FontWeight.SemiBold
+                },
+                new TextBlock
+                {
+                    Text = "3D Game Engine & Editor",
+                    Opacity = 0.75,
+                    FontSize = 13
+                },
+                new Separator { Margin = new Thickness(0, 6) },
+                new TextBlock
+                {
+                    Text = infoLines.ToString().TrimEnd(),
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 12.5
+                },
+                ok
+            }
+        };
+
+        var dlg = new Window
+        {
+            Width = 440,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            Title = $"About {ProjectService.EngineDisplayName}",
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = body
         };
         ok.Click += (_, __) => dlg.Close();
         await dlg.ShowDialog(this);

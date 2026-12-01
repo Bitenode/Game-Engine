@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Game_Engine.MainWindow"
-        Title="Game Engine" Width="1400" Height="900">
+        Title="Engine 1.0 Orrery" Width="1400" Height="900">
 	<Window.Styles>
 		<!-- Top Menu Bar: top-level MenuItems -->
 		<Style Selector="Menu#MainMenu">
@@ -167,7 +167,7 @@
 									  StrokeJoin="Round"/>
 							</Canvas>
 						</Viewbox>
-						<TextBlock Text="Game Engine"
+						<TextBlock Text="Engine 1.0 Orrery"
 								   FontSize="12.5"
 								   FontWeight="SemiBold"
 								   Foreground="{DynamicResource SystemControlForegroundBaseHighBrush}"
@@ -261,6 +261,10 @@
 						<MenuItem Header="Clear Console on Play" x:Name="MI_ClearConsoleOnPlay" ToggleType="CheckBox"/>
 						<MenuItem Header="Script editor: line numbers" x:Name="MI_ScriptLineNumbers" ToggleType="CheckBox"/>
 						<MenuItem Header="Script editor: word wrap" x:Name="MI_ScriptWordWrap" ToggleType="CheckBox"/>
+					</MenuItem>
+
+					<MenuItem Header="_Help" x:Name="MI_HelpRoot">
+						<MenuItem Header="_About Engine 1.0 Orrery..." x:Name="MI_About"/>
 					</MenuItem>
 				</Menu>
 

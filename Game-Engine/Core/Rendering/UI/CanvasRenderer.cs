@@ -32,6 +32,9 @@ namespace Game_Engine.Core.Rendering.UI
         private readonly List<UIVertex> _vertices = new(1024);
         private readonly List<uint> _indices = new(2048);
         private readonly List<DrawBatch> _batches = new(32);
+        private readonly List<Canvas> _sortedCanvases = new(8);
+        private int _vboCapacityBytes;
+        private int _eboCapacityBytes;
 
         /// <summary>Per-vertex layout: pos(2) + uv(2) + color(4) = 32 bytes.</summary>
         [StructLayout(LayoutKind.Sequential)]
@@ -117,13 +120,18 @@ namespace Game_Engine.Core.Rendering.UI
         {
             if (Canvas.All.Count == 0) return;
 
-            // Sort canvases by SortOrder (low to high)
-            var sorted = Canvas.All
-                .Where(c => c.IsActiveAndEnabled && c.RenderMode == CanvasRenderMode.ScreenSpaceOverlay)
-                .OrderBy(c => c.SortOrder)
-                .ToList();
-
-            if (sorted.Count == 0) return;
+            // Sort canvases by SortOrder (low to high) without per-frame LINQ allocations
+            _sortedCanvases.Clear();
+            var allCanvases = Canvas.All;
+            for (int i = 0; i < allCanvases.Count; i++)
+            {
+                var c = allCanvases[i];
+                if (c.IsActiveAndEnabled && c.RenderMode == CanvasRenderMode.ScreenSpaceOverlay)
+                    _sortedCanvases.Add(c);
+            }
+            if (_sortedCanvases.Count == 0) return;
+            if (_sortedCanvases.Count > 1)
+                _sortedCanvases.Sort((a, b) => a.SortOrder.CompareTo(b.SortOrder));
 
             // Orthographic projection: (0,0) = bottom-left, (viewportW, viewportH) = top-right
             var proj = SN.Matrix4x4.CreateOrthographicOffCenter(
@@ -135,8 +143,9 @@ namespace Game_Engine.Core.Rendering.UI
             _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
             _gl.Disable(EnableCap.CullFace);
 
-            foreach (var canvas in sorted)
+            for (int i = 0; i < _sortedCanvases.Count; i++)
             {
+                var canvas = _sortedCanvases[i];
                 var canvasRect = canvas.GetCanvasRect(viewportWidth, viewportHeight);
                 float scaleFactor = canvas.GetScaleFactor(viewportWidth, viewportHeight);
 
@@ -233,7 +242,19 @@ namespace Game_Engine.Core.Rendering.UI
 
         private void EmitElement(UIElement element, in RectTransform.Rect canvasRect, ResourceCache cache)
         {
-            var rt = element.gameObject?.Behaviors.OfType<RectTransform>().FirstOrDefault();
+            RectTransform? rt = null;
+            var behaviors = element.gameObject?.Behaviors;
+            if (behaviors != null)
+            {
+                for (int i = 0; i < behaviors.Count; i++)
+                {
+                    if (behaviors[i] is RectTransform found)
+                    {
+                        rt = found;
+                        break;
+                    }
+                }
+            }
             if (rt == null) return;
 
             var rect = rt.GetWorldRect(in canvasRect);
@@ -342,25 +363,33 @@ namespace Game_Engine.Core.Rendering.UI
             _gl.VertexAttribDivisor(1, 0);
             _gl.VertexAttribDivisor(2, 0);
             _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
+            int vertBytes = _vertices.Count * Marshal.SizeOf<UIVertex>();
             unsafe
             {
                 fixed (UIVertex* ptr = CollectionsMarshal.AsSpan(_vertices))
                 {
-                    _gl.BufferData(BufferTargetARB.ArrayBuffer,
-                        (nuint)(_vertices.Count * Marshal.SizeOf<UIVertex>()),
-                        ptr, BufferUsageARB.StreamDraw);
+                    if (vertBytes > _vboCapacityBytes)
+                    {
+                        _vboCapacityBytes = Math.Max(vertBytes, _vboCapacityBytes * 2);
+                        _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)_vboCapacityBytes, null, BufferUsageARB.StreamDraw);
+                    }
+                    _gl.BufferSubData(BufferTargetARB.ArrayBuffer, 0, (nuint)vertBytes, ptr);
                 }
             }
 
             // Upload index data
             _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, _ebo);
+            int idxBytes = _indices.Count * sizeof(uint);
             unsafe
             {
                 fixed (uint* ptr = CollectionsMarshal.AsSpan(_indices))
                 {
-                    _gl.BufferData(BufferTargetARB.ElementArrayBuffer,
-                        (nuint)(_indices.Count * sizeof(uint)),
-                        ptr, BufferUsageARB.StreamDraw);
+                    if (idxBytes > _eboCapacityBytes)
+                    {
+                        _eboCapacityBytes = Math.Max(idxBytes, _eboCapacityBytes * 2);
+                        _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)_eboCapacityBytes, null, BufferUsageARB.StreamDraw);
+                    }
+                    _gl.BufferSubData(BufferTargetARB.ElementArrayBuffer, 0, (nuint)idxBytes, ptr);
                 }
             }
 

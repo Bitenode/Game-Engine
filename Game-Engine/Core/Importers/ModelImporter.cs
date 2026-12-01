@@ -596,7 +596,10 @@ namespace Game_Engine.Core.Importers
 
                                 return (tex, File.Exists(savePath) ? Path.GetFullPath(savePath) : null);
                             }
-                            catch { /* ignore */ }
+                            catch (Exception ex)
+                            {
+                                Log.Warning($"[ModelImporter] Failed to decode embedded texture '{slot.FilePath}': {ex.Message}");
+                            }
                         }
                     }
                 }
@@ -610,7 +613,10 @@ namespace Game_Engine.Core.Importers
                 if (resolved != null)
                 {
                     try { return (Texture2D.FromFile(resolved), resolved); }
-                    catch { /* ignore */ }
+                    catch (Exception ex)
+                    {
+                        Log.Warning($"[ModelImporter] Failed to load texture '{resolved}': {ex.Message}");
+                    }
                 }
 
                 Log.Warning($"[ModelImporter] External texture not found: '{slot.FilePath}' (model dir: {dir})");
