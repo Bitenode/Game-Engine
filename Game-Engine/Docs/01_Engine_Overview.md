@@ -76,7 +76,8 @@ Game-Engine/
 │   │   │   ├── PlanetTerrain.cs # Cube-sphere planet: height cubemap crust + crust-band caves
 │   │   │   ├── PlanetAtmosphere.cs # Per-planet atmosphere / clouds / day-night
 │   │   │   ├── PlanetVegetationSystem.cs # Biome vegetation streaming
-│   │   │   ├── PlanetWeatherController.cs # Biome-blended weather
+│   │   │   ├── PlanetWeatherController.cs # Biome-blended weather + BiomeWeatherRuntime snow/wetness
+│   │   │   ├── BiomeWeatherRuntime.cs # Static snow/wetness snapshot for terrain/vegetation shaders
 │   │   │   ├── PlanetLifeStreaming.cs # Face/UV cell keys + fauna/vein recipe bind
 │   │   │   ├── PlanetFloraSpawner.cs # Unique imported-mesh cap for trees
 │   │   │   ├── PlanetScatterRenderer.cs # Instanced rock/grass buffer hook

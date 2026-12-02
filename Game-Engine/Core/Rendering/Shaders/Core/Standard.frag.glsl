@@ -198,7 +198,9 @@ void main()
         float amb = max(0.02, uAmbient) * mix(1.0, 0.72, clouds);
         litAlbedo *= mix(1.0, 0.82, wet);
         litAlbedo = mix(litAlbedo, litAlbedo * vec3(0.86, 0.92, 0.96), wet * 0.35);
-        litAlbedo = mix(litAlbedo, vec3(0.86, 0.89, 0.93), snow * mix(0.18, 0.42, card));
+        float snowMix = snow * mix(0.55, 0.92, card);
+        vec3 snowColor = vec3(0.93, 0.96, 0.99);
+        litAlbedo = mix(litAlbedo, snowColor, snowMix);
         float aoLit = mix(0.62, 1.0, aoFactor);
         float ambShadow = mix(0.42, 1.0, shadow);
         float night = clamp(uSunIntensity, 0.0, 1.0);
@@ -212,6 +214,7 @@ void main()
             direct += specOnly * wet * 0.65 * shadow * specMask;
         }
         color = (litAlbedo * (amb * ambShadow) + direct) * aoLit;
+        color = mix(color, max(color, snowColor * 0.18), snowMix * 0.9);
     }
     else
     {

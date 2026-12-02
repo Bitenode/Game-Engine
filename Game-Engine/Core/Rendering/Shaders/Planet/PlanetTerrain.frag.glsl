@@ -309,10 +309,12 @@ void main()
     }
 
     float distFromCenter = length(vWorldPos - uPlanetCenter);
-    float outdoor = smoothstep(uPlanetRadius - 2.0, uPlanetRadius, distFromCenter);
+    // Only deep interiors/caves kill weather. The old ±2m crust band zeroed snow on
+    // almost all temperate hills below the max radius peak.
+    float outdoor = smoothstep(uPlanetRadius - 160.0, uPlanetRadius - 48.0, distFromCenter);
     float interior = 1.0 - outdoor;
     float weatherOn = clamp(uWeatherEnabled, 0.0, 1.0) * outdoor;
-    float groundFlat = smoothstep(0.48, 0.82, slope);
+    float groundFlat = smoothstep(0.28, 0.72, slope);
     float wetAmt = clamp(uWetness, 0.0, 1.0) * weatherOn;
     float snowAmt = clamp(uSnowCoverage, 0.0, 1.0) * weatherOn;
     float wetSheen = wetAmt * groundFlat * (1.0 - snowAmt);
@@ -331,6 +333,11 @@ void main()
     }
     finalColor *= mix(vec3(1.0), vec3(0.86, 0.90, 0.93), wetSheen * 0.28);
     finalColor *= mix(vec3(1.0), vec3(0.72, 0.80, 0.85), puddle * 0.30);
+
+    // Snow replaces albedo before lighting so night/fog still reads as white cover.
+    float snowMask = snowAmt * mix(0.55, 1.0, groundFlat) * mix(0.75, 1.0, nDetail);
+    vec3 snowColor = vec3(0.93, 0.95, 0.98);
+    finalColor = mix(finalColor, snowColor, snowMask);
 
     vec3 L = normalize(-uLightDir);
     float diffuse = max(dot(N, L), 0.0) * uDiffuseK;
@@ -356,7 +363,8 @@ void main()
 
     lit += evalAtmosphere(vWorldPos, V, radialDir);
 
-    lit = mix(lit, lit * 0.45 + vec3(0.86, 0.90, 0.94) * 0.55, snowAmt * groundFlat * mix(0.2, 0.5, nDetail));
+    // Keep a bright snow sheen even when ambient is night-dark.
+    lit = mix(lit, max(lit, snowColor * 0.22), snowMask * 0.85);
     if (uHdrOutput == 0)
         lit = lit / (lit + vec3(1.0));
     FragColor = vec4(lit, 1.0);
@@ -547,12 +555,14 @@ void main()
     else finalColor = vec3(0.5);
 
     float distFromCenter = length(vWorldPos - uPlanetCenter);
-    float interior = 1.0 - smoothstep(uPlanetRadius - 2.0, uPlanetRadius, distFromCenter);
-    float outdoor = 1.0 - interior;
+    // Only deep interiors/caves kill weather. The old ±2m crust band zeroed snow on
+    // almost all temperate hills below the max radius peak.
+    float outdoor = smoothstep(uPlanetRadius - 160.0, uPlanetRadius - 48.0, distFromCenter);
+    float interior = 1.0 - outdoor;
     float weatherOn = clamp(uWeatherEnabled, 0.0, 1.0) * outdoor;
 
     // Keep puddles off steep faces where LOD-normal changes make highlights shimmer.
-    float groundFlat = smoothstep(0.48, 0.82, slope);
+    float groundFlat = smoothstep(0.28, 0.72, slope);
     float wetAmt = clamp(uWetness, 0.0, 1.0) * weatherOn;
     float snowAmt = clamp(uSnowCoverage, 0.0, 1.0) * weatherOn;
     float nDetail = 0.5;
@@ -574,6 +584,11 @@ void main()
 
     finalColor *= mix(vec3(1.0), vec3(0.86, 0.90, 0.93), wetSheen * 0.28);
     finalColor *= mix(vec3(1.0), vec3(0.72, 0.80, 0.85), puddle * 0.30);
+
+    // Snow replaces albedo before lighting so night/fog still reads as white cover.
+    float snowMask = snowAmt * mix(0.55, 1.0, groundFlat) * mix(0.75, 1.0, nDetail);
+    vec3 snowColor = vec3(0.93, 0.95, 0.98);
+    finalColor = mix(finalColor, snowColor, snowMask);
 
     vec3 L = normalize(-uLightDir);
     float NdotL = max(dot(N, L), 0.0);
@@ -610,7 +625,8 @@ void main()
     lit += vec3(spec + fres) * shadow * ao;
     lit += skyRefCol * skyRef * shadow * ao;
     lit += evalAtmosphere(vWorldPos, V, radialDir);
-    lit = mix(lit, lit * 0.45 + vec3(0.86, 0.90, 0.94) * 0.55, snowAmt * groundFlat * mix(0.2, 0.5, nDetail));
+    // Keep a bright snow sheen even when ambient is night-dark.
+    lit = mix(lit, max(lit, snowColor * 0.22), snowMask * 0.85);
     if (uHdrOutput == 0)
         lit = lit / (lit + vec3(1.0));
 

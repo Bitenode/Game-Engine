@@ -746,13 +746,28 @@ Planet ecosystem/weather runtime is implemented with companion components on the
 | `PlanetWeatherController` | Hybrid biome-blended weather state machine (`Clear/Cloudy/Rain/Snow/Storm`) driving atmosphere/fog/wind/precipitation |
 
 Weather ↔ ground coupling:
-- `PlanetWeatherController` runs `ApplyHeldWeatherIntensities` + `PublishRuntimeWeather` **every frame** (not only on `StepWeather` ~0.3s ticks). `_cachedColdness` / `_cachedGrowthMul` refresh on weather steps; wetness/snow still track live rain between steps
+- `PlanetWeatherController` runs `ApplyHeldWeatherIntensities`, `ApplyVegetationCoupling`, and `PublishRuntimeWeather` **every frame** (not only on `StepWeather` ~0.3s ticks). `_cachedColdness`, `_cachedGrowthMul`, and `_cachedWindBias` refresh on weather steps; wetness/snow still track live precipitation between steps
+- **`Winterness`** (from graph `Season` + internal season clock) cools temperate biomes in winter so `snowChance` biomes can enter **Snow** without living only on alpine layers. Peak winter strongly prefers snow over rain when the biome supports it
 - Rain / storm **holds** `Wetness ≥ 0.9` and `RainIntensity = 1`; snow holds `SnowCoverage ≥ 0.85`. Leaving the state damps toward 0 (it no longer chases a low intensity target)
+- `BiomeWeatherRuntime.EffectiveSnowCover` = `max(SnowCoverage, active SnowIntensity)` — bind path for terrain and all vegetation draws. `SceneRenderer`, `PlanetGpuGrass`, `PlanetGpuTrees`, `PlanetWholePlanetForest`, `PlanetScatterRenderer`, and `PlanetVegetationSystem` fall back to this when a per-system cache is stale
+- `ApplyVegetationCoupling` calls `ApplyWeather` on **every** `PlanetVegetationSystem.ActiveSystems` entry each frame (not only the planet sibling on the weather controller)
 - `SceneRenderer.ResolveWeatherOverlays` also boosts terrain `uWetness` from live `RainIntensity` (`max(wetness, RainIntensity × 0.92)`) and enables overlays when `RainIntensity > 0.05`, so ground wetness appears as soon as rain starts
 - Precipitation volumes **within** `PrecipitationHeight` of the camera are always treated as visible. A FOV test treated “straight up the radial” as off-screen and killed rain in under a second
 - Vegetation vitality always updates using authored `VegetationRegrowthRate` / `VegetationDecayRate` (wetness helps growth; snow stresses plants)
-- Planet terrain shader (`PlanetTerrainFrag`) samples `uWetness` / `uSnowCoverage` / `uWeatherEnabled` for wet tint, **meter-scale FBM puddles** (`groundFlat = smoothstep(0.18, 0.58, slope)`), spec/Fresnel sheen, and sky-tinted puddle reflections — it **scales the lit texel** and never replaces grass with a flat color or hash sparkle
+- Planet terrain shader (`PlanetTerrainFrag`) samples `uWetness` / `uSnowCoverage` / `uWeatherEnabled` for wet tint, **meter-scale FBM puddles** (`groundFlat = smoothstep(0.18, 0.58, slope)`), spec/Fresnel sheen, sky-tinted puddle reflections, and **snow whitening on flat crust** — it **scales the lit texel** and never replaces grass cards with a flat color. GPU grass (`PlanetGpuGrass.frag`) and forest canopy (`PlanetForestCanopy.frag`) mix toward snow using `uSnow` from the same runtime
+- **Atmosphere lighting stability:** keep `DriveAtmosphereLighting = false` when `PlanetAtmosphere` day/night auto-adjusts sun/ambient. Weather cloud targets are **damped** slowly; fog density steps use the same damping so snow storms do not strobe terrain/grass like lightning
+- **`ForceSnowWeather`** on `PlanetWeatherController` (default **off**) forces continuous snowfall + cover regardless of seasonal selection
 - While a player is planet-submerged (`UnderwaterQuery.AnyPlayerPlanetSubmerged`), weather overlay, weather-driven land fog, and atmosphere lighting attenuation are disabled so rain does not drive the underwater post pass. Weather land fog uses a grey color and **does not** enable volumetric fog
+
+### SnowDrift (graph bake) vs runtime snow
+
+| Source | What it does | When it updates |
+|--------|----------------|-----------------|
+| **SnowDrift** node | Adds wind-biased **height** drifts above `snowLineAltitude` into compiled crust (`PlanetSurfaceUtility` / `SnowDrifts` table) | Graph **Compile & apply** on `PlanetTerrain` (re-bake to see drift depth/snowline edits) |
+| **Season** node | `SeasonPhase`, `snowLine`, growth multipliers for compile + weather sine offset | Graph compile + weather season clock |
+| **PlanetWeatherController** | Particles + `SnowCoverage` / `BiomeWeatherRuntime` frosting on terrain, GPU grass, canopy, scatter | Every Play frame |
+
+Seasonal **snowfall on green hills** needs runtime weather (`snowChance` on temperate layers + winter bias). Permanent **alpine drift piles** need a **SnowDrift** node in the graph and a fresh planet bake.
 
 ### Vegetation Profiles
 

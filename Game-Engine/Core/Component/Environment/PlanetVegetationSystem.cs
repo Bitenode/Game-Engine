@@ -891,10 +891,12 @@ public sealed class PlanetVegetationSystem : Behavior
         out float sunIntensity,
         out float atmoAmbient)
     {
-        wetness = _wetness;
-        snow = _snow;
+        // Prefer the live weather snapshot so cover still works if ApplyWeather
+        // missed a frame / pointed at a stale vegetation reference.
+        wetness = Math.Max(_wetness, BiomeWeatherRuntime.Wetness);
+        snow = Math.Max(_snow, BiomeWeatherRuntime.EffectiveSnowCover);
         rain = _rain;
-        cloudiness = _cloudiness;
+        cloudiness = Math.Max(_cloudiness, 0f);
         windMul = _windMultiplier;
         var atmo = _terrain?.Atmosphere;
         // Follow day/night exactly - do not floor into "always dusk" values.
@@ -922,14 +924,14 @@ public sealed class PlanetVegetationSystem : Behavior
             return true;
         }
 
-        wetness = 0f;
-        snow = 0f;
+        wetness = BiomeWeatherRuntime.Wetness;
+        snow = BiomeWeatherRuntime.EffectiveSnowCover;
         rain = 0f;
         cloudiness = 0f;
         windMul = 1f;
         sunIntensity = 1f;
         atmoAmbient = 0.18f;
-        return false;
+        return snow > 0.02f || wetness > 0.02f;
     }
 
     public PlanetVegetationAssetData ExportAssetData()

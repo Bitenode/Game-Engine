@@ -1103,6 +1103,19 @@ namespace Game_Engine.Views
             bool dig = props.IsLeftButtonPressed && !shift;
             bool build = props.IsRightButtonPressed || (props.IsLeftButtonPressed && shift);
             if (!dig && !build) return;
+            // Survival (and anything else) can leave DigEnabled/BuildEnabled false or disable
+            // the tool — don't carve through the Game-view pointer path anyway.
+            bool allowed = false;
+            foreach (var tool in SceneQuery.FindBehaviors<PlanetTool>())
+            {
+                if (tool == null || !tool.IsActiveAndEnabled) continue;
+                if ((dig && tool.DigEnabled) || (build && tool.BuildEnabled))
+                {
+                    allowed = true;
+                    break;
+                }
+            }
+            if (!allowed) return;
             PlanetTool.ApplyLookStroke(dig, build);
         }
 

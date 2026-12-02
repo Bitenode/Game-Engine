@@ -330,6 +330,23 @@ public static class PlanetGpuGrass
         gl.PolygonOffset(-1.5f, -1.5f);
 
         owner.GetGpuGrassEnvironment(out float wetness, out float snow, out float rain, out float cloudiness, out float windMul, out float sunIntensity, out float atmoAmbient);
+        snow = Math.Max(snow, BiomeWeatherRuntime.EffectiveSnowCover);
+        wetness = Math.Max(wetness, BiomeWeatherRuntime.Wetness);
+        // Last-resort: read the planet weather controller directly (same GO as terrain).
+        if (snow < 0.5f && owner.TerrainGameObject != null)
+        {
+            var behaviors = owner.TerrainGameObject.Behaviors;
+            for (int i = 0; i < behaviors.Count; i++)
+            {
+                if (behaviors[i] is PlanetWeatherController wx && wx.EnableWeather && wx.IsActiveAndEnabled)
+                {
+                    snow = Math.Max(snow, Math.Max(wx.SnowCoverage, wx.SnowIntensity > 0.05f ? 0.9f : 0f));
+                    wetness = Math.Max(wetness, wx.Wetness);
+                    cloudiness = Math.Max(cloudiness, wx.Cloudiness);
+                    break;
+                }
+            }
+        }
         // Breeze sway — was wind*10 (often clamped to storm max) + heavy rain kick.
         float wind = WindSystem.GetCurrentStrength() * Math.Clamp(windMul, 0.2f, 1.15f);
         float storm = rain >= 0.85f ? 1f : 0f;

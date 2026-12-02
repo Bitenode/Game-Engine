@@ -3272,9 +3272,15 @@ public sealed class PlanetTerrain : Behavior
         if (!deepUnderground && _surfaceCubemap != null)
         {
             float texel = _surfaceCubemap.TexelMeters(surfaceR);
-            float brushR = MathF.Max(localRadius, texel * 5.5f);
-            // Visible crater depth — play density caps alone are too shallow on large planets.
-            float stepMag = MathF.Max(MathF.Abs(densityDelta), MathF.Max(5f, texel * 1.5f));
+            // Play strokes stay close to the requested brush; editor keeps a stronger floor
+            // so scene-view sculpt still reads on large planets.
+            float brushR = MathF.Max(localRadius, texel * (playMode ? 1.25f : 5.5f));
+            float minVisible = playMode
+                ? Math.Clamp(localRadius * 0.45f, 0.12f, 0.45f)
+                : MathF.Max(5f, texel * 1.5f);
+            float stepMag = playMode
+                ? Math.Clamp(MathF.Abs(densityDelta), 0.08f, MathF.Max(minVisible, MathF.Abs(densityDelta)))
+                : MathF.Max(MathF.Abs(densityDelta), minVisible);
             float step = stepMag * MathF.Sign(densityDelta == 0f ? 1f : densityDelta);
 
             _surfaceCubemap.ApplyHeightBrush(localCenter, brushR, step, falloff);

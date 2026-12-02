@@ -24,6 +24,11 @@ public sealed class PlanetWeatherController : Behavior
 {
     [Persist] public bool EnableWeather { get; set; } = false;
     [Persist] public float UpdateIntervalSeconds { get; set; } = 0.3f;
+    /// <summary>
+    /// When true, locks weather to Snow so winter coverage / snowfall 
+    /// Leave off for normal seasonal weather selection.
+    /// </summary>
+    [Persist] public bool ForceSnowWeather { get; set; } = false;
     [Persist] public float StateBlendSpeed { get; set; } = 0.65f;
     [Persist] public float PrecipitationHeight { get; set; } = 12f;
     [Persist] public float PrecipitationArea { get; set; } = 20f;
@@ -64,6 +69,8 @@ public sealed class PlanetWeatherController : Behavior
     public float Cloudiness { get; private set; }
     public float Wetness { get; private set; }
     public float SnowCoverage { get; private set; }
+    /// <summary>0 = peak summer, 1 = peak winter (from SeasonPhase + season clock).</summary>
+    public float Winterness { get; private set; }
     public string DominantBiomeName { get; private set; } = "Unknown";
     public float DominantBiomeWeight { get; private set; }
 
@@ -109,6 +116,7 @@ public sealed class PlanetWeatherController : Behavior
     float _baseWindTurbulenceFrequency;
     float _cachedColdness = 0.5f;
     float _cachedGrowthMul = 1f;
+    float _cachedWindBias = 1f;
 
     public override void Awake()
     {
@@ -147,6 +155,7 @@ public sealed class PlanetWeatherController : Behavior
             Wetness = 0f;
             RainIntensity = 0f;
             BiomeWeatherRuntime.SnowCoverage = 0f;
+            BiomeWeatherRuntime.SnowIntensity = 0f;
             BiomeWeatherRuntime.Wetness = 0f;
             SetPrecipEmittersActive(false, clearParticles: true);
             return;
@@ -155,11 +164,22 @@ public sealed class PlanetWeatherController : Behavior
         if (!_effectsApplied)
             CaptureBaselines();
 
+        if (ForceSnowWeather)
+        {
+            CurrentState = PlanetWeatherState.Snow;
+            StateBlend = 1f;
+            // Keep coverage pinned every frame so vegetation/terrain cannot lag at 0.
+            SnowCoverage = Math.Max(SnowCoverage, 0.95f);
+            SnowIntensity = 1f;
+            _stateHoldUntil = Time.time + GetStateHoldDuration(PlanetWeatherState.Snow);
+        }
+
         PollPrecipitationVisibility(frameDt);
 
-        // Wetness must track live rain every frame — StepWeather only runs every ~0.3s.
+        // Wetness/snow + vegetation uniforms must track live weather every frame —
+        // StepWeather only runs on UpdateIntervalSeconds.
         ApplyHeldWeatherIntensities(frameDt, _cachedColdness, _cachedGrowthMul);
-        PublishRuntimeWeather(_cachedGrowthMul);
+        ApplyVegetationCoupling(_cachedGrowthMul, _cachedWindBias);
 
         _updateAccum += frameDt;
         if (_updateAccum >= Math.Max(0.05f, UpdateIntervalSeconds))
@@ -223,22 +243,53 @@ public sealed class PlanetWeatherController : Behavior
         _seasonT += Math.Max(0.05f, UpdateIntervalSeconds) / Math.Max(60f, cfg.SeasonLengthMinutes * 60f);
         if (_seasonT > 1f) _seasonT -= 1f;
         float seasonPhase = cfg.SeasonPhase;
-        float seasonal = 0.5f + 0.5f * MathF.Sin((_seasonT + seasonPhase) * MathF.Tau);
+        // 1 = peak summer warmth, 0 = peak winter. SeasonPhase offsets the year clock.
+        float summerFactor = 0.5f + 0.5f * MathF.Sin((_seasonT + seasonPhase) * MathF.Tau);
+        float winterness = 1f - summerFactor;
+        Winterness = winterness;
 
         float climateWet = Math.Clamp((avgRain + avgSnow * 0.5f + avgStorm) * cfg.GlobalWeatherIntensity, 0f, 1f);
-        float coldness = Math.Clamp(1f - avgTempCenter, 0f, 1f);
+        // Winter cools temperate biomes enough for snow without locking summer into permanent ice.
+        float coldness = Math.Clamp(1f - avgTempCenter + winterness * 0.38f, 0f, 1f);
         _cachedColdness = coldness;
         _cachedGrowthMul = growthMul;
+        _cachedWindBias = avgWindBias;
         float stormPreference = Math.Clamp(avgStorm * (0.55f + climateWet * 0.5f), 0f, 0.35f);
         float rainWindow = Math.Clamp(avgRain * Math.Clamp(0.55f + climateWet * 0.5f, 0.5f, 1f), 0.12f, 0.7f);
-        // Snow only in actually snowy + cold biomes. Adding coldness onto temperate rain was locking Play into snow.
-        float snowWindow = (avgSnow > 0.08f && coldness > 0.55f)
-            ? Math.Clamp(avgSnow * coldness * Math.Max(0.35f, climateWet), 0f, 0.4f)
-            : 0f;
 
-        float choice = Noise01(cfg.WeatherSeed, Time.time * 0.12f + avgTempCenter * 2.2f + seasonal * 1.1f);
+        // Summer: only naturally snowy/cold biomes. Winter: temperate biomes with any snow affinity can snow.
+        float effectiveSnow = avgSnow;
+        if (winterness > 0.42f && avgSnow >= 0.02f && avgTempCenter < 0.72f)
+            effectiveSnow = Math.Max(avgSnow, 0.05f + winterness * 0.18f);
+        if (winterness > 0.55f && avgSnow >= 0.01f && avgTempCenter < 0.65f)
+            effectiveSnow = Math.Max(effectiveSnow, 0.10f * winterness);
+
+        float snowWindow = 0f;
+        if (effectiveSnow > 0.08f && coldness > 0.48f)
+        {
+            float winterBoost = 0.55f + winterness * 0.95f;
+            snowWindow = Math.Clamp(
+                effectiveSnow * coldness * Math.Max(0.35f, climateWet) * winterBoost,
+                0f,
+                0.55f);
+        }
+
+        // Deep winter: prefer snow over rain when the biome can support it.
+        if (winterness > 0.62f && coldness > 0.5f && effectiveSnow > 0.08f)
+        {
+            rainWindow *= Math.Clamp(1f - winterness * 0.6f, 0.25f, 1f);
+            snowWindow = Math.Max(snowWindow, 0.2f + winterness * 0.22f);
+        }
+
+        float choice = Noise01(cfg.WeatherSeed, Time.time * 0.12f + avgTempCenter * 2.2f + summerFactor * 1.1f);
         PlanetWeatherState target = PlanetWeatherState.Clear;
-        if (choice < stormPreference)
+        if (ForceSnowWeather || (winterness > 0.78f && coldness > 0.55f && effectiveSnow > 0.08f
+                                 && choice < 0.72f))
+        {
+            // Peak winter (or forced): strongly lean Snow so coverage actually appears in Play.
+            target = PlanetWeatherState.Snow;
+        }
+        else if (choice < stormPreference)
             target = PlanetWeatherState.Storm;
         else if (choice < stormPreference + rainWindow)
             target = PlanetWeatherState.Rain;
@@ -248,7 +299,17 @@ public sealed class PlanetWeatherController : Behavior
             target = PlanetWeatherState.Cloudy;
 
         float now = Time.time;
-        if (now >= _stateHoldUntil && target != CurrentState)
+        if (ForceSnowWeather)
+        {
+            if (CurrentState != PlanetWeatherState.Snow)
+            {
+                CurrentState = PlanetWeatherState.Snow;
+                StateBlend = 0f;
+                SnowCoverage = Math.Max(SnowCoverage, 0.85f);
+            }
+            _stateHoldUntil = now + GetStateHoldDuration(PlanetWeatherState.Snow);
+        }
+        else if (now >= _stateHoldUntil && target != CurrentState)
         {
             CurrentState = target;
             _stateHoldUntil = now + GetStateHoldDuration(target);
@@ -303,29 +364,25 @@ public sealed class PlanetWeatherController : Behavior
         _atmo.EnableClouds = _baseAtmoEnableClouds || weatherCloud > 0.05f;
         float covTarget = Math.Clamp(_baseAtmoCloudCoverage + weatherCloud * 0.55f, 0f, 0.98f);
         float denTarget = Math.Clamp(_baseAtmoCloudDensity + weatherCloud * 0.42f, 0.05f, 1.75f);
-        _atmo.CloudCoverage = Damp(_atmo.CloudCoverage, covTarget, 2.2f, Math.Max(UpdateIntervalSeconds, 0.05f));
-        _atmo.CloudDensity = Damp(_atmo.CloudDensity, denTarget, 2.0f, Math.Max(UpdateIntervalSeconds, 0.05f));
+        // Slow cloud damping — fast steps looked like strobing when paired with day/night.
+        float cloudDt = Math.Max(UpdateIntervalSeconds, 0.05f);
+        _atmo.CloudCoverage = Damp(_atmo.CloudCoverage, covTarget, 0.85f, cloudDt);
+        _atmo.CloudDensity = Damp(_atmo.CloudDensity, denTarget, 0.75f, cloudDt);
         _atmo.CloudSpeed = Math.Clamp(_baseAtmoCloudSpeed + precip * 0.035f, 0.005f, 0.16f);
 
-        if (DriveAtmosphereLighting && !submerged)
+        // Day/night owns SunIntensity/Ambient every frame. Writing them here caused
+        // lightning-like flicker (weather step snaps/damps, then day-night overwrites).
+        bool dayNightOwnsLighting = _atmo.EnableDayNightCycle
+            && (_atmo.AutoAdjustSunIntensity || _atmo.AutoAdjustAmbient);
+        if (DriveAtmosphereLighting && !submerged && !dayNightOwnsLighting)
         {
-            // Keep cloud cover from crushing scene brightness: mild sun attenuation + slight sky fill boost.
             float sunMul = 1f - (weatherCloud * 0.35f + precip * 0.12f) * lightInf;
             float sunTarget = Math.Clamp(_baseAtmoSunIntensity * sunMul, _baseAtmoSunIntensity * 0.45f, _baseAtmoSunIntensity * 1.05f);
             float ambientTarget = Math.Clamp(_baseAtmoAmbient + weatherCloud * 0.03f * lightInf, 0.08f, 0.40f);
-            _atmo.SunIntensity = Damp(_atmo.SunIntensity, sunTarget, 2.0f, Math.Max(UpdateIntervalSeconds, 0.05f));
-            _atmo.Ambient = Damp(_atmo.Ambient, ambientTarget, 2.2f, Math.Max(UpdateIntervalSeconds, 0.05f));
+            _atmo.SunIntensity = Damp(_atmo.SunIntensity, sunTarget, 1.2f, cloudDt);
+            _atmo.Ambient = Damp(_atmo.Ambient, ambientTarget, 1.2f, cloudDt);
         }
-        else if (submerged && DriveAtmosphereLighting)
-        {
-            _atmo.SunIntensity = _baseAtmoSunIntensity;
-            _atmo.Ambient = _baseAtmoAmbient;
-        }
-        else
-        {
-            _atmo.SunIntensity = _baseAtmoSunIntensity;
-            _atmo.Ambient = _baseAtmoAmbient;
-        }
+        // else: leave SunIntensity/Ambient alone (day/night or authoring values).
         _effectsApplied = true;
     }
 
@@ -367,9 +424,13 @@ public sealed class PlanetWeatherController : Behavior
 
         _post.FogEnabled = true;
         _post.FogColor = new SN.Vector3(0.62f, 0.64f, 0.66f);
-        _post.FogDensity = Math.Clamp(0.004f + Cloudiness * 0.012f * fogBias, 0.0005f, 0.04f);
+        float fogDt = Math.Max(UpdateIntervalSeconds, 0.05f);
+        float fogTarget = Math.Clamp(0.004f + Cloudiness * 0.012f * fogBias, 0.0005f, 0.04f);
+        float fogEndTarget = 320f - Cloudiness * 90f;
+        // Damp fog instead of snapping every weather step (looked like flash strobing).
+        _post.FogDensity = Damp(_post.FogDensity, fogTarget, 0.9f, fogDt);
         _post.FogStart = 8f;
-        _post.FogEnd = 320f - Cloudiness * 90f;
+        _post.FogEnd = Damp(_post.FogEnd, fogEndTarget, 0.9f, fogDt);
         _post.VolumetricFogEnabled = false;
         _post.VolumetricFogDensity = Math.Clamp(_post.FogDensity * 0.45f, 0.0005f, 0.02f);
         _post.VolumetricFogMaxDistance = Math.Clamp(360f - Cloudiness * 100f, 120f, 360f);
@@ -669,14 +730,25 @@ public sealed class PlanetWeatherController : Behavior
 
     void ApplyVegetationCoupling(float growthMul, float windBias)
     {
-        _vegetation ??= gameObject?.Behaviors.OfType<PlanetVegetationSystem>().FirstOrDefault();
-        if (_vegetation != null)
-            _vegetation.ApplyWeather(
-                Wetness,
-                SnowCoverage,
-                Math.Clamp(windBias, 0.45f, 1.15f),
-                Math.Max(RainIntensity, CurrentState == PlanetWeatherState.Storm ? 1f : 0f),
-                Cloudiness);
+        float windMul = Math.Clamp(windBias, 0.45f, 1.15f);
+        float rain = Math.Max(RainIntensity, CurrentState == PlanetWeatherState.Storm ? 1f : 0f);
+        // Cover must reach every active vegetation system — a stale _vegetation
+        // reference left GPU grass/trees at uSnow=0 while terrain still snowed.
+        var systems = PlanetVegetationSystem.ActiveSystems;
+        bool any = false;
+        for (int i = 0; i < systems.Count; i++)
+        {
+            var veg = systems[i];
+            if (veg == null || !veg.IsActiveAndEnabled) continue;
+            veg.ApplyWeather(Wetness, SnowCoverage, windMul, rain, Cloudiness);
+            any = true;
+            _vegetation = veg;
+        }
+        if (!any)
+        {
+            _vegetation ??= gameObject?.Behaviors.OfType<PlanetVegetationSystem>().FirstOrDefault();
+            _vegetation?.ApplyWeather(Wetness, SnowCoverage, windMul, rain, Cloudiness);
+        }
 
         PublishRuntimeWeather(growthMul);
     }
@@ -685,6 +757,7 @@ public sealed class PlanetWeatherController : Behavior
     {
         BiomeWeatherRuntime.Wetness = Wetness;
         BiomeWeatherRuntime.SnowCoverage = SnowCoverage;
+        BiomeWeatherRuntime.SnowIntensity = SnowIntensity;
         BiomeWeatherRuntime.CloudTint = SN.Vector3.Lerp(new SN.Vector3(1f, 1f, 1f), new SN.Vector3(0.88f, 0.92f, 1f), Cloudiness)
             * Math.Clamp(growthMul, 0.65f, 1.4f);
     }
@@ -941,6 +1014,7 @@ public sealed class PlanetWeatherController : Behavior
 
         BiomeWeatherRuntime.Wetness = 0f;
         BiomeWeatherRuntime.SnowCoverage = 0f;
+        BiomeWeatherRuntime.SnowIntensity = 0f;
         BiomeWeatherRuntime.CloudTint = new SN.Vector3(1f, 1f, 1f);
         _effectsApplied = false;
     }

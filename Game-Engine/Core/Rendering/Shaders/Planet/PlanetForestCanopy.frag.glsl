@@ -43,11 +43,16 @@ void main()
     baseColor *= mix(1.0, 0.84, wet);
     baseColor = mix(baseColor, baseColor * vec3(0.88, 0.93, 0.97), wet * 0.25);
 
-    float snowMask = clamp(uSnow, 0.0, 1.0) * vMeta.x * smoothstep(0.35, 0.92, vMeta.y);
-    baseColor = mix(baseColor, vec3(0.86, 0.89, 0.94), snowMask);
+    float snow = clamp(uSnow, 0.0, 1.0);
+    // Heavy canopy frost + light trunk dusting — readable even under dark needles.
+    float snowMask = snow * mix(0.35, 1.0, clamp(vMeta.x, 0.0, 1.0))
+                   * mix(0.55, 1.0, smoothstep(0.0, 0.6, vMeta.y));
+    vec3 snowColor = vec3(0.94, 0.97, 1.0);
+    baseColor = mix(baseColor, snowColor, snowMask);
 
     vec3 sunTint = (dot(uLightColor, uLightColor) > 0.0001) ? uLightColor : vec3(1.0, 0.96, 0.88);
     vec3 lit = baseColor * (amb + sunTint * (uDiffuseK * diffuse * sunI));
+    lit = mix(lit, max(lit, snowColor * mix(0.16, 0.28, day)), snowMask);
 
     // Subtle specular sheen when wet on upper canopy.
     vec3 V = normalize(uCamPos - vWorldPos);

@@ -1665,9 +1665,18 @@ namespace Game_Engine.Core.Importers
             || name.Equals("Walk", StringComparison.OrdinalIgnoreCase)
             || name.Equals("Run", StringComparison.OrdinalIgnoreCase);
 
+        static bool IsOneShotState(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            return HasWord(name.ToLowerInvariant(), "die")
+                || HasWord(name.ToLowerInvariant(), "death")
+                || HasWord(name.ToLowerInvariant(), "attack")
+                || HasWord(name.ToLowerInvariant(), "bite");
+        }
+
         static readonly string[] s_looseAnimSuffixes =
         {
-            "Idle", "Walk", "Run", "Die", "Eat", "Attack", "Death", "Jump", "Swim", "Sleep"
+            "Idle", "Walk", "Run", "Die", "Eat", "Attack", "Bite", "Death", "Jump", "Swim", "Sleep"
         };
 
         /// <summary>
@@ -1726,6 +1735,12 @@ namespace Game_Engine.Core.Importers
                 return "Walk";
             if (HasWord(lower, "run") || HasWord(lower, "fly"))
                 return "Run";
+            if (HasWord(lower, "attack"))
+                return "Attack";
+            if (HasWord(lower, "bite"))
+                return "Bite";
+            if (HasWord(lower, "die") || HasWord(lower, "death"))
+                return "Die";
             foreach (var suffix in s_looseAnimSuffixes)
             {
                 if (name.EndsWith("_" + suffix, StringComparison.OrdinalIgnoreCase)
@@ -1834,7 +1849,8 @@ namespace Game_Engine.Core.Importers
                 {
                     Name = clipName,
                     Duration = duration,
-                    Loop = true
+                    // One-shots should not loop — fauna death / attack hold the last frame.
+                    Loop = !IsOneShotState(clipName)
                 };
 
                 // FBX joints are split into $AssimpFbx$ Translation / Rotation / Scaling

@@ -41,13 +41,20 @@ void main()
     float wet = clamp(uWetness, 0.0, 1.0);
     color *= mix(1.0, 0.84, wet);
     color = mix(color, color * vec3(0.88, 0.93, 0.97), wet * 0.30);
-    float snowMask = clamp(uSnow, 0.0, 1.0) * smoothstep(0.28, 1.0, vHeight);
-    color = mix(color, vec3(0.86, 0.89, 0.93), snowMask);
+
+    // Heavy frost along the whole blade so snow is unmistakable vs green summer grass.
+    float snow = clamp(uSnow, 0.0, 1.0);
+    float heightW = mix(0.65, 1.0, smoothstep(0.0, 0.55, vHeight));
+    float snowMask = snow * heightW;
+    vec3 snowColor = vec3(0.94, 0.97, 1.0);
+    color = mix(color, snowColor, snowMask);
 
     vec3 lit = color * (amb + uDiffuseK * diffuse * sunI);
+    // Night/fog floor — keep snow brighter than surrounding dark green.
+    lit = mix(lit, max(lit, snowColor * mix(0.16, 0.28, day)), snowMask);
     vec3 V = normalize(uCamPos - vWorldPos);
     vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 22.0) * wet * vHeight * 0.20;
+    float spec = pow(max(dot(N, H), 0.0), 22.0) * (wet * 0.20 + snowMask * 0.35) * vHeight;
     lit += uLightColor * sunI * spec;
 
     FragColor = vec4(lit, 1.0);

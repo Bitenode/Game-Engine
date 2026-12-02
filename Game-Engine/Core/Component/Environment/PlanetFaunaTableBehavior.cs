@@ -31,6 +31,8 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     readonly Dictionary<string, string[]> _dirFiles = new(StringComparer.OrdinalIgnoreCase);
     GameObject? _root;
     float _spawnWait;
+    /// <summary>After a kill, block refill spawns so a new animal does not pop next to the player.</summary>
+    float _killRespawnLock;
     bool _loggedIdle;
     PlanetTerrain? _terrain;
     PlanetLifeStreaming? _life;
@@ -39,6 +41,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     /// <summary>Layer the next spawn pass starts on, so one layer with no room does not hold up the rest.</summary>
     int _nextLayer;
     int _spawnPass;
+    static readonly Random s_rng = new();
 
     /// <summary>Spot searches run per spawn pass. Kept to 1 so failed searches spread smoothly across passes.</summary>
     const int MaxSpotSearchesPerPass = 1;
@@ -85,6 +88,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
 #else
         _spawnWait = 0f;
 #endif
+        _killRespawnLock = 0f;
         _loggedIdle = false;
         if (_layers.Length > 0)
             Log.Info($"[Fauna] Bound {_layers.Length} layer(s): {string.Join(", ", _layers.Select(l => l?.SpeciesId ?? "?"))}.");
@@ -152,7 +156,9 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             var animal = _herd[i];
             if (animal.Go == null || animal.Go.Parent == null)
             {
+                // Combat (or other) destroyed the host — do not instantly refill that slot.
                 _herd.RemoveAt(i);
+                ArmKillRespawnLock();
                 continue;
             }
             if (haveCam && (!CellInCameraRing(animal, camCell, camDir)
@@ -193,7 +199,8 @@ public sealed class PlanetFaunaTableBehavior : Behavior
 
         _playerSearchWait -= dt;
         _spawnWait -= dt;
-        if (_spawnWait > 0f) return;
+        _killRespawnLock = Math.Max(0f, _killRespawnLock - dt);
+        if (_spawnWait > 0f || _killRespawnLock > 0f) return;
         // A rig copy is a frame hitch. Don't stack it on a frame that is already late.
         if (dt > 0.04f)
             return;
@@ -203,6 +210,15 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         _spawnWait = 0.75f;
 #endif
         TrySpawnOne(terrain);
+    }
+
+    /// <summary>Random lockout after a kill so replacements do not appear on top of the player.</summary>
+    void ArmKillRespawnLock()
+    {
+        // Stack locks if several die quickly; each kill adds ~8–22s, capped.
+        float add = 8f + (float)s_rng.NextDouble() * 14f;
+        _killRespawnLock = Math.Min(45f, _killRespawnLock + add);
+        _spawnWait = Math.Max(_spawnWait, 1.5f);
     }
 
     void TrySpawnOne(PlanetTerrain terrain)
@@ -398,9 +414,11 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         for (int attempt = 0; attempt < 4; attempt++)
         {
             float ang = (Hash01(species, _herd.Count * 17 + attempt * 13) * 2f - 1f) * MathF.PI;
-            // Far enough to leave the shore biome the player often starts in.
+            // Keep replacements off the player's toes (was ~8 m on land — felt like instant respawn).
             float reach = aquatic ? 90f : 70f;
-            float dist = attempt == 0 ? (aquatic ? 18f : 8f) : Math.Clamp(4f + Hash01(species, 90 + attempt) * reach, 4f, reach);
+            float dist = attempt == 0
+                ? (aquatic ? 32f : 28f)
+                : Math.Clamp(22f + Hash01(species, 90 + attempt) * reach, 22f, reach);
             var tangent = Tangent(camDir, ang);
             dir = SN.Vector3.Normalize(camDir + tangent * (dist / stand));
             if (!TryReadSurface(terrain, dir, wantNote, aquatic, out var biome, out float ground, out last))
@@ -581,28 +599,128 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             DespawnAnimal(animal);
             return;
         }
+
+        // Death lock — SurvivalAnimal / combat plays Die; keep seated until the GO is destroyed.
+        if (IsDeathPose(animal.Pose) || IsDeathPose(animal.Anim?.CurrentStateName))
+        {
+            animal.Pose = "Die";
+            Seat(terrain, animal, SN.Vector3.Zero, animal.LastRadius);
+            return;
+        }
+
+        // Predators chase, strike from a hold band, then back off — never glue to the player.
+        bool predator = HasCombatAttack(animal);
+        bool chasing = false;
+        bool inStrike = false;
+        SN.Vector3 travel = SN.Vector3.Zero;
+        float knownRadius = 0f;
+        animal.CombatCd = Math.Max(0f, animal.CombatCd - dt);
+
+        if (predator && TryPlayerAnchor(terrain, terrain.GetWorldCenter(), out var playerPos))
+        {
+            float aggro = aquatic ? 22f : 16f;
+            float strike = aquatic ? 3.4f : 2.6f;
+            float hold = strike + 1.4f;      // preferred fighting distance
+            float tooClose = strike * 0.75f; // back up if closer than this
+            float dSq = SN.Vector3.DistanceSquared(animal.WorldPos, playerPos);
+            if (dSq <= aggro * aggro)
+            {
+                chasing = true;
+                float dist = MathF.Sqrt(Math.Max(1e-6f, dSq));
+                var center = terrain.GetWorldCenter();
+                float radius = animal.LastRadius > 1f ? animal.LastRadius : Math.Max(1f, terrain.SampleStandWorldRadius(animal.Dir));
+                var toPlayerFlat = playerPos - animal.WorldPos;
+                toPlayerFlat -= animal.Dir * SN.Vector3.Dot(toPlayerFlat, animal.Dir);
+                SN.Vector3 side = SN.Vector3.Zero;
+                if (toPlayerFlat.LengthSquared() > 1e-8f)
+                    side = SN.Vector3.Normalize(toPlayerFlat);
+
+                float speed = 0f;
+                if (animal.CombatCd > 0f || dist < tooClose)
+                {
+                    // Retreat / give space after a bite (or if overlapping the player).
+                    speed = -2.8f;
+                }
+                else if (dist > hold)
+                {
+                    speed = 3.2f; // close the gap
+                }
+                else
+                {
+                    // In the strike band — stand still and face the player.
+                    inStrike = true;
+                    speed = 0f;
+                }
+
+                if (speed != 0f && side.LengthSquared() > 1e-8f)
+                {
+                    var tangent = speed > 0f ? side : -side;
+                    float step = MathF.Abs(speed) * dt / Math.Max(radius, 1f);
+                    var next = SN.Vector3.Normalize(animal.Dir + tangent * step);
+                    float nextWorldR = terrain.SampleStandWorldRadius(next);
+                    bool nextWet = IsSubmerged(terrain, next, aquatic ? 0.8f : 0.35f, nextWorldR);
+                    bool blocked = aquatic ? !nextWet : nextWet;
+                    if (!blocked)
+                    {
+                        animal.Dir = next;
+                        travel = tangent;
+                        knownRadius = nextWorldR;
+                    }
+                }
+                else if (inStrike && side.LengthSquared() > 1e-8f)
+                    travel = side; // face the player without sliding into them
+
+                // Face the player while engaged.
+                if (side.LengthSquared() > 1e-8f)
+                    animal.Facing = side;
+            }
+        }
+
+        if (inStrike)
+        {
+            var anim = animal.Anim;
+            bool attacking = IsAttackPose(animal.Pose) || IsAttackPose(anim?.CurrentStateName);
+            if (!attacking)
+                PlayCombat(animal, PreferAttackState(animal));
+            else if (anim != null && anim.NormalizedTime >= 0.92f)
+            {
+                animal.Pose = "";
+                animal.CombatCd = 1.55f; // step back before the next lunge
+            }
+            Seat(terrain, animal, SN.Vector3.Zero, knownRadius > 1f ? knownRadius : animal.LastRadius);
+            return;
+        }
+
+        if (IsAttackPose(animal.Pose) || IsAttackPose(animal.Anim?.CurrentStateName))
+        {
+            var anim = animal.Anim;
+            if (anim != null && anim.NormalizedTime < 0.98f)
+            {
+                Seat(terrain, animal, SN.Vector3.Zero, animal.LastRadius);
+                return;
+            }
+            animal.Pose = "";
+            animal.CombatCd = Math.Max(animal.CombatCd, 1.1f);
+        }
+
         animal.IdleLeft -= dt;
-        bool walking = animal.IdleLeft <= 0f;
-        if (animal.IdleLeft < -4.5f)
+        bool walking = chasing || animal.IdleLeft <= 0f;
+        if (!chasing && animal.IdleLeft < -4.5f)
             animal.IdleLeft = 2f + Hash01(animal.Species, (int)(animal.Heading * 8f) & 255) * 4f;
 
-        // Stationary animals already seated on the crust need no per-frame terrain/normal queries.
         if (!walking && animal.Seated)
         {
             PlayLocomotion(animal, walking: false);
             return;
         }
 
-        SN.Vector3 travel = SN.Vector3.Zero;
-        float knownRadius = 0f;
-        if (walking)
+        if (walking && !chasing)
         {
             float radius = animal.LastRadius > 1f ? animal.LastRadius : Math.Max(1f, terrain.SampleStandWorldRadius(animal.Dir));
             var tangent = Tangent(animal.Dir, animal.Heading);
             float step = 2.6f * dt / radius;
             var next = SN.Vector3.Normalize(animal.Dir + tangent * step);
             float nextWorldR = terrain.SampleStandWorldRadius(next);
-            // Land herds turn back at the shoreline. Swimmers turn back onto land.
             bool nextWet = IsSubmerged(terrain, next, aquatic ? 0.8f : 0.35f, nextWorldR);
             bool blocked = aquatic ? !nextWet : nextWet;
             if (blocked)
@@ -617,7 +735,48 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         }
 
         Seat(terrain, animal, travel, knownRadius);
-        PlayLocomotion(animal, walking);
+        PlayLocomotion(animal, walking || chasing);
+    }
+
+    static bool HasCombatAttack(HerdAnimal animal)
+    {
+        var anim = animal.Anim;
+        if (anim == null) return false;
+        anim.EnsureBuilt();
+        return anim.States.ContainsKey("Attack") || anim.States.ContainsKey("Bite");
+    }
+
+    static string PreferAttackState(HerdAnimal animal)
+    {
+        var anim = animal.Anim;
+        if (anim == null) return "Attack";
+        anim.EnsureBuilt();
+        if (anim.States.ContainsKey("Attack")) return "Attack";
+        if (anim.States.ContainsKey("Bite")) return "Bite";
+        return "Attack";
+    }
+
+    static bool IsAttackPose(string? pose)
+        => !string.IsNullOrEmpty(pose)
+           && (pose.Equals("Attack", StringComparison.OrdinalIgnoreCase)
+               || pose.Equals("Bite", StringComparison.OrdinalIgnoreCase));
+
+    static bool IsDeathPose(string? pose)
+        => !string.IsNullOrEmpty(pose)
+           && (pose.Equals("Die", StringComparison.OrdinalIgnoreCase)
+               || pose.Equals("Death", StringComparison.OrdinalIgnoreCase));
+
+    static void PlayCombat(HerdAnimal animal, string state)
+    {
+        var anim = animal.Anim;
+        if (anim == null) return;
+        anim.EnsureBuilt();
+        if (!anim.States.ContainsKey(state)) return;
+        if (string.Equals(animal.Pose, state, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(anim.CurrentStateName, state, StringComparison.OrdinalIgnoreCase))
+            return;
+        animal.Pose = state;
+        anim.Play(state, 0.12f);
     }
 
     void Seat(PlanetTerrain terrain, HerdAnimal animal, SN.Vector3 travel, float knownWorldRadius = 0f)
@@ -657,11 +816,14 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     {
         var anim = animal.Anim;
         if (anim == null) return;
+        // Never stomp combat / death clips — SurvivalAnimal and strike AI own those poses.
+        if (IsAttackPose(animal.Pose) || IsDeathPose(animal.Pose)
+            || IsAttackPose(anim.CurrentStateName) || IsDeathPose(anim.CurrentStateName))
+            return;
         string want = walking ? "Walk" : "Idle";
         if (!anim.States.ContainsKey(want))
             want = walking ? "Run" : "Idle";
         if (!anim.States.ContainsKey(want)) return;
-        // Die and Eat are in the file list. They must not keep playing.
         if (string.Equals(animal.Pose, want, StringComparison.OrdinalIgnoreCase)) return;
         animal.Pose = want;
         anim.Play(want, 0.2f);
@@ -1639,6 +1801,8 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         public SN.Vector3 WorldPos;
         public float LastRadius;
         public bool Seated;
+        /// <summary>Seconds to keep distance after a strike so predators do not glue to the player.</summary>
+        public float CombatCd;
     }
 
     sealed class SpeciesAssets

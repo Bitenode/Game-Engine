@@ -91,10 +91,11 @@ namespace Game_Engine.Core.Physics
 
                 if (c is MeshCollider mc)
                 {
-                    // Planet chunk meshes use the heightfield. Tree trunks under the planet
-                    // root are real props and must stay in the mesh list.
+                    // Planet chunk meshes use the heightfield. Tree trunks and live fauna
+                    // under the planet root are real props and must stay in the mesh list.
                     if (mc.gameObject != null && IsUnderTerrain(mc.gameObject)
-                        && !TreeTrunk.IsOn(mc.gameObject))
+                        && !TreeTrunk.IsOn(mc.gameObject)
+                        && !IsUnderPlanetFauna(mc.gameObject))
                         continue;
                     _meshColliders.Add(mc);
                 }
@@ -174,6 +175,23 @@ namespace Game_Engine.Core.Physics
             for (var cur = go; cur != null; cur = cur.Parent)
             {
                 if (_terrainGOs.Contains(cur)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>PlanetFauna herd hosts sit under the planet but need real hit meshes.</summary>
+        public static bool IsPlanetFaunaAssociated(GameObject? go)
+        {
+            if (go == null) return false;
+            return IsUnderPlanetFauna(go);
+        }
+
+        static bool IsUnderPlanetFauna(GameObject go)
+        {
+            for (var cur = go; cur != null; cur = cur.Parent)
+            {
+                if (string.Equals(cur.Name, "PlanetFauna", System.StringComparison.OrdinalIgnoreCase))
+                    return true;
             }
             return false;
         }

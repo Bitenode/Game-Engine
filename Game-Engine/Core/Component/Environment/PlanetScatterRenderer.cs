@@ -361,11 +361,14 @@ public sealed class PlanetScatterRenderer : Behavior
         standardShader.SetInt("uHasBones", 0);
         standardShader.SetInt("uHdrOutput", hdrOutput ? 1 : 0);
         standardShader.SetInt("uDebugViewMode", debugViewMode);
-        standardShader.SetInt("uIsVegetation", 0);
+        float scatterSnow = BiomeWeatherRuntime.EffectiveSnowCover;
+        float scatterWet = BiomeWeatherRuntime.Wetness;
+        // Treat scatter props as foliage when snowing so Standard.frag applies cover.
+        standardShader.SetInt("uIsVegetation", scatterSnow > 0.02f || scatterWet > 0.02f ? 1 : 0);
         standardShader.SetFloat("uWindStrength", 0f);
         standardShader.SetFloat("uRain", 0f);
-        standardShader.SetFloat("uWetness", 0f);
-        standardShader.SetFloat("uSnow", 0f);
+        standardShader.SetFloat("uWetness", scatterWet);
+        standardShader.SetFloat("uSnow", scatterSnow);
         standardShader.SetFloat("uCloudiness", 0f);
         standardShader.SetFloat("uSunIntensity", 1f);
         standardShader.SetInt("uTransparent", 0);

@@ -2141,18 +2141,32 @@ Biome-driven runtime weather controller for planets (`Clear`, `Cloudy`, `Rain`, 
 
 Primary responsibilities:
 
-- biome-blended weather target selection and transition timing
+- biome-blended weather target selection and transition timing, including **seasonal winter** bias (`Winterness` from the graph `Season` node + an internal year clock)
 - camera-anchored precipitation with **frustum spawn** (`SetCameraFrustumSpawn` from inverted `Camera.GetViewMatrix()` + `Input.ViewportSize` aspect) and visibility polling/culling (volumes within `PrecipitationHeight` of the camera are always visible — a FOV test treated “straight up” as off-screen and killed rain)
 - precipitation renders in Game View / PlayerView **after post-processing** as a full-viewport particle overlay (avoids half-width viewport clipping from deferred SSAO/shadow passes)
 - optional driving of atmosphere, post-process fog, and wind systems (land fog/lighting **off** while `UnderwaterQuery.AnyPlayerPlanetSubmerged`)
-- weather coupling output for vegetation and the terrain shader: `ApplyHeldWeatherIntensities` + `PublishRuntimeWeather` run **every frame** (wetness tracks live rain between `StepWeather` ticks). Rain/storm holds wetness ≥ 0.9; snow holds coverage ≥ 0.85. `SceneRenderer.ResolveWeatherOverlays` also ties terrain `uWetness` to live `RainIntensity`. The terrain shader uses FBM puddles + spec/Fresnel/sky reflection on flat ground — it **tints** albedo and does not replace grass with a flat puddle/snow color
+- weather coupling output for vegetation and the terrain shader: `ApplyHeldWeatherIntensities` + `ApplyVegetationCoupling` + `PublishRuntimeWeather` run **every frame** (wetness/snow track live state between `StepWeather` ticks). Rain/storm holds wetness ≥ 0.9; snow holds coverage ≥ 0.85. `ApplyVegetationCoupling` pushes wetness/snow onto **every** entry in `PlanetVegetationSystem.ActiveSystems` so GPU grass and forest batches do not miss cover when multiple planet systems exist
+- publishes `BiomeWeatherRuntime` (`Wetness`, `SnowCoverage`, `SnowIntensity`, `CloudTint`). Render passes use `BiomeWeatherRuntime.EffectiveSnowCover` (`max(SnowCoverage, active snowfall)`) for terrain `uSnowCoverage` and vegetation `uSnow`
 
 Key toggles:
 
-- `DriveAtmosphere`
-- `DriveAtmosphereLighting` (separate from cloud controls to avoid overriding atmosphere lighting unintentionally)
-- `DrivePostProcessFog`
+- `EnableWeather` — master switch (must be on in Play)
+- `UpdateIntervalSeconds` — how often `StepWeather` re-picks targets (use **~0.3** for responsive snow; very large values make cover feel stuck)
+- `ForceSnowWeather` — inspector override: locks `Snow`, keeps snowfall on, and builds cover without waiting for seasonal rolls (default **off**)
+- `DriveAtmosphere` — cloud coverage/density/speed (damped slowly to avoid strobing)
+- `DriveAtmosphereLighting` — default **off**. When `PlanetAtmosphere.EnableDayNightCycle` owns sun/ambient (`AutoAdjustSunIntensity` or `AutoAdjustAmbient`), leave this **off** or terrain/grass will flicker (weather steps fighting day/night every frame)
+- `DrivePostProcessFog` — land fog density (also damped; uses grey tint, not volumetric fog)
 - `DriveWind`
+
+Read-only runtime (Inspector / scripts):
+
+| Property | Meaning |
+|----------|---------|
+| `Winterness` | `0` summer peak → `1` winter peak from `SeasonPhase` + season clock |
+| `SnowCoverage` | Accumulated ground/foliage cover `0..1` while snow is active |
+| `SnowIntensity` | Live flake strength while in `Snow` state |
+
+**SnowDrift vs this component:** biome graph **SnowDrift** nodes sculpt **baked crust height** (drifts above `snowLineAltitude`). `PlanetWeatherController` drives **runtime** flakes + shader cover on terrain, `PlanetGpuGrass`, `PlanetForestCanopy`, and vegetation `Standard.frag` — they are complementary; rebake the planet graph after changing SnowDrift landform params.
 
 Precipitation performance controls:
 

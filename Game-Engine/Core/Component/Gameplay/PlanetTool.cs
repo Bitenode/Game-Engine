@@ -25,6 +25,10 @@ namespace Game_Engine.Core.Component
         [Persist] public float MaxApplyRatePerSecond { get; set; } = 6f;
         [Persist] public float MaxRayDistance { get; set; } = 20000f;
         [Persist] public bool LogAdjustments { get; set; } = true;
+        /// <summary>When false, LMB/Fire1 will not dig (gamesplay can gate this to a pickaxe).</summary>
+        [Persist] public bool DigEnabled { get; set; } = true;
+        /// <summary>When false, RMB/build strokes are ignored.</summary>
+        [Persist] public bool BuildEnabled { get; set; } = true;
 
         float _applyCooldown;
         PlanetTerrain? _targetPlanet;
@@ -54,6 +58,10 @@ namespace Game_Engine.Core.Component
             foreach (var tool in SceneQuery.FindBehaviors<PlanetTool>())
             {
                 if (tool == null || !tool.IsActiveAndEnabled) continue;
+                // Honor DigEnabled / BuildEnabled — Game/Scene pointer paths used to bypass them.
+                dig = dig && tool.DigEnabled;
+                build = build && tool.BuildEnabled;
+                if (!dig && !build) return;
                 tool.TryPaintAt(worldPoint, dig, build);
                 return;
             }
@@ -65,6 +73,9 @@ namespace Game_Engine.Core.Component
             foreach (var tool in SceneQuery.FindBehaviors<PlanetTool>())
             {
                 if (tool == null || !tool.IsActiveAndEnabled) continue;
+                dig = dig && tool.DigEnabled;
+                build = build && tool.BuildEnabled;
+                if (!dig && !build) return;
                 tool.TryLookPaint(dig, build);
                 return;
             }
@@ -83,11 +94,11 @@ namespace Game_Engine.Core.Component
                 return;
 
             bool shift = GEInput.GetKey(KeyCode.LeftShift);
-            bool dig = GEInput.GetMouse(MouseButton.Left) || GEInput.GetAction("Fire1")
-                       || GEInput.GetKey(KeyCode.F);
-            bool build = GEInput.GetMouse(MouseButton.Right)
+            bool dig = DigEnabled && (GEInput.GetMouse(MouseButton.Left) || GEInput.GetAction("Fire1")
+                       || GEInput.GetKey(KeyCode.F));
+            bool build = BuildEnabled && (GEInput.GetMouse(MouseButton.Right)
                          || (GEInput.GetMouse(MouseButton.Left) && shift)
-                         || GEInput.GetKey(KeyCode.G);
+                         || GEInput.GetKey(KeyCode.G));
             if (shift && GEInput.GetKey(KeyCode.F))
                 dig = false;
             if (!dig && !build)
@@ -107,6 +118,11 @@ namespace Game_Engine.Core.Component
         void TryLookPaint(bool dig, bool build)
         {
             if (_targetPlanet == null || gameObject == null)
+                return;
+
+            dig = dig && DigEnabled;
+            build = build && BuildEnabled;
+            if (!dig && !build)
                 return;
 
             _applyCooldown -= Math.Max(0f, (float)Time.deltaTime);
@@ -147,6 +163,11 @@ namespace Game_Engine.Core.Component
             if (_targetPlanet == null || !_targetPlanet.IsActiveAndEnabled)
                 RefreshPlanetTarget();
             if (_targetPlanet == null) return;
+
+            dig = dig && DigEnabled;
+            build = build && BuildEnabled;
+            if (!dig && !build)
+                return;
 
             _applyCooldown -= Math.Max(0f, (float)Time.deltaTime);
             if (_applyCooldown > 0f) return;

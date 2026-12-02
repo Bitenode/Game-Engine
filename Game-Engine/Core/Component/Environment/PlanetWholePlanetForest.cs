@@ -675,6 +675,8 @@ public static class PlanetWholePlanetForest
             sunIntensity = Math.Clamp(atmo?.SunIntensity ?? 1f, 0.02f, 2f);
             atmoAmbient = Math.Clamp(atmo?.Ambient ?? 0.18f, 0.02f, 1f);
         }
+        snow = Math.Max(snow, BiomeWeatherRuntime.EffectiveSnowCover);
+        wetness = Math.Max(wetness, BiomeWeatherRuntime.Wetness);
 
         float wind = WindSystem.GetCurrentStrength() * Math.Clamp(windMul, 0.2f, 1.15f);
         float storm = rain >= 0.85f ? 1f : 0f;

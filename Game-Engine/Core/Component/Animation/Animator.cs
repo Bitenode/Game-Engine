@@ -268,8 +268,27 @@ namespace Game_Engine.Core.Component
         /// <summary>Current animation state name.</summary>
         public string? CurrentStateName => _currentState?.Name;
         public float StateTime { get => _stateTime; set => _stateTime = value; }
-        public float NormalizedTime => _currentState?.Clip != null && _currentState.Clip.Duration > 0
-            ? _stateTime / _currentState.Clip.Duration : 0f;
+        /// <summary>Duration of the active property or bone clip (seconds).</summary>
+        public float CurrentDuration
+        {
+            get
+            {
+                EnsureBuilt();
+                if (_currentState?.Clip != null && _currentState.Clip.Duration > 0f)
+                    return _currentState.Clip.Duration;
+                if (_currentState?.BoneClip != null && _currentState.BoneClip.Duration > 0f)
+                    return _currentState.BoneClip.Duration;
+                return 0f;
+            }
+        }
+        public float NormalizedTime
+        {
+            get
+            {
+                float d = CurrentDuration;
+                return d > 1e-5f ? _stateTime / d : 0f;
+            }
+        }
 
         /// <summary>Read-only access to the runtime states.</summary>
         public IReadOnlyDictionary<string, AnimState> States { get { EnsureBuilt(); return _states; } }

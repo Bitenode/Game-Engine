@@ -144,7 +144,8 @@ namespace Game_Engine.Core.Physics
                 if (c is Component.PlanetCollider) continue;
                 if (c is Component.MeshCollider
                     && PhysicsCache.IsTerrainAssociated(c.gameObject)
-                    && !Component.TreeTrunk.IsOn(c.gameObject))
+                    && !Component.TreeTrunk.IsOn(c.gameObject)
+                    && !PhysicsCache.IsPlanetFaunaAssociated(c.gameObject))
                     continue;
 
                 if (IsDynamicCollider(c))

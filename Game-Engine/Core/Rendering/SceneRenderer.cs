@@ -4979,18 +4979,25 @@ namespace Game_Engine.Core
                 return;
 
             var behaviors = planet.gameObject?.Behaviors;
-            if (behaviors == null)
-                return;
-
-            for (int i = 0; i < behaviors.Count; i++)
+            if (behaviors != null)
             {
-                if (behaviors[i] is not PlanetWeatherController wx || !wx.EnableWeather || !wx.IsActiveAndEnabled)
-                    continue;
-                wetness = Math.Max(wx.Wetness, wx.RainIntensity * 0.92f);
-                snowCoverage = wx.SnowCoverage;
-                weatherOn = (wetness > 0.02f || snowCoverage > 0.02f || wx.RainIntensity > 0.05f) ? 1f : 0f;
-                return;
+                for (int i = 0; i < behaviors.Count; i++)
+                {
+                    if (behaviors[i] is not PlanetWeatherController wx || !wx.EnableWeather || !wx.IsActiveAndEnabled)
+                        continue;
+                    wetness = Math.Max(wx.Wetness, wx.RainIntensity * 0.92f);
+                    snowCoverage = Math.Max(wx.SnowCoverage, BiomeWeatherRuntime.EffectiveSnowCover);
+                    if (wx.SnowIntensity > 0.05f)
+                        snowCoverage = Math.Max(snowCoverage, 0.9f);
+                    weatherOn = (wetness > 0.02f || snowCoverage > 0.02f || wx.RainIntensity > 0.05f) ? 1f : 0f;
+                    return;
+                }
             }
+
+            // Fallback when the controller isn't on the same GO as PlanetTerrain.
+            wetness = BiomeWeatherRuntime.Wetness;
+            snowCoverage = BiomeWeatherRuntime.EffectiveSnowCover;
+            weatherOn = (wetness > 0.02f || snowCoverage > 0.02f) ? 1f : 0f;
         }
 
         private static void BindBiomeTextures(GL gl, ShaderProgram shader, ResourceCache cache,

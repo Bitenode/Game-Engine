@@ -270,6 +270,22 @@ public static class PlanetGpuTrees
         owner.GetGpuGrassEnvironment(
             out float wetness, out float snow, out float rain, out float cloudiness,
             out float windMul, out float sunIntensity, out float atmoAmbient);
+        snow = Math.Max(snow, BiomeWeatherRuntime.EffectiveSnowCover);
+        wetness = Math.Max(wetness, BiomeWeatherRuntime.Wetness);
+        if (snow < 0.5f && owner.TerrainGameObject != null)
+        {
+            var behaviors = owner.TerrainGameObject.Behaviors;
+            for (int i = 0; i < behaviors.Count; i++)
+            {
+                if (behaviors[i] is PlanetWeatherController wx && wx.EnableWeather && wx.IsActiveAndEnabled)
+                {
+                    snow = Math.Max(snow, Math.Max(wx.SnowCoverage, wx.SnowIntensity > 0.05f ? 0.9f : 0f));
+                    wetness = Math.Max(wetness, wx.Wetness);
+                    cloudiness = Math.Max(cloudiness, wx.Cloudiness);
+                    break;
+                }
+            }
+        }
 
         float wind = WindSystem.GetCurrentStrength() * 0.35f * Math.Clamp(windMul, 0.35f, 1.15f);
         wind *= 1f + Math.Clamp(rain, 0f, 1f) * 0.2f;
