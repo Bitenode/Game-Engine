@@ -104,7 +104,7 @@ Illuminates the scene. Supports directional, point, and spot light types.
 - `GetWorldPosition()` — returns world-space position (accumulates parent transforms — child lights on moving objects follow correctly)
 - `GetColorRGB()` — returns normalized RGB multiplied by intensity
 
-**Directional lights** use the Transform's forward direction and cast shadows via a 4-cascade texel-snapped `CascadedShadowMap` (CSM, up to 160 world units with 10% cascade-border blend and PCF) on desktop Editor & `Engine.Player`, or a **2-cascade** CSM (up to 512² per map, ~140 world units) on Xbox UWP, with single-map fallback when CSM is unavailable.
+**Directional lights** use the Transform's forward direction and cast shadows via a 4-cascade texel-snapped `CascadedShadowMap` (CSM, up to 160 world units with 10% cascade-border blend and PCF) on desktop Editor & `Engine.Player`, or a **2-cascade** CSM (host default 384² per map, `MaxShadowDistance` 120) on Xbox UWP, with single-map fallback when CSM is unavailable.
 
 **Point lights** illuminate a sphere of influence defined by `Range`.
 

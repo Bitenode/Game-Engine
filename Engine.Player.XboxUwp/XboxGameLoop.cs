@@ -58,6 +58,7 @@ namespace Engine.Player.XboxUwp
             XboxPlayerLog.Start();
             UwpXboxLiveService.Install();
             EngineDispatcher.UseQueue(() => Thread.CurrentThread.ManagedThreadId == _ownerThreadId);
+            XboxRenderingRuntime.ApplyLaunchOverrides();
             GameRenderPipeline.PreferForward = true;
             XboxImageDecoder.Register();
 
@@ -122,9 +123,25 @@ namespace Engine.Player.XboxUwp
                 var res = new ViewRenderResources();
                 // This host is an ES 3 context. A desktop #version 330 shader makes ANGLE's
                 // HLSL compile sit inside glLinkProgram and the player never presents a frame.
-                // 512 single-map fallback + 2×512 CSM (ViewRenderResources clamps Xbox CSM ≤512).
-                // 256 was muddy next to Editor's 4×1024 cascades; stay under Dev Mode App VRAM.
-                res.Initialize(glCtx.GL, true, shadowResolution: 512, csmResolution: 512);
+                // Shadow budget (perf): 2×384 CSM + MaxShadowDistance 120 (set in ViewRenderResources)
+                // + far-cascade planet-leaf skip. 512 was a FrameProfile Shadows stall (~160 ms);
+                // 256 looked muddy vs Editor 4×1024. Clamp in ViewRenderResources still allows ≤512.
+                const int xboxShadowRes = 384;
+                res.Initialize(glCtx.GL, true, shadowResolution: xboxShadowRes, csmResolution: xboxShadowRes);
+                XboxPlayerLog.Write("Info",
+                    $"[Host] Shadow budget: 2×{xboxShadowRes} CSM, MaxShadowDistance≈120, fallback single-map {xboxShadowRes}");
+                XboxRenderingRuntime.SyncPreferForward(res);
+                string deferMode = GameRenderPipeline.PreferForward ? "forward" : "deferred";
+                if (GameRenderPipeline.PreferForward)
+                {
+                    if (XboxRenderingRuntime.DeferredShadersLinked == false)
+                        deferMode += " (deferred link failed — forward fallback)";
+                    else if (!XboxRenderingRuntime.AttemptDeferredCompile)
+                        deferMode += " (deferred compile disabled)";
+                }
+                else
+                    deferMode += " (GBuffer + DeferredLight)";
+                XboxPlayerLog.Write("Info", "[Host] Render path: " + deferMode);
                 XboxPlayerLog.Write("Info", "[Host] Render resources (shaders) ready in " + phase.ElapsedMilliseconds + " ms");
                 var frame = new PlayerFrameState { Res = res, Playing = true };
                 frame.FpsTick.Restart();

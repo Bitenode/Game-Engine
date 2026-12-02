@@ -1512,7 +1512,22 @@ namespace Game_Engine.Core
                 var cascade = csm.Cascades[i];
                 cascade.Begin(gl);
                 gl.Viewport(0, 0, (uint)cascade.Width, (uint)cascade.Height);
+#if XBOX_UWP
+                // Near cascade keeps planet crust contact shadows; far cascade skips the
+                // full GetRenderableLeaves redraw (largest Xbox Shadows FrameProfile cost).
+                bool prevSkipLeaves = SkipPlanetLeafShadows;
+                if (i > 0) SkipPlanetLeafShadows = true;
+                try
+                {
+#endif
                 RenderShadowPass(gl, depthShader, cache, csm.LightVPs[i]);
+#if XBOX_UWP
+                }
+                finally
+                {
+                    SkipPlanetLeafShadows = prevSkipLeaves;
+                }
+#endif
                 cascade.End(gl, defaultFB);
             }
         }

@@ -27,6 +27,13 @@
     <Resource Language="en-us"/>
   </Resources>
 
+  <!--
+    Application Id="App" is the UWP application identity string only.
+    Xbox Dev Mode "App type" (App vs Game resource budget) is NOT set here —
+    use Dev Home → View details → App type → Game, or Device Portal
+    "Treat UWP apps as games by default". Do not add expandedResources
+    (deprecated; Store rejects it). MicrosoftGame.config is GDK-only.
+  -->
   <Applications>
     <Application Id="App"
       Executable="Engine.Player.XboxUwp.exe"

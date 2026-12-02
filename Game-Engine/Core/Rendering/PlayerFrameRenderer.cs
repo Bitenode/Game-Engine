@@ -195,6 +195,7 @@ namespace Game_Engine.Core.Rendering
             FrameProfile.Enter(FrameProfile.Part.Scene);
             GPUTexture? finalSceneTex = null;
             GPUTexture? sceneDepthTex = null;
+            bool deferredActive = false;
             if (useDeferred)
             {
                 finalSceneTex = GameRenderPipeline.RenderDeferred(g, res, W, H,
@@ -203,29 +204,38 @@ namespace Game_Engine.Core.Rendering
                     shadowFBO, shadowVP, sunSD, lightColorNorm, light, sky,
                     skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw,
                     postSettings, fallbackPlanetSunDir, planetSkyUp, activeCsm);
-                s.SceneFbo = res.SceneFbo;
-                s.SceneW = res.SceneW;
-                s.SceneH = res.SceneH;
-                sceneDepthTex = res.SceneFbo?.DepthTexture ?? res.GBufferFbo?.DepthTexture;
-
-                FrameProfile.Enter(FrameProfile.Part.WorldUi);
-                if (res.Canvas != null && res.Cache != null)
+                if (finalSceneTex != null)
                 {
-                    var viewProj = view * proj;
-                    foreach (var wc in Component.UI.Canvas.All)
-                    {
-                        if (wc.IsActiveAndEnabled && wc.RenderMode == Component.UI.CanvasRenderMode.WorldSpace)
-                            res.Canvas.RenderWorldCanvas(wc, in viewProj, res.Cache);
-                    }
-                }
+                    deferredActive = true;
+                    s.SceneFbo = res.SceneFbo;
+                    s.SceneW = res.SceneW;
+                    s.SceneH = res.SceneH;
+                    sceneDepthTex = res.SceneFbo?.DepthTexture ?? res.GBufferFbo?.DepthTexture;
 
-                GameRenderPipeline.RunPostDeferredEffects(g, res, W, H,
-                    in view, in proj, camPos, sunSD, lightColorNorm,
-                    shadowFBO, in shadowVP, postSettings,
-                    useTaa, in invVpCurr, in prevVp, ref s.TaaResetHistory, ref finalSceneTex);
-                s.PrevViewProj = view * proj;
+                    FrameProfile.Enter(FrameProfile.Part.WorldUi);
+                    if (res.Canvas != null && res.Cache != null)
+                    {
+                        var viewProj = view * proj;
+                        foreach (var wc in Component.UI.Canvas.All)
+                        {
+                            if (wc.IsActiveAndEnabled && wc.RenderMode == Component.UI.CanvasRenderMode.WorldSpace)
+                                res.Canvas.RenderWorldCanvas(wc, in viewProj, res.Cache);
+                        }
+                    }
+
+                    GameRenderPipeline.RunPostDeferredEffects(g, res, W, H,
+                        in view, in proj, camPos, sunSD, lightColorNorm,
+                        shadowFBO, in shadowVP, postSettings,
+                        useTaa, in invVpCurr, in prevVp, ref s.TaaResetHistory, ref finalSceneTex);
+                    s.PrevViewProj = view * proj;
+                }
+                else
+                {
+                    Log.Warning("[Player] Deferred pass unavailable; forward fallback");
+                }
             }
-            else
+
+            if (!deferredActive)
             {
                 s.TaaResetHistory = true;
                 if (usePostFX)
@@ -313,7 +323,7 @@ namespace Game_Engine.Core.Rendering
                 else if (finalSceneTex == res.SsrFbo?.ColorTexture)
                     hdrInput = res.SsrFbo.IsHdr;
                 else
-                    hdrInput = (useDeferred ? res.SceneFbo?.IsHdr : s.SceneFbo?.IsHdr) == true;
+                    hdrInput = (deferredActive ? res.SceneFbo?.IsHdr : s.SceneFbo?.IsHdr) == true;
 
                 GameRenderPipeline.RunPostProcessAndPresent(g, res, (uint)fb, W, H,
                     in view, in proj, camPos, finalSceneTex, sceneDepthTex,

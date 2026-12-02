@@ -58,8 +58,11 @@ public sealed class ViewRenderResources : IDisposable
         IsES = es;
         _includeEditorShaders = includeEditorShaders;
 #if XBOX_UWP
-        _includeDeferred = false;
-        _includeVolFog = includeVolFog;
+        bool attemptDeferred = ProjectRenderingSettings.UseDeferredRendering
+                               && XboxRenderingRuntime.AttemptDeferredCompile
+                               && includeDeferred;
+        _includeDeferred = attemptDeferred;
+        _includeVolFog = includeVolFog || attemptDeferred;
         bool isXbox = true;
 #else
         _includeDeferred = includeDeferred;
@@ -84,13 +87,16 @@ public sealed class ViewRenderResources : IDisposable
         TiledLights = new TiledLightTextureSystem(g);
         Shadow = new ShadowMapGPU(g, shadowResolution, shadowResolution);
 #if XBOX_UWP
-        // Cheap 2-cascade CSM: ANGLE-safe (no deferred), ~2 MB depth, closes the muddy
-        // single-map look vs Editor without the 4×1024 desktop budget.
+        // Cheap 2-cascade CSM: keep under Dev Mode App VRAM / shadow-pass stalls.
+        // Host default is 2×384 @ MaxShadowDistance 120 (see XboxGameLoop); clamp still
+        // allows bumping back to 512 without desktop changes.
         if (csmResolution > 0)
         {
             int xboxCsmRes = Math.Clamp(csmResolution, 256, 512);
             CascadedShadow = new CascadedShadowMap(g, cascadeCount: 2, resolution: xboxCsmRes);
-            CascadedShadow.MaxShadowDistance = 140f;
+            CascadedShadow.MaxShadowDistance = 120f;
+            Game_Engine.Core.Log.Info(
+                $"[Shadows] Xbox CSM budget: 2×{xboxCsmRes}, MaxShadowDistance={CascadedShadow.MaxShadowDistance:0}, fallback single-map {shadowResolution}");
         }
 #else
         if (csmResolution > 0)
@@ -186,33 +192,62 @@ public sealed class ViewRenderResources : IDisposable
 
         if (_includeDeferred)
         {
+#if XBOX_UWP
+            bool softLink = true;
+#else
+            bool softLink = false;
+#endif
             if (logProgress) Game_Engine.Core.Log.Info("[Shader] gbuffer");
-            GBuffer = lib.GetBuiltin(ShaderSources.Paths.GBufferVert, ShaderSources.Paths.GBufferFrag);
+            var gSw = System.Diagnostics.Stopwatch.StartNew();
+            GBuffer = lib.GetBuiltin(ShaderSources.Paths.GBufferVert, ShaderSources.Paths.GBufferFrag,
+                throwOnInitialError: !softLink);
+            gSw.Stop();
+            if (logProgress) Game_Engine.Core.Log.Info($"[Shader] gbuffer done in {gSw.ElapsedMilliseconds} ms"
+                                                       + (GBuffer == null ? " (link failed)" : ""));
 
             if (logProgress) Game_Engine.Core.Log.Info("[Shader] deferred-light");
-            DeferredLight = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DeferredLightingFrag);
+            var dlSw = System.Diagnostics.Stopwatch.StartNew();
+            DeferredLight = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DeferredLightingFrag,
+                throwOnInitialError: !softLink);
+            dlSw.Stop();
+            if (logProgress) Game_Engine.Core.Log.Info($"[Shader] deferred-light done in {dlSw.ElapsedMilliseconds} ms"
+                                                         + (DeferredLight == null ? " (link failed)" : ""));
+            XboxRenderingRuntime.NoteDeferredCompileResult(GBuffer != null, DeferredLight != null);
 
-            if (logProgress) Game_Engine.Core.Log.Info("[Shader] ssao");
-            Ssao = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.SSAOFrag, throwOnInitialError: false);
-            SsaoBlur = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.SSAOBlurFrag, throwOnInitialError: false);
+            bool coreDeferred = GBuffer != null && DeferredLight != null;
+#if XBOX_UWP
+            if (!coreDeferred)
+            {
+                if (logProgress)
+                    Game_Engine.Core.Log.Info("[Shader] deferred post-stack skipped (core link failed)");
+            }
+            else
+#endif
+            {
+                if (logProgress) Game_Engine.Core.Log.Info("[Shader] ssao");
+                Ssao = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.SSAOFrag, throwOnInitialError: false);
+                SsaoBlur = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.SSAOBlurFrag, throwOnInitialError: false);
 
-            if (logProgress) Game_Engine.Core.Log.Info("[Shader] ssr");
-            Ssr = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.SSRFrag, throwOnInitialError: false);
+                if (logProgress) Game_Engine.Core.Log.Info("[Shader] ssr");
+                Ssr = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.SSRFrag, throwOnInitialError: false);
 
-            if (logProgress) Game_Engine.Core.Log.Info("[Shader] volfog");
-            VolFog = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.VolumetricFogFrag, throwOnInitialError: false);
+                if (logProgress) Game_Engine.Core.Log.Info("[Shader] volfog");
+                VolFog = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.VolumetricFogFrag, throwOnInitialError: false);
 
-            if (logProgress) Game_Engine.Core.Log.Info("[Shader] taa");
-            TaaResolve = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.TaaResolveFrag, throwOnInitialError: false);
-            DepthCopy = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DepthCopyFrag);
+                if (logProgress) Game_Engine.Core.Log.Info("[Shader] taa");
+                TaaResolve = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.TaaResolveFrag, throwOnInitialError: false);
+#if XBOX_UWP
+                DepthCopy = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DepthCopyFrag, throwOnInitialError: false);
+#else
+                DepthCopy = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DepthCopyFrag);
+#endif
+            }
         }
         else if (logProgress)
         {
 #if XBOX_UWP
-            // The Xbox player stays on the forward path. Linking deferred, SSAO, SSR,
-            // and the volumetric-fog march here sits inside ANGLE's HLSL compiler and
-            // the first frame never presents.
-            Game_Engine.Core.Log.Info("[Shader] deferred set skipped");
+            Game_Engine.Core.Log.Info("[Shader] deferred set skipped"
+                + (XboxRenderingRuntime.AttemptDeferredCompile ? " (UseDeferredRendering off?)" : " (compile disabled)"));
 #endif
         }
     }

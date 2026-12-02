@@ -485,8 +485,16 @@ namespace Game_Engine.Core.Component
             volume.Contrast = 1.06f;
             volume.Saturation = 1.1f;
 
+#if XBOX_UWP
+            // Lighter deferred-validation defaults on console only — desktop spawn stays SSAO off.
+            volume.SSAOEnabled = true;
+            volume.SSAOSamples = 12;
+            volume.SSAOIntensity = 0.85f;
+            volume.SSAORadius = 0.45f;
+#else
             volume.SSAOEnabled = false;
             volume.SSAOSamples = 8;
+#endif
 
             volume.VignetteEnabled = true;
             volume.VignetteIntensity = 0.24f;

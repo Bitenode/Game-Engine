@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using Game_Engine.Core;
 using Silk.NET.OpenGL;
 
 namespace Game_Engine.Core.Rendering.GPU;
@@ -23,6 +24,9 @@ public sealed class GPUFramebuffer : IDisposable
 
     /// <summary>Multiple color attachments for MRT (G-buffer). Null when not using MRT.</summary>
     public GPUTexture[]? ColorTextures { get; private set; }
+
+    /// <summary>Last <see cref="SetupGBuffer"/> finished with <c>GL_FRAMEBUFFER_COMPLETE</c>.</summary>
+    public bool GBufferComplete { get; private set; } = true;
 
     public GPUFramebuffer(GL gl)
     {
@@ -201,6 +205,9 @@ public sealed class GPUFramebuffer : IDisposable
     {
         Width = width;
         Height = height;
+        GBufferComplete = false;
+
+        while (_gl.GetError() != GLEnum.NoError) { }
 
         // Dispose old textures
         if (ColorTextures != null)
@@ -256,15 +263,39 @@ public sealed class GPUFramebuffer : IDisposable
         var status = _gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
         if (status != GLEnum.FramebufferComplete)
         {
+            Log.Warning($"[GPUFramebuffer] G-Buffer RGBA16F normal attachment incomplete ({status}); retrying RT1 as RGBA8");
+            while (_gl.GetError() != GLEnum.NoError) { }
+            ColorTextures[1].Dispose();
+            ColorTextures[1] = new GPUTexture(_gl);
+            ColorTextures[1].CreateColor(width, height);
+            _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+                FramebufferAttachment.ColorAttachment1,
+                TextureTarget.Texture2D, ColorTextures[1].Handle, 0);
+            status = _gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
+        }
+
+        if (status != GLEnum.FramebufferComplete)
+        {
             DepthTexture.Dispose();
             DepthTexture = new GPUTexture(_gl);
             DepthTexture.CreateDepth(width, height);
             _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+                FramebufferAttachment.DepthStencilAttachment,
+                TextureTarget.Texture2D, 0, 0);
+            _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
                 FramebufferAttachment.DepthAttachment,
                 TextureTarget.Texture2D, DepthTexture.Handle, 0);
             status = _gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
-            if (status != GLEnum.FramebufferComplete)
-                System.Diagnostics.Debug.WriteLine($"[GPUFramebuffer] G-Buffer FBO incomplete: {status}");
+        }
+
+        if (status != GLEnum.FramebufferComplete)
+        {
+            Log.Warning($"[GPUFramebuffer] G-Buffer FBO incomplete ({status})");
+            GBufferComplete = false;
+        }
+        else
+        {
+            GBufferComplete = true;
         }
     }
 

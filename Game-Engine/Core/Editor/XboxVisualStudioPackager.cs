@@ -138,18 +138,29 @@ public static class XboxVisualStudioPackager
             (msixPath != null ? $"MSIX: {msixPath}\r\n" : "") +
             "\r\n" +
             "This is a real UWP app (EntryPoint = Engine.Player.XboxUwp.App).\r\n" +
-            "It does NOT use Windows.FullTrustApplication / runFullTrust — Xbox will launch it.\r\n\r\n" +
+            "It does NOT use Windows.FullTrustApplication / runFullTrust — Xbox will launch it.\r\n" +
+            "Package.appxmanifest does NOT choose Dev Home \"App type\" (App vs Game).\r\n" +
+            "Application Id=\"App\" is only the UWP app id string — not the resource budget.\r\n\r\n" +
             "Deploy to console:\r\n" +
             "  1. Open the .sln in Visual Studio 2022\r\n" +
             "  2. Platform x64\r\n" +
             "  3. In the debug toolbar profile dropdown, select \"Remote Machine\"\r\n" +
             "     (not the old Debug property page — this is a modern single-project MSIX UWP app)\r\n" +
             "  4. Sign in a Microsoft account on the Xbox (Dev Home)\r\n" +
-            "  5. F5 / Start Debugging\r\n\r\n" +
+            "  5. Deploy / F5\r\n\r\n" +
+            "Set App type to Game (required for planet / GPU / ~5 GB budget):\r\n" +
+            "  Dev Home → My games & apps → highlight this package → View (two squares) →\r\n" +
+            "  View details → App type → Game → B to back. Prefer a console restart after.\r\n" +
+            "  One-time default for NEW deploys: Device Portal → Settings →\r\n" +
+            "  \"Treat UWP apps as games by default\" (DefaultUWPContentTypeToGame), then reboot.\r\n" +
+            "  WARNING: remove+reinstall, identity/publisher change, or alwaysReinstallApp can\r\n" +
+            "  register as App again unless that Device Portal default is on. Re-check App type.\r\n\r\n" +
             "Set the Xbox IP in Build Settings → Remote Machine (Dev Home shows it).\r\n\r\n" +
-            "If something is missing in the game, read LocalState\\player.log. It lists every asset\r\n" +
-            "or script that failed to load. On the Xbox: Device Portal → File explorer → the app's\r\n" +
-            "LocalState. On this PC: %LOCALAPPDATA%\\Packages\\<package family>\\LocalState.\r\n" +
+            "Short settled log (player.log):\r\n" +
+            "  1. Launch once, wait until FrameProfile lines appear (after shader warm-up).\r\n" +
+            "  2. Device Portal → File explorer → LocalAppData → Packages →\r\n" +
+            "     <this package family> → LocalState → download player.log\r\n" +
+            "  PC sideload: %LOCALAPPDATA%\\Packages\\<package family>\\LocalState\\player.log\r\n" +
             "The first launch compiles shaders and is slow; later launches reuse LocalCache\\Shaders.\r\n");
     }
 
@@ -414,6 +425,11 @@ $@"<?xml version=""1.0"" encoding=""utf-8""?>
     <Resource Language=""en-us""/>
   </Resources>
 
+  <!--
+    Application Id=""App"" is the UWP application identity string only.
+    Xbox Dev Mode ""App type"" (App vs Game) is set in Dev Home / Device Portal,
+    not by this manifest. Do not add expandedResources (deprecated).
+  -->
   <Applications>
     <Application Id=""App""
           Executable=""Engine.Player.XboxUwp.exe""

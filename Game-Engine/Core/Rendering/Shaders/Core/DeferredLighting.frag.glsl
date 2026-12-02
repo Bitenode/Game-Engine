@@ -23,6 +23,11 @@ uniform mat4  uInvViewProj;          // inverse(proj * view)
 
 // Directional lights (max 4; first receives cascaded shadow)
 #define MAX_DIR_LIGHTS 4
+#if defined(TARGET_XBOX)
+#define MAX_TILE_LIGHTS 12
+#else
+#define MAX_TILE_LIGHTS 32
+#endif
 uniform int   uDirLightCount;
 uniform vec3  uDirLightDirs[MAX_DIR_LIGHTS];
 uniform vec3  uDirLightColors[MAX_DIR_LIGHTS];
@@ -140,7 +145,7 @@ void main()
             min(uTilesY - 1, int(floor(vUV.y * float(uTilesY)))));
         int tid = tile.y * uTilesX + tile.x;
         int lc = int(texelFetch(uTileMeta, tile, 0).r * 255.0 + 0.001);
-        for (int k = 0; k < lc && k < 32; k++)
+        for (int k = 0; k < lc && k < MAX_TILE_LIGHTS; k++)
         {
             int li = int(texelFetch(uTileLightIdx, ivec2(k, tid), 0).r * 255.0 + 0.001);
             if (li < 0 || li >= uLocalLightCount) continue;

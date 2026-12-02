@@ -295,6 +295,16 @@ public static class GameRenderPipeline
             res.GBufferW = W; res.GBufferH = H;
         }
 
+        if (!res.GBufferFbo.GBufferComplete)
+        {
+#if XBOX_UWP
+            if (!XboxRenderingRuntime.ForceDeferredRuntime)
+                PreferForward = true;
+#endif
+            Log.Warning("[GameRenderPipeline] G-Buffer FBO incomplete; deferred pass skipped");
+            return null;
+        }
+
         res.GBufferFbo.Bind();
         g.ClearColor(0f, 0f, 0f, 0f);
         g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
@@ -319,6 +329,10 @@ public static class GameRenderPipeline
             float ssaoRadius = postSettings != null ? Math.Clamp(postSettings.SSAORadius, 0.05f, 3f) : 0.5f;
             float ssaoBias = postSettings != null ? Math.Clamp(postSettings.SSAOBias, 0.0001f, 0.2f) : 0.025f;
             int ssaoSamples = postSettings != null ? Math.Clamp(postSettings.SSAOSamples, 4, 32) : 24;
+#if XBOX_UWP
+            // Cap kernel size on console — high sample counts dominate deferred post cost.
+            ssaoSamples = Math.Min(ssaoSamples, 16);
+#endif
             float depthSig = postSettings != null ? Math.Clamp(postSettings.SSAODepthSigma, 1f, 500f) : 80f;
             SceneRenderer.RenderSSAO(g, res.Ssao, res.FsQuad, res.GBufferFbo, view, proj, W, H, ssaoRadius, ssaoBias, ssaoSamples);
             res.SsaoBlurFbo.Bind();

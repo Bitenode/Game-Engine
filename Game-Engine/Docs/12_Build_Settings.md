@@ -72,11 +72,19 @@ Desktop Bridge / FullTrust Avalonia MSIX packages **do not run on Xbox** (consol
 
 **Deploy to console:** Open in Visual Studio → platform **x64** → Target device **Remote Machine** → Authentication **Universal** → sign in a user on the Xbox → Deploy / F5.
 
-**3D on console:** the host creates an ANGLE ES 3 context on a `SwapChainPanel`. Ship **release** ANGLE (`libEGL.dll` / `libGLESv2.dll` from `vcpkg install angle:x64-uwp-rel` with a release overlay triplet—see [`Engine.Player.XboxUwp/README.md`](../../Engine.Player.XboxUwp/README.md)) plus release `z.dll` and the MSVC UWP CRT DLLs in `native/x64`. In Dev Home set the package App type to **Game** (full GPU, ~5 GB). The first screen prints `GL_VERSION` and `GL_RENDERER`. 3D play continues only when that string is OpenGL ES 3.0 on a hardware Direct3D11 renderer.
+**App type (App vs Game) — not a packaging bug:** `XboxVisualStudioPackager` writes a normal UWP `Package.appxmanifest` (`EntryPoint = Engine.Player.XboxUwp.App`, no `runFullTrust`). `Application Id="App"` is the UWP app id string only. Dev Mode **defaults new packages to App**. There is no Category / SCID / `MicrosoftGame.config` knob on this UWP path that flips Dev Home “App type” (those belong to Store / **Xbox GDK**). Set **Game** after deploy:
+
+1. Dev Home → **My games & apps** → highlight package → **View** → **View details** → **App type** → **Game**.
+2. (Recommended once) Device Portal → Settings → **Treat UWP apps as games by default**, reboot, then redeploy so new installs start as Game.
+3. **Redeploy:** same-identity incremental Deploy usually keeps Game; remove+reinstall / identity change / always-reinstall can reset to **App** — re-check View details. Do not add deprecated `expandedResources` to the manifest.
+
+Full click path + log grab: [`Engine.Player.XboxUwp/README.md`](../../Engine.Player.XboxUwp/README.md).
+
+**3D on console:** the host creates an ANGLE ES 3 context on a `SwapChainPanel`. Ship **release** ANGLE (`libEGL.dll` / `libGLESv2.dll` from `vcpkg install angle:x64-uwp-rel` with a release overlay triplet—see the Xbox UWP README) plus release `z.dll` and the MSVC UWP CRT DLLs in `native/x64`. With App type **Game** you get full GPU / ~5 GB. The first screen prints `GL_VERSION` and `GL_RENDERER`. 3D play continues only when that string is OpenGL ES 3.0 on a hardware Direct3D11 renderer.
 
 Assets are staged loose under `Data/Assets` (not a zip) by `Core/Editor/XboxContentStager.cs`. Build-time `.dds` sidecars are BC1/BC3 only and are made for material textures. Audio is WAV/MP3 via AudioGraph. Pads use `Windows.Gaming.Input`. Ogg is not decoded on the console.
 
-The player writes `LocalState\player.log` (engine log, failed asset and script loads, scene load times, and `FrameProfile` timing summaries). Check it first when a console build looks different from the editor. Linked shader binaries are cached in `LocalCache\Shaders` (keys include the ANGLE DLL stamp); only the first launch after a shader or ANGLE swap pays the full compile.
+The player writes `LocalState\player.log` (engine log, failed asset and script loads, scene load times, and `FrameProfile` timing summaries). After Deploy + Game type: launch once until `FrameProfile` lines appear, then download via Device Portal → File explorer → package `LocalState\player.log` (PC sideload: `%LOCALAPPDATA%\Packages\<family>\LocalState\player.log`). Linked shader binaries are cached in `LocalCache\Shaders` (keys include the ANGLE DLL stamp); only the first launch after a shader or ANGLE swap pays the full compile.
 
 **Limits:** Retail certification still needs ID@Xbox + GDKX. This path is a Dev Mode UWP title, not a GDK console package.
 
@@ -310,7 +318,7 @@ Desktop **Engine.Player** calls `PlayerBootstrap` from `Program.cs` / `PlayerRoo
 
 **PlayerView** (standalone build) runs the same class of work as **Game View**: render the 3D frame, then overlay UI, then pump input and networking.
 
-- **OpenGL** — forward path on Xbox UWP (`PreferForward`); heightmap terrain; **planet** terrain / atmosphere / clouds / water (`PlanetTerrain*` / `PlanetAtmosphere*` / `PlanetClouds*` / `PlanetWater*` shaders), `PlanetTerrain.RefreshLodAroundCamera`; **2×512 CSM** shadows; `PostProcessVolume` bloom/fog/grading/FXAA/**DoF**/**Volumetric Fog** (no SSAO/SSR/TAA). See [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md).
+- **OpenGL** — Xbox UWP attempts deferred when `useDeferredRendering` is true (forward fallback if link/FBO fails); heightmap terrain; **planet** terrain / atmosphere / clouds / water (`PlanetTerrain*` / `PlanetAtmosphere*` / `PlanetClouds*` / `PlanetWater*` shaders), `PlanetTerrain.RefreshLodAroundCamera`; **2×384 CSM** shadows (`MaxShadowDistance` 120); `PostProcessVolume` bloom/fog/grading/FXAA/**DoF**/**Volumetric Fog**, plus SSAO/SSR/TAA when deferred + volume enables them. See [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md).
 - **Canvas** — **`CanvasRenderer.RenderOverlays`** draws **Screen Space Overlay** canvases on top of the framebuffer
 - **Input** — **`UIEventSystem.ProcessEvents`**, viewport size, **`Input.FeedMousePosition`** on pointer move
 - **Networking** — **`NetworkManager.Update()`** when `IsActive` ([Game loop integration](09_Scene_And_Project_Management.md#game-loop-integration))
