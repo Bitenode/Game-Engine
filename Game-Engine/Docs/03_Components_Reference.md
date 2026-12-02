@@ -2031,15 +2031,27 @@ Hotbar (Canvas SortOrder=10, HotbarController, RectTransform stretch)
         └── Count (UIText)
 ```
 
-**Play mode:** keys **1–9** (and **0** if you add a 10th slot) select a slot; clicking a slot does the same. The prefab ships with five colored placeholder icons so it reads as a hotbar before you hook inventory.
+**Play mode:** keys **1–9** (and **0** if you add a 10th slot) select a slot; **LB / RB** (`HotbarPrevious` / `HotbarNext`) and **mouse wheel** cycle; clicking a slot does the same. The prefab ships with five colored placeholder icons so it reads as a hotbar before you hook inventory.
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `SlotCount` | `int` | `9` | Visible slots (1–10). Extra prefab slots are hidden. |
 | `UseNumberKeys` | `bool` | `true` | Digit / numpad select |
+| `UseCycleInput` | `bool` | `true` | LB/RB actions + mouse wheel cycle |
 | `PopulateDemoItems` | `bool` | `false` | If true, `Start` fills sample placeholder items |
 | `SelectedIndex` | `int` | `0` | Zero-based selected slot |
 | `SlotNormalColor` / `SlotSelectedColor` | `Color` | dark / blue-grey | Unselected / selected slot chrome |
+
+### HUD Crosshair (Standard Assets)
+
+Prefab **`Standard Assets/Prefabs/UI/Crosshair.prefab`** — Screen Space Overlay canvas with **`CrosshairController`**. Builds a hollow plus + optional center dot at screen center. On Xbox UWP, `HideFreePointerOnConsole` (default on) switches the host to gameplay aim mode (no free stick cursor) while the reticle is active.
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `Size` / `Thickness` / `Gap` | `float` | `28` / `3` / `6` | Arm length, bar thickness, hollow center gap |
+| `DotSize` / `ShowDot` | `float` / `bool` | `3` / `true` | Center aim dot |
+| `Visible` | `bool` | `true` | Show reticle |
+| `HideFreePointerOnConsole` | `bool` | `true` | Hide Xbox free pointer while active |
 
 **Script API:**
 ```csharp

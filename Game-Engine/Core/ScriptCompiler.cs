@@ -21,6 +21,7 @@ public static class ScriptCompiler
     /// </summary>
     static readonly HashSet<string> s_playerBundledFileNames = new(StringComparer.OrdinalIgnoreCase)
     {
+        "CrosshairController.cs",
         "HotbarController.cs",
         "MainMenuController.cs",
         "ServerHostController.cs"

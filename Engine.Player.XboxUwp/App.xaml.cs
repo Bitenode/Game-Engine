@@ -1,6 +1,8 @@
 using System;
+using Game_Engine.Core.Input;
 using Windows.ApplicationModel;
 using Windows.ApplicationModel.Activation;
+using Windows.UI.Core;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
@@ -12,10 +14,32 @@ public sealed partial class App : Application
     public App()
     {
         InitializeComponent();
-        // The main menu is hit-tested with the pointer. On Xbox the left stick moves that
-        // cursor, and A clicks. Gameplay look stays on the right stick.
+        // Menus use the free stick pointer (Auto). CrosshairController requests gameplay aim,
+        // which switches to WhenRequested so survival play uses a fixed reticle instead.
         RequiresPointerMode = ApplicationRequiresPointerMode.Auto;
+        GameplayPointer.SetFreePointerVisible = SetFreePointerVisible;
         Suspending += OnSuspending;
+    }
+
+    static void SetFreePointerVisible(bool visible)
+    {
+        try
+        {
+            Current.RequiresPointerMode = visible
+                ? ApplicationRequiresPointerMode.Auto
+                : ApplicationRequiresPointerMode.WhenRequested;
+        }
+        catch { }
+
+        try
+        {
+            var window = Window.Current?.CoreWindow;
+            if (window == null) return;
+            window.PointerCursor = visible
+                ? new CoreCursor(CoreCursorType.Arrow, 0)
+                : null;
+        }
+        catch { }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs e)

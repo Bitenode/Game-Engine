@@ -11,7 +11,8 @@ namespace Game_Engine.Core.Component.UI
     /// <summary>
     /// Bottom-of-screen item hotbar driven by Canvas UI widgets (panel, image, button, text, progress bar).
     /// Attach to the root of the Standard Assets <c>Hotbar.prefab</c> (or any matching hierarchy).
-    /// Number keys 1–9 (and 0 for slot 10) plus slot clicks change the selection.
+    /// Number keys 1–9 (and 0 for slot 10), mouse wheel, LB/RB (<c>HotbarPrevious</c>/<c>HotbarNext</c>),
+    /// and slot clicks change the selection. Designed for survival-style console play.
     /// </summary>
     [ComponentCategory("UI")]
     [Require(typeof(Canvas))]
@@ -28,6 +29,9 @@ namespace Game_Engine.Core.Component.UI
         public int SlotCount { get; set; } = 9;
 
         [Persist] public bool UseNumberKeys { get; set; } = true;
+
+        /// <summary>Cycle slots with <c>HotbarPrevious</c> / <c>HotbarNext</c> (LB / RB by default) and mouse wheel.</summary>
+        [Persist] public bool UseCycleInput { get; set; } = true;
 
         /// <summary>
         /// When true, <see cref="Start"/> fills the first five slots with colored placeholders
@@ -78,7 +82,24 @@ namespace Game_Engine.Core.Component.UI
             if (UseNumberKeys)
                 HandleNumberKeys();
 
+            if (UseCycleInput)
+                HandleCycleInput();
+
             HandlePointerClicks();
+        }
+
+        /// <summary>Select the next slot (wraps).</summary>
+        public void SelectNext()
+        {
+            if (_slots.Length == 0) return;
+            Select((_selectedIndex + 1) % _slots.Length);
+        }
+
+        /// <summary>Select the previous slot (wraps).</summary>
+        public void SelectPrevious()
+        {
+            if (_slots.Length == 0) return;
+            Select((_selectedIndex - 1 + _slots.Length) % _slots.Length);
         }
 
         public override void OnDestroy()
@@ -226,6 +247,22 @@ namespace Game_Engine.Core.Component.UI
             }
             else
                 _digitWasDown[9] = false;
+        }
+
+        void HandleCycleInput()
+        {
+            if (UIInputField.AnyFocused) return;
+
+            if (EngineInput.GetActionDown("HotbarNext")
+                || EngineInput.GetGamepadButtonDown(GamepadButton.RightShoulder))
+                SelectNext();
+            else if (EngineInput.GetActionDown("HotbarPrevious")
+                     || EngineInput.GetGamepadButtonDown(GamepadButton.LeftShoulder))
+                SelectPrevious();
+
+            float wheel = EngineInput.MouseScrollY;
+            if (wheel > 0.01f) SelectPrevious();
+            else if (wheel < -0.01f) SelectNext();
         }
 
         void HandlePointerClicks()

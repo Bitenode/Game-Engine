@@ -131,28 +131,45 @@ namespace Game_Engine.Core.Input
             };
             sAxes[mx.Name] = mx; sAxes[my.Name] = my;
 
+            // Survival / Xbox layout:
+            // LB/RB = hotbar cycle, LT/RT = use, LS click = sprint, A jump, B crouch, X interact, Y inventory.
             var jump = new ActionBinding("Jump");
             jump.Keys.Add(KeyCode.Space);
             jump.GamepadButtons.Add(GamepadButton.A);
             var sprint = new ActionBinding("Sprint");
             sprint.Keys.Add(KeyCode.LeftShift);
             sprint.GamepadButtons.Add(GamepadButton.LeftStick);
-            sprint.GamepadButtons.Add(GamepadButton.LeftShoulder);
             var fire = new ActionBinding("Fire1");
             fire.MouseButtons.Add(MouseButton.Left);
-            fire.GamepadButtons.Add(GamepadButton.RightShoulder);
             fire.GamepadButtons.Add(GamepadButton.RightTrigger);
+            var fire2 = new ActionBinding("Fire2");
+            fire2.MouseButtons.Add(MouseButton.Right);
+            fire2.GamepadButtons.Add(GamepadButton.LeftTrigger);
             var interact = new ActionBinding("Interact");
             interact.Keys.Add(KeyCode.E);
             interact.GamepadButtons.Add(GamepadButton.X);
             var crouch = new ActionBinding("Crouch");
             crouch.Keys.Add(KeyCode.LeftCtrl);
             crouch.GamepadButtons.Add(GamepadButton.B);
+            var inventory = new ActionBinding("Inventory");
+            inventory.Keys.Add(KeyCode.Tab);
+            inventory.Keys.Add(KeyCode.I);
+            inventory.GamepadButtons.Add(GamepadButton.Y);
+            var hotbarPrev = new ActionBinding("HotbarPrevious");
+            hotbarPrev.Keys.Add(KeyCode.Q);
+            hotbarPrev.GamepadButtons.Add(GamepadButton.LeftShoulder);
+            var hotbarNext = new ActionBinding("HotbarNext");
+            hotbarNext.Keys.Add(KeyCode.OemCloseBrackets);
+            hotbarNext.GamepadButtons.Add(GamepadButton.RightShoulder);
             sActions[jump.Name] = jump;
             sActions[sprint.Name] = sprint;
             sActions[fire.Name] = fire;
+            sActions[fire2.Name] = fire2;
             sActions[interact.Name] = interact;
             sActions[crouch.Name] = crouch;
+            sActions[inventory.Name] = inventory;
+            sActions[hotbarPrev.Name] = hotbarPrev;
+            sActions[hotbarNext.Name] = hotbarNext;
         }
 
         /// <summary>Restore built-in keyboard + gamepad map (clears custom actions).</summary>
@@ -264,6 +281,9 @@ namespace Game_Engine.Core.Input
             SyncHardwareKey(0x56, KeyCode.V);
             SyncHardwareKey(0x09, KeyCode.Tab);
             SyncHardwareKey(0x11, KeyCode.LeftCtrl);
+            // Escape (VK_ESCAPE) — pause / UI cancel must work even when Hierarchy stole focus.
+            SyncHardwareKey(0x1B, KeyCode.Escape);
+            SyncHardwareKey(0x0D, KeyCode.Enter);
             // Function keys (VK_F1..VK_F12). Needed so debug/actions work when Hierarchy
             // has focus; Avalonia often never sees F10 (menu) / laptop Fn-lock F-keys.
             SyncHardwareKey(0x70, KeyCode.F1);
@@ -1007,8 +1027,9 @@ namespace Game_Engine.Core.Input
             FillAxisGamepad("Mouse Y", GamepadAxis.RightStickY, true, null, null);
 
             FillActionGamepad("Jump", GamepadButton.A);
-            FillActionGamepad("Sprint", GamepadButton.LeftStick, GamepadButton.LeftShoulder);
-            FillActionGamepad("Fire1", GamepadButton.RightShoulder, GamepadButton.RightTrigger);
+            FillActionGamepad("Sprint", GamepadButton.LeftStick);
+            FillActionGamepad("Fire1", GamepadButton.RightTrigger);
+            EnsureAction("Fire2", Array.Empty<KeyCode>(), new[] { MouseButton.Right }, new[] { GamepadButton.LeftTrigger });
             if (!sActions.ContainsKey("Interact"))
                 SetAction("Interact", new[] { KeyCode.E }, Array.Empty<MouseButton>(), new[] { GamepadButton.X });
             else
@@ -1017,6 +1038,34 @@ namespace Game_Engine.Core.Input
                 SetAction("Crouch", new[] { KeyCode.LeftCtrl }, Array.Empty<MouseButton>(), new[] { GamepadButton.B });
             else
                 FillActionGamepad("Crouch", GamepadButton.B);
+            EnsureAction("Inventory", new[] { KeyCode.Tab, KeyCode.I }, Array.Empty<MouseButton>(), new[] { GamepadButton.Y });
+            EnsureAction("HotbarPrevious", new[] { KeyCode.Q }, Array.Empty<MouseButton>(), new[] { GamepadButton.LeftShoulder });
+            EnsureAction("HotbarNext", new[] { KeyCode.OemCloseBrackets }, Array.Empty<MouseButton>(), new[] { GamepadButton.RightShoulder });
+
+            // Migrate older defaults that put sprint/fire on LB/RB (now reserved for hotbar).
+            RemoveGamepadButtonFromAction("Sprint", GamepadButton.LeftShoulder);
+            RemoveGamepadButtonFromAction("Fire1", GamepadButton.RightShoulder);
+            // Older HotbarNext defaulted to R; migrate to ] so R stays free for games.
+            if (sActions.TryGetValue("HotbarNext", out var hotNext) && hotNext.Keys != null)
+            {
+                if (hotNext.Keys.RemoveAll(k => k == KeyCode.R) > 0
+                    && !hotNext.Keys.Contains(KeyCode.OemCloseBrackets))
+                    hotNext.Keys.Add(KeyCode.OemCloseBrackets);
+            }
+        }
+
+        static void EnsureAction(string name, KeyCode[] keys, MouseButton[] mouse, GamepadButton[] pad)
+        {
+            if (!sActions.ContainsKey(name))
+                SetAction(name, keys, mouse, pad);
+            else
+                FillActionGamepad(name, pad);
+        }
+
+        static void RemoveGamepadButtonFromAction(string name, GamepadButton button)
+        {
+            if (!sActions.TryGetValue(name, out var b) || b.GamepadButtons == null) return;
+            b.GamepadButtons.RemoveAll(x => x == button);
         }
 
         static void FillAxisGamepad(string name, GamepadAxis analog, bool invert, GamepadButton? pos, GamepadButton? neg)

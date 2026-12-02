@@ -297,7 +297,7 @@ The player **`<Compile Include="...">`** list adds the Standard Assets **UI** sa
 
 | Linked path | Purpose |
 |-------------|---------|
-| `Standard Assets/Code Examples/UI/*.cs` | **MainMenuController**, **ServerHostController**, **HotbarController**, and any future UI samples colocated there |
+| `Standard Assets/Code Examples/UI/*.cs` | **MainMenuController**, **ServerHostController**, **HotbarController**, **CrosshairController**, and any future UI samples colocated there |
 
 Other Standard Assets scripts (gameplay demos, planet tools, etc.) are **not** linked automatically; ship them via **GameScripts.dll** or add explicit `<Compile Include="...">` entries if your scenes reference those types.
 

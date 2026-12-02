@@ -873,10 +873,16 @@ Access via **Settings > Input** or the Input Remapping window.
 | Action | Keyboard / mouse | Gamepad |
 |--------|------------------|---------|
 | Jump | Space | A |
-| Sprint | Left Shift | Left stick click, LB |
-| Fire1 | Left mouse | RB, Right trigger |
+| Sprint | Left Shift | Left stick click |
+| Fire1 (use / attack) | Left mouse | Right trigger |
+| Fire2 (place / alt) | Right mouse | Left trigger |
 | Interact | E | X |
 | Crouch | Left Ctrl | B |
+| Inventory | Tab, I | Y |
+| HotbarPrevious | Q | LB |
+| HotbarNext | ] | RB |
+
+Survival HUD: drop in **`Hotbar.prefab`** + **`Crosshair.prefab`**. Hotbar cycles with LB/RB (and mouse wheel / 1–9). Crosshair is a fixed center reticle and hides the free Xbox stick pointer while active.
 
 ### Gamepad (XInput)
 Windows polls Xbox-compatible pads every frame (`Input.PollGamepads`, also from `PollHardwareHeldKeys`). Stick **deadzone** and **look stick scale** (look units at full deflection, default 2.5) are at the top of the Axes tab. Gameplay should use `GetAxis` / `GetAction` only — `PlayerMovement` and `RigidbodyPlayer` no longer hardcode WASD.
