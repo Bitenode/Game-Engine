@@ -58,6 +58,21 @@ public static class PlanetWaterSampler
     public static bool UsesMultiLevelWater(PlanetConfig config)
         => config.WaterBodies is { Length: > 0 };
 
+    static bool HasOceanBody(PlanetConfig config)
+    {
+        var bodies = config.WaterBodies;
+        if (bodies is not { Length: > 0 })
+            return false;
+        for (int i = 0; i < bodies.Length; i++)
+            if (bodies[i].Kind == PlanetWaterBodyKind.Ocean)
+                return true;
+        return false;
+    }
+
+    static bool IsBelowOcean(PlanetConfig config, float terrainRadius, float margin = 0f)
+        => HasOceanBody(config)
+           && terrainRadius <= GetOceanFillRadius(config) + margin;
+
     public static float GetOceanFillRadius(PlanetConfig config)
     {
         float fillFraction = 0.55f;
@@ -104,13 +119,18 @@ public static class PlanetWaterSampler
         SimplexNoise? primary,
         SimplexNoise? meander,
         BiomeMap? biomeMap,
-        float widthOverride = -1f)
+        float widthOverride = -1f,
+        float normalizedAltitude = -1f,
+        float coordinateRadius = 1000f)
     {
         if (primary == null)
             return 0f;
 
         sphereDir = SN.Vector3.Normalize(sphereDir);
-        float freq = MathF.Max(0.0001f, path.Frequency);
+        // Frequencies are authored per world metre. Sampling only the unit direction
+        // made the noise almost constant over a whole planet (e.g. Earth's 0.006
+        // produced zero threshold crossings), so no river or stream could exist.
+        float freq = MathF.Max(0.0001f, path.Frequency) * MathF.Max(1f, coordinateRadius);
         float width = MathF.Max(0.001f, widthOverride > 0f ? widthOverride : path.Width);
 
         float n1 = primary.Noise3D(
@@ -136,6 +156,17 @@ public static class PlanetWaterSampler
         if (riverWater <= 0f)
             return 0f;
 
+        if (normalizedAltitude >= 0f)
+        {
+            float lo = Math.Clamp(path.MinAltitude, 0f, 1f);
+            float hi = Math.Clamp(MathF.Max(path.MaxAltitude, lo + 0.02f), 0f, 1f);
+            float env = Smooth01(lo - 0.05f, lo + 0.02f, normalizedAltitude)
+                      * (1f - Smooth01(hi - 0.03f, hi + 0.06f, normalizedAltitude));
+            riverWater *= env;
+            if (riverWater <= 0f)
+                return 0f;
+        }
+
         var allowed = path.AllowedBiomes;
         if (allowed == null || allowed.Length == 0 || biomeMap == null)
             return riverWater;
@@ -160,7 +191,7 @@ public static class PlanetWaterSampler
             Frequency = config.RiverFrequency,
             Meander = config.RiverMeander,
             AllowedBiomes = config.RiverAllowedBiomes ?? Array.Empty<string>()
-        }, primary, meander, biomeMap);
+        }, primary, meander, biomeMap, coordinateRadius: config.Radius);
     }
 
     static float AllowedBiomeWeight(BiomeBlend[] blends, string[] names)
@@ -225,18 +256,23 @@ public static class PlanetWaterSampler
         PlanetClimateAtlas? climateAtlas = null)
     {
         float height = baseHeight;
+        // River/lava channels end at the coast. Carving them through already-submerged
+        // ocean crust creates glowing/white ribbons and long water quads across the sea.
+        bool channelLand = !IsBelowOcean(config, config.Radius + baseHeight, 0.5f);
         var paths = config.WaterPaths;
-        if (paths is { Length: > 0 })
+        if (channelLand && paths is { Length: > 0 })
         {
             for (int i = 0; i < paths.Length && i < MaxWaterPaths; i++)
             {
                 var path = paths[i];
-                float mask = SampleRiverMask(sphereDir, path, riverPrimary, riverMeander, biomeMap);
+                float alt = biomeMap.NormalizeAltitude(baseHeight);
+                float mask = SampleRiverMask(
+                    sphereDir, path, riverPrimary, riverMeander, biomeMap, -1f, alt, config.Radius);
                 if (mask <= 0f) continue;
                 height -= path.Depth * Smooth01(0f, 1f, mask);
             }
         }
-        else if (config.HasRiver)
+        else if (channelLand && config.HasRiver)
         {
             float mask = SampleLegacyRiverMask(sphereDir, config, riverPrimary, riverMeander, biomeMap);
             if (mask > 0f)
@@ -244,7 +280,7 @@ public static class PlanetWaterSampler
         }
 
         // Optional compile-time flow-accumulation channels (bake once on the height LUT).
-        if (config.UseFlowAccumulationRivers && climateAtlas is { HasFlowRivers: true })
+        if (channelLand && config.UseFlowAccumulationRivers && climateAtlas is { HasFlowRivers: true })
         {
             float flow = climateAtlas.SampleFlowRiver(sphereDir);
             if (flow > 0.01f)
@@ -252,7 +288,7 @@ public static class PlanetWaterSampler
         }
 
         //  LavaRiver troughs, WaterfallSpring plunge pools, Geyser mineral bowls
-        if (config.LavaRivers is { Length: > 0 })
+        if (channelLand && config.LavaRivers is { Length: > 0 })
         {
             float lavaMask = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out float lavaDepth, out _);
             if (lavaMask > 0.005f)
@@ -313,7 +349,9 @@ public static class PlanetWaterSampler
             return PlanetWaterSurfaceSample.Empty;
 
         sphereDir = SN.Vector3.Normalize(sphereDir);
-        if (PlanetSurfaceUtility.TryGetLavaLake(config, sphereDir, terrainRadius, out float lavaR, out float magma, out string? lavaBiome)
+        bool belowOcean = IsBelowOcean(config, terrainRadius, 0.25f);
+        if (!belowOcean
+            && PlanetSurfaceUtility.TryGetLavaLake(config, sphereDir, terrainRadius, out float lavaR, out float magma, out string? lavaBiome)
             && magma > 0.05f
             && lavaR > terrainRadius + 0.05f)
         {
@@ -327,7 +365,7 @@ public static class PlanetWaterSampler
         }
 
         // LavaRiver channels
-        if (config.LavaRivers is { Length: > 0 })
+        if (!belowOcean && config.LavaRivers is { Length: > 0 })
         {
             float lavaMask = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out float lavaDepth, out string lavaTargetBiome);
             if (lavaMask > 0.12f)
@@ -343,7 +381,7 @@ public static class PlanetWaterSampler
         }
 
         //  Geyser warm pools & WaterfallSpring plunge pools
-        if (config.Geysers is { Length: > 0 })
+        if (!belowOcean && config.Geysers is { Length: > 0 })
         {
             float gyMask = PlanetSurfaceUtility.SampleGeyserPoolMask(config, sphereDir, biomeMap, out float poolDepth);
             if (gyMask > 0.18f)
@@ -357,7 +395,7 @@ public static class PlanetWaterSampler
             }
         }
 
-        if (config.WaterfallSprings is { Length: > 0 })
+        if (!belowOcean && config.WaterfallSprings is { Length: > 0 })
         {
             float altSpring = biomeMap.NormalizeAltitude(terrainRadius - config.Radius);
             float spMask = PlanetSurfaceUtility.SampleWaterfallSpringMask(config, sphereDir, altSpring, out float plungeDepth);
@@ -481,18 +519,22 @@ public static class PlanetWaterSampler
         }
 
         var paths = config.WaterPaths;
-        if (paths is { Length: > 0 })
+        if (!belowOcean && paths is { Length: > 0 })
         {
             for (int i = 0; i < paths.Length && i < MaxWaterPaths; i++)
             {
                 var path = paths[i];
-                float riverMask = SampleRiverMask(sphereDir, path, riverPrimary, riverMeander, biomeMap);
+                float streamAlt = biomeMap.NormalizeAltitude(terrainRadius - config.Radius);
+                float riverMask = SampleRiverMask(
+                    sphereDir, path, riverPrimary, riverMeander, biomeMap, -1f, streamAlt, config.Radius);
                 if (riverMask <= 0f)
                     continue;
 
                 float fill = MathF.Max(0.65f, path.Depth * 0.65f * Smooth01(0f, 1f, riverMask));
+                // Highland channels sit on the crust. Only lowland mouths join the ocean fill.
                 float riverR = terrainRadius + fill;
-                if (path.FlowToOcean && terrainRadius < oceanFillR)
+                bool highland = streamAlt >= path.MinAltitude + 0.04f;
+                if (path.FlowToOcean && !highland && terrainRadius < oceanFillR)
                     riverR = oceanFillR;
 
                 int sandIdx = resolveBiomeIndex(path.SandBiomeName);
@@ -508,7 +550,7 @@ public static class PlanetWaterSampler
                 }
             }
         }
-        else if (config.HasRiver)
+        else if (!belowOcean && config.HasRiver)
         {
             float riverMask = SampleLegacyRiverMask(sphereDir, config, riverPrimary, riverMeander, biomeMap);
             if (riverMask > 0f)
@@ -524,7 +566,7 @@ public static class PlanetWaterSampler
             }
         }
 
-        if (config.UseFlowAccumulationRivers && climateAtlas is { HasFlowRivers: true })
+        if (!belowOcean && config.UseFlowAccumulationRivers && climateAtlas is { HasFlowRivers: true })
         {
             float flow = climateAtlas.SampleFlowRiver(sphereDir);
             if (flow > 0.01f)
@@ -560,19 +602,24 @@ public static class PlanetWaterSampler
 
         sphereDir = SN.Vector3.Normalize(sphereDir);
         var blends = biomeMap.GetBiomes(sphereDir);
+        bool belowOcean = IsBelowOcean(config, terrainRadius, 0.25f);
         float bestW = 0f;
         int bestIdx = resolveBiomeIndex("Beach");
         if (bestIdx < 0) bestIdx = 0;
 
         var paths = config.WaterPaths;
-        if (paths is { Length: > 0 })
+        if (!belowOcean && paths is { Length: > 0 })
         {
             for (int i = 0; i < paths.Length && i < MaxWaterPaths; i++)
             {
                 var path = paths[i];
-                float core = SampleRiverMask(sphereDir, path, riverPrimary, riverMeander, biomeMap);
+                float core = SampleRiverMask(
+                    sphereDir, path, riverPrimary, riverMeander, biomeMap,
+                    coordinateRadius: config.Radius);
                 float sandW = MathF.Max(path.Width, path.SandWidth);
-                float bank = SampleRiverMask(sphereDir, path, riverPrimary, riverMeander, biomeMap, sandW);
+                float bank = SampleRiverMask(
+                    sphereDir, path, riverPrimary, riverMeander, biomeMap, sandW,
+                    coordinateRadius: config.Radius);
                 float bandW = MathF.Max(0f, bank - core);
                 bandW = MathF.Max(bandW, core * (1f - core) * 2f);
                 if (bandW > bestW)
@@ -583,7 +630,7 @@ public static class PlanetWaterSampler
                 }
             }
         }
-        else if (config.HasRiver)
+        else if (!belowOcean && config.HasRiver)
         {
             var legacy = new PlanetWaterPath
             {
@@ -595,8 +642,12 @@ public static class PlanetWaterSampler
                 SandWidth = MathF.Max(config.RiverWidth * 2.5f, 0.04f),
                 SandBiomeName = "Beach"
             };
-            float core = SampleRiverMask(sphereDir, legacy, riverPrimary, riverMeander, biomeMap);
-            float bank = SampleRiverMask(sphereDir, legacy, riverPrimary, riverMeander, biomeMap, legacy.SandWidth);
+            float core = SampleRiverMask(
+                sphereDir, legacy, riverPrimary, riverMeander, biomeMap,
+                coordinateRadius: config.Radius);
+            float bank = SampleRiverMask(
+                sphereDir, legacy, riverPrimary, riverMeander, biomeMap, legacy.SandWidth,
+                coordinateRadius: config.Radius);
             bestW = MathF.Max(0f, bank - core);
             bestW = MathF.Max(bestW, core * (1f - core) * 2f);
         }
@@ -641,7 +692,7 @@ public static class PlanetWaterSampler
         }
 
         //  Charred volcanic banks along LavaRiver channels
-        if (config.LavaRivers is { Length: > 0 })
+        if (!belowOcean && config.LavaRivers is { Length: > 0 })
         {
             float core = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out _, out string lavaBiome, 1f);
             float charMul = 1f;

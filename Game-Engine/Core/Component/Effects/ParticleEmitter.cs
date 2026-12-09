@@ -130,19 +130,38 @@ namespace Game_Engine.Core.Component
             // Clear the default cube mesh so it doesn't render beneath the particles
             var mf = gameObject?.Behaviors.OfType<MeshFilter>().FirstOrDefault();
             if (mf != null) mf.Mesh = null;
+
+            // Runtime AddBehavior only calls OnEnable (not Awake/Start). Mist/geyser
+            // emitters spawned mid-play must still allocate + autoplay here.
+            EnsureRuntimeReady();
         }
 
         public override void Awake()
         {
             if (Preset != ParticlePreset.Custom)
                 ApplyPreset(Preset);
-            Particles = new Particle[MaxParticles];
-            if (PlayOnAwake) _playing = true;
+            EnsureRuntimeReady();
         }
 
         public override void Start()
         {
             if (PlayOnAwake) _playing = true;
+        }
+
+        void EnsureRuntimeReady()
+        {
+            if (MaxParticles <= 0) MaxParticles = 1;
+            if (Particles == null || Particles.Length != MaxParticles)
+            {
+                int keep = Math.Min(AliveCount, MaxParticles);
+                var next = new Particle[MaxParticles];
+                if (keep > 0 && Particles != null && Particles.Length > 0)
+                    Array.Copy(Particles, next, Math.Min(Particles.Length, keep));
+                Particles = next;
+                AliveCount = keep;
+            }
+            if (PlayOnAwake)
+                _playing = true;
         }
 
         public void Play() => _playing = true;

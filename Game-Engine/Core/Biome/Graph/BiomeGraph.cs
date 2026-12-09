@@ -1366,6 +1366,7 @@ public sealed class BiomeGraph
             var wp = r.WaterPaths[i];
             MixF(wp.Width); MixF(wp.Depth); MixF(wp.Frequency); MixF(wp.Meander);
             MixF(wp.SandWidth); MixS(wp.SandBiomeName); MixB(wp.FlowToOcean);
+            MixF(wp.MinAltitude); MixF(wp.MaxAltitude);
         }
 
         // Geology & Landform tables
@@ -1873,7 +1874,9 @@ public sealed class BiomeGraph
         AllowedBiomes = SplitCsv(node.AllowedBiomes),
         SandWidth = node.SandWidth,
         SandBiomeName = string.IsNullOrWhiteSpace(node.SandBiomeName) ? "Beach" : node.SandBiomeName,
-        FlowToOcean = node.FlowToOcean
+        FlowToOcean = node.FlowToOcean,
+        MinAltitude = node.MinAltitude,
+        MaxAltitude = node.MaxAltitude
     };
 
     static PlanetWaterPath ConvertRiver(BiomeRiverNode node) => new()
@@ -1885,7 +1888,9 @@ public sealed class BiomeGraph
         AllowedBiomes = SplitCsv(node.AllowedBiomes),
         SandWidth = node.SandWidth,
         SandBiomeName = string.IsNullOrWhiteSpace(node.SandBiomeName) ? "Beach" : node.SandBiomeName,
-        FlowToOcean = node.FlowToOcean
+        FlowToOcean = node.FlowToOcean,
+        MinAltitude = node.MinAltitude,
+        MaxAltitude = node.MaxAltitude
     };
 
     static string[] SplitCsv(string csv)
@@ -2121,6 +2126,8 @@ public sealed class BiomeGraph
                 obj["sandWidth"] = n.SandWidth;
                 obj["sandBiome"] = n.SandBiomeName;
                 obj["flowToOcean"] = n.FlowToOcean;
+                obj["minAlt"] = n.MinAltitude;
+                obj["maxAlt"] = n.MaxAltitude;
                 break;
             case BiomeWaterBodyNode n:
                 obj["kind"] = n.Kind;
@@ -2140,6 +2147,8 @@ public sealed class BiomeGraph
                 obj["sandWidth"] = n.SandWidth;
                 obj["sandBiome"] = n.SandBiomeName;
                 obj["flowToOcean"] = n.FlowToOcean;
+                obj["minAlt"] = n.MinAltitude;
+                obj["maxAlt"] = n.MaxAltitude;
                 break;
             case BiomeShoreNode n:
                 obj["shoreBiome"] = n.ShoreBiomeName;
@@ -2434,6 +2443,8 @@ public sealed class BiomeGraph
                 n.SandWidth = item["sandWidth"]?.GetValue<float>() ?? 0.04f;
                 n.SandBiomeName = item["sandBiome"]?.GetValue<string>() ?? "Beach";
                 n.FlowToOcean = item["flowToOcean"]?.GetValue<bool>() ?? true;
+                n.MinAltitude = item["minAlt"]?.GetValue<float>() ?? 0.35f;
+                n.MaxAltitude = item["maxAlt"]?.GetValue<float>() ?? 1f;
                 break;
             case BiomeWaterBodyNode n:
                 n.Kind = item["kind"]?.GetValue<string>() ?? "Ocean";
@@ -2461,6 +2472,8 @@ public sealed class BiomeGraph
                 n.SandWidth = item["sandWidth"]?.GetValue<float>() ?? 0.04f;
                 n.SandBiomeName = item["sandBiome"]?.GetValue<string>() ?? "Beach";
                 n.FlowToOcean = item["flowToOcean"]?.GetValue<bool>() ?? true;
+                n.MinAltitude = item["minAlt"]?.GetValue<float>() ?? 0.35f;
+                n.MaxAltitude = item["maxAlt"]?.GetValue<float>() ?? 1f;
                 break;
             case BiomeShoreNode n:
                 n.ShoreBiomeName = item["shoreBiome"]?.GetValue<string>() ?? "Beach";

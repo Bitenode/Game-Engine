@@ -2078,6 +2078,13 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 }
             }
 
+            if (res.PlanetWaterfall != null)
+            {
+                SceneRenderer.RenderPlanetWaterfalls(g, res.PlanetWaterfall, res.Cache,
+                    view, proj, camPos, SN.Vector3.Normalize(-L), DiffuseK, Ambient,
+                    new SN.Vector3(0.62f, 0.74f, 0.88f));
+            }
+
             // --- PARTICLES ---
             if (res.Particle != null)
                 SceneRenderer.RenderParticles(g, res.Particle, res.Cache, view, proj, pxW, pxH);

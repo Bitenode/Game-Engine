@@ -5446,6 +5446,84 @@ namespace Game_Engine.Core
             gl.Disable(EnableCap.Blend);
         }
 
+        /// <summary>
+        /// Draw waterfalls after planet water: each <see cref="PlanetWaterfallSheet"/>'s water
+        /// first, then the mist that hangs in front of it. Both use the <c>PlanetWaterfall</c> shader.
+        /// </summary>
+        public static void RenderPlanetWaterfalls(
+            GL gl,
+            ShaderProgram waterfallShader,
+            ResourceCache cache,
+            in SN.Matrix4x4 view,
+            in SN.Matrix4x4 proj,
+            SN.Vector3 camPos,
+            SN.Vector3 lightDir,
+            float lightIntensity,
+            float ambient,
+            SN.Vector3 skyTint)
+        {
+            var sheets = PlanetWaterfallSheet.Active;
+            if (sheets.Count == 0) return;
+
+            GlobalUniforms.ForContext(gl).UpdateFrame(in view, in proj, camPos, WindSystem.Time);
+            waterfallShader.Use();
+            if (!waterfallShader.HasLightingUniformBlock)
+            {
+                waterfallShader.SetVector3("uLightDir", lightDir);
+                waterfallShader.SetFloat("uDiffuseK", lightIntensity);
+                waterfallShader.SetFloat("uAmbient", ambient);
+            }
+            waterfallShader.SetFloat("uTime", WindSystem.Time);
+            waterfallShader.SetVector3("uSkyTint", skyTint);
+            waterfallShader.SetInt("uHdrOutput", HdrOutputActive ? 1 : 0);
+
+            gl.Enable(EnableCap.DepthTest);
+            gl.DepthFunc(DepthFunction.Lequal);
+            gl.DepthMask(false);
+            gl.Enable(EnableCap.Blend);
+            gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+            gl.Disable(EnableCap.CullFace);
+
+            // Pass 0 is the water, pass 1 the mist puffs.
+            for (int pass = 0; pass < 2; pass++)
+            {
+                waterfallShader.SetInt("uMode", pass);
+                for (int i = 0; i < sheets.Count; i++)
+                {
+                    var sheet = sheets[i];
+                    var go = sheet?.gameObject;
+                    // An object unhooked from the planet stays "active" with no parent. It must
+                    // not go on drawing where it used to be.
+                    if (sheet == null || go == null || go.Parent == null || !sheet.IsActiveAndEnabled) continue;
+                    // Meshes are built when the fall is placed, never here: rebuilding per
+                    // frame uploaded a new GPU mesh per sheet per view, every frame.
+                    var mesh = pass == 0 ? sheet.Mesh : sheet.MistMesh;
+                    if (mesh == null) continue;
+
+                    var world = SceneGraphUtil.AccumulateWorld(go);
+                    waterfallShader.SetMatrix4("uModel", world);
+                    if (SN.Matrix4x4.Invert(world, out var inv))
+                        waterfallShader.SetMatrix4("uNormalMatrix", SN.Matrix4x4.Transpose(inv));
+                    else
+                        waterfallShader.SetMatrix4("uNormalMatrix", SN.Matrix4x4.Identity);
+
+                    waterfallShader.SetFloat("uFlowSpeed", Math.Clamp(sheet.FlowSpeed, 0.05f, 4f));
+                    waterfallShader.SetFloat("uOpacity", Math.Clamp(sheet.Opacity, 0.05f, 1f));
+                    var wc = sheet.WaterColor;
+                    waterfallShader.SetVector4("uWaterColor", wc.X, wc.Y, wc.Z, wc.W);
+                    var fc = sheet.FoamColor;
+                    waterfallShader.SetVector4("uFoamColor", fc.X, fc.Y, fc.Z, fc.W);
+
+                    cache.GetMesh(mesh).Draw();
+                }
+            }
+
+            gl.DepthFunc(DepthFunction.Less);
+            gl.DepthMask(true);
+            gl.Enable(EnableCap.CullFace);
+            gl.Disable(EnableCap.Blend);
+        }
+
         private static Mesh? s_planetCloudShellMesh;
 
         public static void RenderPlanetClouds(

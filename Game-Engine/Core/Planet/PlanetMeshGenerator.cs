@@ -478,10 +478,13 @@ public sealed class PlanetMeshGenerator
                     uvFill.Y = MathF.Max(0.35f, uvFill.Y * 0.8f);
                     return AddVert(dirD * wr, uvFill);
                 }
-                t = lavaEdge ? 0.12f : (riverEdge ? 0.62f : 0.12f);
+                t = lavaEdge ? 0.12f : (riverEdge ? 0.22f : 0.12f);
             }
             if (riverEdge)
-                t = Math.Clamp(MathF.Max(t, 0.55f), 0.08f, 0.92f);
+                // Rivers are narrow marching-squares ribbons. Extending an edge to
+                // 55–92% of a coarse cell turned isolated wet samples into the huge
+                // white strips seen across the planet.
+                t = Math.Clamp(t, 0.08f, 0.38f);
             else if (lavaEdge)
                 t = Math.Clamp(t, 0.04f, 0.22f);
             else if (trD > wr + 0.02f)

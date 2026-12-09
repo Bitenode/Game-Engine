@@ -255,6 +255,13 @@ public static class GameRenderPipeline
                     lightDir, diffuseK, camPos, pc, planet.Config.SeaLevel);
             }
         }
+
+        if (res.PlanetWaterfall != null)
+        {
+            var skyTint = new SN.Vector3(0.62f, 0.74f, 0.88f);
+            SceneRenderer.RenderPlanetWaterfalls(g, res.PlanetWaterfall, res.Cache!, view, proj,
+                camPos, lightDir, diffuseK, ambient, skyTint);
+        }
     }
 
     public static GPUTexture? RenderDeferred(

@@ -1513,6 +1513,8 @@ public partial class BiomeGraphPanel : UserControl
                 AddPropFloat("Sand Width", n.SandWidth, v => n.SandWidth = v);
                 AddPropText("Sand Biome", n.SandBiomeName, v => n.SandBiomeName = v);
                 AddPropCheckbox("Flow To Ocean", n.FlowToOcean, v => n.FlowToOcean = v);
+                AddPropSlider("Min Altitude", n.MinAltitude, 0f, 1f, v => n.MinAltitude = v);
+                AddPropSlider("Max Altitude", n.MaxAltitude, 0f, 1f, v => n.MaxAltitude = v);
                 break;
             case BiomeWaterBodyNode n:
                 AddPropCombo("Kind", new[] { "Ocean", "Lake", "Pond" }, n.Kind, v => n.Kind = v);
@@ -1537,6 +1539,8 @@ public partial class BiomeGraphPanel : UserControl
                 AddPropFloat("Sand Width", n.SandWidth, v => n.SandWidth = v);
                 AddPropText("Sand Biome", n.SandBiomeName, v => n.SandBiomeName = v);
                 AddPropCheckbox("Flow To Ocean", n.FlowToOcean, v => n.FlowToOcean = v);
+                AddPropSlider("Min Altitude", n.MinAltitude, 0f, 1f, v => n.MinAltitude = v);
+                AddPropSlider("Max Altitude", n.MaxAltitude, 0f, 1f, v => n.MaxAltitude = v);
                 break;
             case BiomeShoreNode n:
                 AddPropText("Shore Biome", n.ShoreBiomeName, v => n.ShoreBiomeName = v);

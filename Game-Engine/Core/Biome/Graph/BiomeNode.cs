@@ -363,6 +363,8 @@ public sealed class BiomeRiverNode : BiomeNode
     public float SandWidth { get; set; } = 0.04f;
     public string SandBiomeName { get; set; } = "Beach";
     public bool FlowToOcean { get; set; } = true;
+    public float MinAltitude { get; set; } = 0.35f;
+    public float MaxAltitude { get; set; } = 1f;
 
     public BiomeRiverNode()
     {
@@ -412,6 +414,8 @@ public sealed class BiomeWaterPathNode : BiomeNode
     public float SandWidth { get; set; } = 0.04f;
     public string SandBiomeName { get; set; } = "Beach";
     public bool FlowToOcean { get; set; } = true;
+    public float MinAltitude { get; set; } = 0.35f;
+    public float MaxAltitude { get; set; } = 1f;
 
     public BiomeWaterPathNode()
     {

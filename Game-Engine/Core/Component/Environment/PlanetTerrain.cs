@@ -769,6 +769,86 @@ public sealed class PlanetTerrain : Behavior
         return (_config.Radius + height) * worldScale;
     }
 
+    /// <summary>True when a compiled water path is authored above sea (highland stream).</summary>
+    public bool HasHighlandStreams
+    {
+        get
+        {
+            var paths = _config?.WaterPaths;
+            if (paths == null) return false;
+            for (int i = 0; i < paths.Length; i++)
+            {
+                var p = paths[i];
+                if (p.MinAltitude >= 0.18f && p.MaxAltitude > p.MinAltitude + 0.04f)
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>River/stream mask at <paramref name="sphereDir"/>, including the altitude band.</summary>
+    public float SampleStreamMask(SN.Vector3 sphereDir, float widthScale = 1f)
+    {
+        if (_config?.WaterPaths is not { Length: > 0 } paths || _biomeMap == null || _riverNoisePrimary == null)
+            return 0f;
+        if (sphereDir.LengthSquared() < 1e-12f)
+            sphereDir = SN.Vector3.UnitY;
+        else
+            sphereDir = SN.Vector3.Normalize(sphereDir);
+
+        float alt = _biomeMap.NormalizeAltitude(SampleLocalCrustRadius(sphereDir) - _config.Radius);
+        float scale = MathF.Max(1f, widthScale);
+        float best = 0f;
+        for (int i = 0; i < paths.Length && i < PlanetWaterSampler.MaxWaterPaths; i++)
+        {
+            var path = paths[i];
+            // Waterfall feeder lookup only considers explicitly highland-authored paths,
+            // never the coast-to-coast main river.
+            if (path.MinAltitude < 0.18f)
+                continue;
+            if (alt < path.MinAltitude - 0.08f)
+                continue;
+            float width = MathF.Max(0.004f, path.Width * scale);
+            float m = PlanetWaterSampler.SampleRiverMask(
+                sphereDir, path, _riverNoisePrimary, _riverNoiseMeander, _biomeMap,
+                width, alt, _config.Radius);
+            if (m > best) best = m;
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Shape of the highland stream band at <paramref name="sphereDir"/>, from the stream
+    /// noise alone: 1 on a centre line, falling evenly to 0 at the band's edge. It says where
+    /// a stream would run, not whether one does: the altitude range and biome weighting are
+    /// left out, and <see cref="SampleStreamMask"/> answers that. A fraction of the cost,
+    /// for callers that take many readings to follow a stream's course.
+    /// </summary>
+    public float SampleStreamBand(SN.Vector3 sphereDir, float widthScale = 1f)
+    {
+        if (_config?.WaterPaths is not { Length: > 0 } paths || _riverNoisePrimary == null)
+            return 0f;
+        if (sphereDir.LengthSquared() < 1e-12f)
+            sphereDir = SN.Vector3.UnitY;
+        else
+            sphereDir = SN.Vector3.Normalize(sphereDir);
+
+        float scale = MathF.Max(1f, widthScale);
+        float best = 0f;
+        for (int i = 0; i < paths.Length && i < PlanetWaterSampler.MaxWaterPaths; i++)
+        {
+            var path = paths[i];
+            if (path.MinAltitude < 0.18f)
+                continue;
+            float width = MathF.Max(0.004f, path.Width * scale);
+            float m = PlanetWaterSampler.SampleRiverMask(
+                sphereDir, path, _riverNoisePrimary, _riverNoiseMeander, null,
+                width, -1f, _config.Radius);
+            if (m > best) best = m;
+        }
+        return best;
+    }
+
     public PlanetWaterSurfaceSample SampleWaterSurface(SN.Vector3 sphereDir)
     {
         if (_config == null || _biomeMap == null)
@@ -1088,6 +1168,13 @@ public sealed class PlanetTerrain : Behavior
     /// </summary>
     public bool IsTerrainFinalForVegetation(SN.Vector3 sphereDir)
         => _chunkManager?.IsFinalForVegetation(sphereDir) ?? false;
+
+    /// <summary>
+    /// Visible chunk mesh exists and is not mid-generate. Near the camera, finer LOD prefetch
+    /// keeps <see cref="IsTerrainFinalForVegetation"/> false — use this for spawn gates that reseat.
+    /// </summary>
+    public bool IsTerrainSettledForVegetation(SN.Vector3 sphereDir)
+        => _chunkManager?.IsSettledForVegetation(sphereDir, 0f) ?? false;
 
     /// <summary>
     /// Undug crust (base cubemap, no digs, no live water carve). Used to keep

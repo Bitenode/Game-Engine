@@ -40,6 +40,8 @@ public static class ShaderSources
         public const string PlanetGpuGrassFrag   = "Planet/PlanetGpuGrass.frag.glsl";
         public const string PlanetForestCanopyVert = "Planet/PlanetForestCanopy.vert.glsl";
         public const string PlanetForestCanopyFrag = "Planet/PlanetForestCanopy.frag.glsl";
+        public const string PlanetWaterfallVert   = "Planet/PlanetWaterfall.vert.glsl";
+        public const string PlanetWaterfallFrag   = "Planet/PlanetWaterfall.frag.glsl";
 
         public const string SkyVert              = "Effects/Sky.vert.glsl";
         public const string SkyFrag              = "Effects/Sky.frag.glsl";
@@ -163,4 +165,6 @@ public static class ShaderSources
     public static string PlanetGpuGrassFrag    => LoadDesktop(Paths.PlanetGpuGrassFrag);
     public static string PlanetForestCanopyVert => LoadDesktop(Paths.PlanetForestCanopyVert);
     public static string PlanetForestCanopyFrag => LoadDesktop(Paths.PlanetForestCanopyFrag);
+    public static string PlanetWaterfallVert   => LoadDesktop(Paths.PlanetWaterfallVert);
+    public static string PlanetWaterfallFrag   => LoadDesktop(Paths.PlanetWaterfallFrag);
 }

@@ -375,7 +375,9 @@
                       "allowedBiomes": "Grassland, Forest, Mountains, Tundra",
                       "sandWidth": 0.04,
                       "sandBiome": "Beach",
-                      "flowToOcean": true
+                      "flowToOcean": true,
+                      "minAlt": 0.42,
+                      "maxAlt": 0.95
                   },
                   {
                       "type": "WaterBody",

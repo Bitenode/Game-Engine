@@ -898,10 +898,11 @@ public static class PlanetSurfaceUtility
     /// <summary>Deterministic sphere directions for a <see cref="WaterfallSpringRecipe"/>.</summary>
     public static SN.Vector3[] GetWaterfallSpringAnchors(PlanetConfig config, WaterfallSpringRecipe ws, int index = 0)
     {
-        var n = config.GeologyNoise;
-        if (n == null) return Array.Empty<SN.Vector3>();
         int count = Math.Clamp((int)MathF.Round(ws.SpringDensity * 36f), 2, 40);
         float offset = (ws.Seed & 1023) * 0.23f + 317.7f + index * 23.1f;
+        var n = config.GeologyNoise;
+        if (n == null)
+            n = new SimplexNoise((config.Seed ^ ws.Seed) + 11000 + index);
         return FeatureDirs(n, count, offset);
     }
 

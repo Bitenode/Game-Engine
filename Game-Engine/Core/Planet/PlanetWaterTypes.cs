@@ -64,6 +64,10 @@ public sealed class PlanetWaterPath
     public float SandWidth { get; set; } = 0.04f;
     public string SandBiomeName { get; set; } = "Beach";
     public bool FlowToOcean { get; set; } = true;
+    /// <summary>Normalized altitude floor. Streams stay above sea when this is above ~0.3.</summary>
+    public float MinAltitude { get; set; } = 0.35f;
+    /// <summary>Normalized altitude ceiling. 1 keeps the channel through the highlands.</summary>
+    public float MaxAltitude { get; set; } = 1f;
 
     public PlanetWaterPath Clone() => new()
     {
@@ -77,6 +81,8 @@ public sealed class PlanetWaterPath
         SandWidth = SandWidth,
         SandBiomeName = SandBiomeName ?? "Beach",
         FlowToOcean = FlowToOcean,
+        MinAltitude = MinAltitude,
+        MaxAltitude = MaxAltitude,
     };
 }
 

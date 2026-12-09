@@ -18,7 +18,7 @@ namespace Game_Engine.Core.Component;
 public sealed class PlanetLifeStreaming : Behavior
 {
     public const int CellsPerFaceEdge = 18;
-    const int MaxActiveMistEmitters = 6;
+    const int MaxActiveMistEmitters = 10;
     const int MaxActivePois = 8;
 
     [Persist] public int CellsPerEdge { get; set; } = CellsPerFaceEdge;
@@ -37,21 +37,130 @@ public sealed class PlanetLifeStreaming : Behavior
     public WaterfallSpringRecipe[] WaterfallSprings => _waterfallSprings;
     public LandmarkPoiRecipe[] LandmarkPois => _landmarkPois;
 
+    /// <summary>Inspector readout — bound waterfall recipes after biome graph apply.</summary>
+    public int BoundWaterfallCount => _waterfallSprings.Length;
+    /// <summary>Inspector readout — bound geyser recipes after biome graph apply.</summary>
+    public int BoundGeyserCount => _geysers.Length;
+    /// <summary>Inspector readout — live mist/steam emitters near the camera.</summary>
+    public int ActiveMistCount => _activeEmitters.Count;
+    /// <summary>Live waterfalls (visible under Waterfalls (Runtime) in hierarchy).</summary>
+    public int ActiveWaterfallCount
+    {
+        get
+        {
+            int n = 0;
+            foreach (var se in _activeEmitters.Values)
+                if (se.IsWaterfall) n++;
+            return n;
+        }
+    }
+    /// <summary>Debug: points probed for a highland stream on the last search tick.</summary>
+    public int DebugWaterfallProbes { get; private set; }
+    /// <summary>Debug: stretches of highland stream found near the camera since the search last restarted.</summary>
+    public int DebugStreamCellsFound => _streamVisited.Count;
+    /// <summary>Debug: stream points traced downhill that had no drop worth drawing.</summary>
+    public int DebugWaterfallRejected { get; private set; }
+    /// <summary>Debug: 0 = only real cliffs accepted, 1 = steep steps too, 2 = any stretch that tumbles downhill.</summary>
+    public int DebugWaterfallRelaxLevel => _waterfallRelax;
+
+    /// <summary>Keep streamed waterfall roots visible in the Hierarchy panel for testing.</summary>
+    [Persist] public bool ShowWaterfallsInHierarchy { get; set; } = true;
+
     sealed class StreamedEmitter
     {
         public string Key = "";
         public GameObject Go = null!;
-        public ParticleEmitter Emitter = null!;
+        /// <summary>Geyser steam. Waterfalls draw their own mist and leave this null.</summary>
+        public ParticleEmitter? Emitter;
         public bool IsGeyser;
+        public bool IsWaterfall;
         public float EruptionInterval;
         public float BaseRate;
         public float PhaseOffset;
+
+        // Waterfalls only.
+        public PlanetWaterfallSheet? Sheet;
+        /// <summary>Where the course of the water is traced from: on the stream, or just below its bank for a spill.</summary>
+        public SN.Vector3 StartDir;
+        /// <summary>For a spill, the point on the stream the water is drawn leaving. Zero otherwise.</summary>
+        public SN.Vector3 LeadDir;
+        /// <summary>Where the water goes over the edge. Two falls never share a lip.</summary>
+        public SN.Vector3 LipDir;
+        /// <summary>The water keeps to the stream's course, rather than spilling from its bank.</summary>
+        public bool FollowsStream;
+        /// <summary>Points along the fall and the crust radius it was built against.</summary>
+        public SN.Vector3[] ProbeDirs = Array.Empty<SN.Vector3>();
+        public float[] ProbeRadii = Array.Empty<float>();
+        public int Relax;
+        public float BaseWidth;
+        public float MistScale = 1f;
+        public int Seed;
+        /// <summary>Full width of the sheet where it is falling. Fixed when the course is traced.</summary>
+        public float Width;
+        /// <summary>Ticks to wait before this fall may be re-draped again.</summary>
+        public int RebuildHold;
+        /// <summary>The course the water takes. Kept, so a re-drape does not move the fall.</summary>
+        public PlanetWaterfallGeometry.FlowPath? Path;
+        /// <summary>Finest chunk level the course has been traced on.</summary>
+        public int TracedLod;
     }
+
+    /// <summary>A fall whose course has been traced and whose sheet is still to be draped.</summary>
+    sealed class PlannedFall
+    {
+        public PlanetWaterfallGeometry.FlowPath Path = null!;
+        public PlanetWaterfallGeometry.Settings Settings = null!;
+        public SN.Vector3 Root;
+        public SN.Vector3 LeadFrom;
+        public SN.Vector3 Lip;
+        public bool FollowsStream;
+        public int Relax;
+        public float BaseWidth;
+        public float MistScale;
+        public int Seed;
+    }
+
+    const int MaxActiveWaterfalls = 5;
+    /// <summary>
+    /// Falls are landmarks: they are looked for, and kept, much farther out than steam.
+    /// Planet-local metres.
+    /// </summary>
+    const float WaterfallRange = 420f;
+    /// <summary>Cheap stream-mask probes per search tick.</summary>
+    const int WaterfallProbeBudget = 24;
+    /// <summary>Stream points examined in detail per search tick.</summary>
+    const int WaterfallVisitBudget = 6;
+    /// <summary>Time a search tick may spend before it leaves the rest of its points for the next one.</summary>
+    const int WaterfallSearchMillis = 3;
+    /// <summary>Metres between the tops of two falls.</summary>
+    const float WaterfallSpacing = 28f;
+    /// <summary>Stream drawn above the lip, so the sheet grows out of the water that feeds it.</summary>
+    const float WaterfallLead = 7f;
+    /// <summary>Stride and reach of the walk up a stream to the top of a steep stretch.</summary>
+    const float LipWalkStep = 4f;
+    const float LipWalkReach = 140f;
+    /// <summary>Width multiple at which the stream mask is read for finding and following a stream.</summary>
+    const float StreamBandScale = 6f;
+    const string WaterfallRootName = "Waterfalls (Runtime)";
 
     readonly Dictionary<string, StreamedEmitter> _activeEmitters = new(StringComparer.Ordinal);
     readonly Dictionary<string, GameObject> _activePois = new(StringComparer.Ordinal);
     readonly List<string> _pruneBuf = new();
     float _streamTimer;
+    GameObject? _waterfallRoot;
+
+    // Waterfall search: walk the highland streams near the camera a few points per tick.
+    readonly Queue<SN.Vector3> _streamSeeds = new();
+    readonly List<SN.Vector3> _streamWaiting = new();
+    readonly HashSet<long> _streamVisited = new();
+    SN.Vector3 _waterfallSearchCentre;
+    int _waterfallScatter;
+    int _waterfallSearchTicks;
+    int _waterfallDryTicks;
+    int _waterfallRelax;
+    int _waterfallSerial;
+    bool _waterfallFaulted;
+    PlannedFall? _plannedFall;
 
     public override void OnEnable()
     {
@@ -107,13 +216,17 @@ public sealed class PlanetLifeStreaming : Behavior
         bool hasPois = _landmarkPois.Length > 0;
         if (!hasEmitters && !hasPois) return;
 
+        // Always keep the test folder in Hierarchy while waterfall recipes are bound.
+        if (_waterfallSprings.Length > 0 && ShowWaterfallsInHierarchy)
+            EnsureWaterfallRoot();
+
         float dt = MathF.Min(0.1f, Time.deltaTime);
         float now = Time.time;
 
         // Pulse active geyser emitters every frame (cheap scalar check)
         foreach (var se in _activeEmitters.Values)
         {
-            if (!se.IsGeyser || se.EruptionInterval <= 0.5f) continue;
+            if (!se.IsGeyser || se.Emitter == null || se.EruptionInterval <= 0.5f) continue;
             float phase = ((now + se.PhaseOffset) % se.EruptionInterval) / se.EruptionInterval;
             // Erupt strongly for ~22% of the cycle, simmer gently otherwise
             se.Emitter.EmissionRate = phase < 0.22f ? se.BaseRate : se.BaseRate * 0.14f;
@@ -121,7 +234,7 @@ public sealed class PlanetLifeStreaming : Behavior
 
         _streamTimer -= dt;
         if (_streamTimer > 0f) return;
-        _streamTimer = 0.65f;
+        _streamTimer = 1f;
 
         var terrain = GetComponent<PlanetTerrain>();
         if (terrain?.Config == null) return;
@@ -137,15 +250,25 @@ public sealed class PlanetLifeStreaming : Behavior
         float maxAng = Math.Clamp(streamRadius / MathF.Max(1f, config.Radius), 0.04f, 0.55f);
 
         if (hasEmitters)
-            UpdateMistEmitters(terrain, config, camDir, maxAng, worldScale);
+        {
+            // Anchors need GeologyNoise; graph stream can run before RebuildPhysicsNoise wires it.
+            if (config.GeologyNoise == null)
+                config.GeologyNoise = new Game_Engine.Core.Noise.SimplexNoise(config.Seed + 11000);
+            float camAltitude = camDist / worldScale - config.Radius;
+            UpdateMistEmitters(terrain, config, camDir, maxAng, worldScale, camAltitude);
+        }
         if (hasPois)
             UpdateLandmarkPois(terrain, config, camDir, maxAng, worldScale);
     }
 
-    void UpdateMistEmitters(PlanetTerrain terrain, PlanetConfig config, SN.Vector3 camDir, float maxAng, float worldScale)
+    void UpdateMistEmitters(PlanetTerrain terrain, PlanetConfig config, SN.Vector3 camDir, float maxAng,
+        float worldScale, float camAltitude)
     {
         float cosCut = MathF.Cos(maxAng);
         float cosDespawn = MathF.Cos(maxAng * 1.35f);
+        float fallAng = Math.Clamp(MathF.Max(WaterfallRange / MathF.Max(1f, config.Radius), maxAng), 0.04f, 0.6f);
+        float cosFall = MathF.Cos(fallAng);
+        float cosFallDespawn = MathF.Cos(fallAng * 1.35f);
 
         // Prune far emitters
         _pruneBuf.Clear();
@@ -155,23 +278,741 @@ public sealed class PlanetLifeStreaming : Behavior
                                           (float)kv.Value.Go.Transform.Position.Y,
                                           (float)kv.Value.Go.Transform.Position.Z);
             float len = localPos.Length();
-            if (len < 1e-3f || SN.Vector3.Dot(localPos / len, camDir) < cosDespawn)
+            float limit = kv.Value.IsWaterfall ? cosFallDespawn : cosDespawn;
+            if (len < 1e-3f || SN.Vector3.Dot(localPos / len, camDir) < limit)
                 _pruneBuf.Add(kv.Key);
         }
-        for (int i = 0; i < _pruneBuf.Count; i++)
+        RemovePruned();
+
+        if (!_waterfallFaulted)
         {
-            if (_activeEmitters.Remove(_pruneBuf[i], out var se))
-                se.Go.RemoveFromParent();
+            try
+            {
+                // LOD refinement moves the drawn rock. Falls built on the old shell are re-draped.
+                RefreshWaterfalls(terrain, config);
+                // From orbit the shell is far too coarse to place water on. Falls have their
+                // own limit: a field of geysers must not use up the room for them.
+                if (camAltitude < 900f)
+                    SearchWaterfalls(terrain, config, camDir, cosFall);
+            }
+            catch (Exception ex)
+            {
+                // One bad sample must not throw every second for the rest of the session.
+                _waterfallFaulted = true;
+                Log.Warning($"[Waterfall] Placement stopped after an error: {ex.Message}");
+            }
         }
 
-        if (_activeEmitters.Count >= MaxActiveMistEmitters) return;
+        SpawnGeyserSteam(terrain, config, camDir, cosCut, worldScale);
+    }
 
-        // Geysers
-        for (int i = 0; i < _geysers.Length && _activeEmitters.Count < MaxActiveMistEmitters; i++)
+    void RemovePruned()
+    {
+        bool removedWaterfall = false;
+        for (int i = 0; i < _pruneBuf.Count; i++)
+        {
+            if (!_activeEmitters.Remove(_pruneBuf[i], out var se)) continue;
+            removedWaterfall |= se.IsWaterfall;
+            DestroyStreamed(se.Go);
+        }
+        _pruneBuf.Clear();
+        if (removedWaterfall)
+            SceneService.NotifyChanged(markDirty: false);
+    }
+
+    /// <summary>
+    /// Take a streamed object out of the scene and tear its components down.
+    /// <see cref="GameObject.RemoveFromParent"/> alone leaves them registered: a waterfall
+    /// removed that way stayed in the draw list and went on rendering where it had been.
+    /// </summary>
+    static void DestroyStreamed(GameObject? go)
+    {
+        if (go == null) return;
+        DestroyBehaviours(go);
+        go.RemoveFromParent();
+    }
+
+    static void DestroyBehaviours(GameObject go)
+    {
+        var behaviors = go.Behaviors;
+        for (int i = 0; i < behaviors.Count; i++)
+        {
+            try { behaviors[i].__OnDestroy(); } catch { }
+        }
+        var children = go.Children;
+        for (int i = 0; i < children.Count; i++)
+            DestroyBehaviours(children[i]);
+    }
+
+    GameObject EnsureWaterfallRoot()
+    {
+        if (gameObject == null)
+            return _waterfallRoot ?? new GameObject(WaterfallRootName);
+
+        if (_waterfallRoot != null && ReferenceEquals(_waterfallRoot.Parent, gameObject))
+        {
+            _waterfallRoot.HideInHierarchy = !ShowWaterfallsInHierarchy;
+            return _waterfallRoot;
+        }
+
+        // Reuse an existing root after domain reloads / rebind.
+        for (int i = 0; i < gameObject.Children.Count; i++)
+        {
+            var c = gameObject.Children[i];
+            if (c != null && c.Name == WaterfallRootName)
+            {
+                // Whatever is already under it belongs to an earlier run and is not tracked.
+                for (int k = c.Children.Count - 1; k >= 0; k--)
+                    DestroyStreamed(c.Children[k]);
+                _waterfallRoot = c;
+                _waterfallRoot.HideInHierarchy = !ShowWaterfallsInHierarchy;
+                _waterfallRoot.IsRuntimeGenerated = true;
+                return _waterfallRoot;
+            }
+        }
+
+        _waterfallRoot = new GameObject(WaterfallRootName)
+        {
+            HideInHierarchy = !ShowWaterfallsInHierarchy,
+            IsRuntimeGenerated = true
+        };
+        gameObject.AddChild(_waterfallRoot);
+        SceneService.NotifyChanged();
+        return _waterfallRoot;
+    }
+
+    // ───────────────────────────── waterfalls ─────────────────────────────
+
+    /// <summary>
+    /// Radius of the crust that is actually drawn along <paramref name="dir"/>, on the exact
+    /// triangle. The per-frame vegetation cache is no use here: it snaps to cells about
+    /// 2.6 m wide, which on a cliff is several metres of height.
+    /// </summary>
+    static float CrustRadius(PlanetTerrain terrain, SN.Vector3 dir)
+    {
+        float r = terrain.SampleRenderedCrustLocal(dir).Length();
+        return r > 1f ? r : 0f;
+    }
+
+    static float SeaRadius(PlanetConfig config)
+        => PlanetWaterSampler.UsesMultiLevelWater(config)
+            ? PlanetWaterSampler.GetOceanFillRadius(config)
+            : config.SeaLevel;
+
+    static PlanetWaterfallGeometry.Settings MakeWaterfallSettings(PlanetConfig config, int relax)
+    {
+        var s = new PlanetWaterfallGeometry.Settings { SeaRadius = SeaRadius(config) };
+        // Real cliffs first. When a stream is close and nothing that steep is, settle for
+        // steep steps, then for any stretch where the stream tumbles downhill.
+        switch (relax)
+        {
+            case 0:
+                break;
+            case 1:
+                s.SteepSlope = 0.6f;
+                s.MinFallDrop = 6f;
+                s.MinPeakSlope = 0.85f;
+                break;
+            default:
+                s.SteepSlope = 0.45f;
+                s.MinFallDrop = 4.5f;
+                s.MinPeakSlope = 0.6f;
+                break;
+        }
+        return s;
+    }
+
+    static PlanetWaterfallGeometry.WaterSampler MakeWaterSampler(PlanetTerrain terrain, PlanetConfig config)
+    {
+        float sea = SeaRadius(config);
+        return (dir, crustRadius, afterFall) =>
+        {
+            var w = terrain.SampleWaterSurfaceCached(dir);
+            if (w.Mask >= 0.2f && w.Radius > crustRadius + 0.1f)
+            {
+                switch (w.Kind)
+                {
+                    case PlanetWaterKind.Ocean:
+                    case PlanetWaterKind.Lake:
+                    case PlanetWaterKind.Pond:
+                        return w.Radius;
+                    case PlanetWaterKind.River:
+                        // The stream the water left only counts again once the fall is over.
+                        if (afterFall) return w.Radius;
+                        break;
+                }
+            }
+            // The water mesh floods any ground below the sea, whatever the sampler says.
+            return sea > 1f && crustRadius < sea - 0.2f ? sea : 0f;
+        };
+    }
+
+    /// <summary>A tall fall carries a wide sheet.</summary>
+    static float FallWidth(float baseWidth, float fallDrop)
+        => Math.Clamp(MathF.Max(baseWidth, fallDrop * 0.42f), 8f, 22f);
+
+    /// <summary>The brook above a fall and the run-off below it stay about as wide as the stream.</summary>
+    static float BrookWidth(float baseWidth)
+        => Math.Clamp(baseWidth * 0.5f, 3.5f, 6f);
+
+    /// <summary>
+    /// Look for places where a highland stream reaches a drop. Streams are only a few metres
+    /// wide, so the search finds one with cheap probes and then walks along it, a handful of
+    /// points per tick.
+    /// </summary>
+    void SearchWaterfalls(PlanetTerrain terrain, PlanetConfig config, SN.Vector3 camDir, float cosCut)
+    {
+        DebugWaterfallProbes = 0;
+        if (_plannedFall != null)
+        {
+            var plan = _plannedFall;
+            _plannedFall = null;
+            BuildPlannedWaterfall(terrain, config, plan);
+            return;
+        }
+        if (!terrain.HasHighlandStreams)
+            return;
+        int active = ActiveWaterfallCount;
+        if (active >= MaxActiveWaterfalls)
+            return;
+
+        WaterfallSpringRecipe? recipe = null;
+        for (int i = 0; i < _waterfallSprings.Length; i++)
+        {
+            if (_waterfallSprings[i].MistIntensity <= 0.02f) continue;
+            recipe = _waterfallSprings[i];
+            break;
+        }
+        if (recipe == null)
+            return;
+
+        float radius = MathF.Max(1f, config.Radius);
+        bool moved = SN.Vector3.Dot(camDir, _waterfallSearchCentre) < MathF.Cos(60f / radius);
+        if (moved)
+            _waterfallDryTicks = 0;
+        // With nothing to show yet, accept gentler drops the longer the search goes on.
+        int relax = active > 0 ? 0 : _waterfallDryTicks >= 30 ? 2 : _waterfallDryTicks >= 12 ? 1 : 0;
+        if (moved || relax != _waterfallRelax || ++_waterfallSearchTicks > 120)
+        {
+            // New ground, new rules, or the shell has had time to refine: look again.
+            _streamVisited.Clear();
+            _streamSeeds.Clear();
+            _streamWaiting.Clear();
+            _waterfallSearchTicks = 0;
+            _waterfallSearchCentre = camDir;
+            _waterfallRelax = relax;
+            DebugWaterfallRejected = 0;
+        }
+
+        // Stream points whose chunk was being rebuilt last tick get another look.
+        for (int i = 0; i < _streamWaiting.Count; i++)
+            _streamSeeds.Enqueue(_streamWaiting[i]);
+        _streamWaiting.Clear();
+
+        float maxAng = MathF.Acos(Math.Clamp(cosCut, -1f, 1f));
+        int visits = WaterfallVisitBudget;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        long allowance = System.Diagnostics.Stopwatch.Frequency * WaterfallSearchMillis / 1000;
+        for (int probe = 0; probe < WaterfallProbeBudget && visits > 0; probe++)
+        {
+            // Tracing a stream point down a hillside takes milliseconds. Once one has been
+            // paid for, the rest wait for the next tick rather than stack up in this frame.
+            if (System.Diagnostics.Stopwatch.GetTimestamp() - started > allowance)
+                break;
+            var seed = _streamSeeds.Count > 0
+                ? _streamSeeds.Dequeue()
+                : ScatterAroundCamera(camDir, _waterfallScatter++, recipe.Seed, maxAng);
+            if (SN.Vector3.Dot(seed, camDir) < cosCut) continue;
+            DebugWaterfallProbes++;
+
+            if (!TrySnapToStream(terrain, radius, ref seed)) continue;
+            // Wait for a mesh before judging the ground, and do not write the spot off: the
+            // walk along the stream would stop here for good if it were simply dropped.
+            if (!terrain.IsTerrainSettledForVegetation(seed))
+            {
+                if (_streamWaiting.Count < 64) _streamWaiting.Add(seed);
+                continue;
+            }
+            if (!_streamVisited.Add(StreamCell(seed, radius))) continue;
+            visits--;
+
+            EnqueueStreamNeighbours(terrain, radius, seed, camDir, cosCut);
+            if (TryPlanWaterfall(terrain, config, recipe, seed, relax))
+            {
+                _waterfallDryTicks = 0;
+                return; // one fall at a time: it is built next tick
+            }
+        }
+
+        if (active == 0 && _streamVisited.Count > 0)
+            _waterfallDryTicks++;
+    }
+
+    /// <summary>
+    /// Five-metre cell on the sphere, for remembering which stream points were examined.
+    /// Smaller than the stride the search takes along a stream, so the next point along is
+    /// never mistaken for the one just visited.
+    /// </summary>
+    static long StreamCell(SN.Vector3 dir, float radius)
+    {
+        float q = radius / 5f;
+        long x = (long)MathF.Round(dir.X * q);
+        long y = (long)MathF.Round(dir.Y * q);
+        long z = (long)MathF.Round(dir.Z * q);
+        return ((x & 0x1FFFFF) << 42) | ((y & 0x1FFFFF) << 21) | (z & 0x1FFFFF);
+    }
+
+    /// <summary>
+    /// Move a point that is near a highland stream onto its centre line. False when it is
+    /// not near one, or the stream there is too faint to be drawn as water.
+    /// </summary>
+    static bool TrySnapToStream(PlanetTerrain terrain, float radius, ref SN.Vector3 dir)
+    {
+        if (!PlanetWaterfallGeometry.SnapToStream(MakeStreamSampler(terrain), radius, ref dir, out _))
+            return false;
+        // The band only says where a stream would run. This asks whether one does, and
+        // whether the point has landed on its water rather than beside it.
+        return terrain.SampleStreamMask(dir, 1.5f) >= PlanetWaterfallGeometry.StreamPresent;
+    }
+
+    /// <summary>
+    /// Queue the two points where the stream crosses a ring around <paramref name="dir"/>, so
+    /// the search walks along it in both directions.
+    /// </summary>
+    void EnqueueStreamNeighbours(PlanetTerrain terrain, float radius, SN.Vector3 dir, SN.Vector3 camDir, float cosCut)
+    {
+        if (_streamSeeds.Count > 128)
+            return;
+        PlanetWaterfallGeometry.Basis(dir, out var e1, out var e2);
+        const int count = 16;
+        float ang = 10f / radius;
+        Span<float> reading = stackalloc float[count];
+        int first = -1;
+        for (int i = 0; i < count; i++)
+        {
+            float a = i * (2f * MathF.PI / count);
+            var p = SN.Vector3.Normalize(dir + (e1 * MathF.Cos(a) + e2 * MathF.Sin(a)) * ang);
+            reading[i] = terrain.SampleStreamBand(p, StreamBandScale);
+            if (first < 0 || reading[i] > reading[first]) first = i;
+        }
+        if (first < 0 || reading[first] < 0.1f)
+            return;
+        // The other crossing is somewhere on the far side of the ring.
+        int second = -1;
+        for (int k = count / 4 + 1; k < count - count / 4; k++)
+        {
+            int i = (first + k) % count;
+            if (second < 0 || reading[i] > reading[second]) second = i;
+        }
+
+        Enqueue(first);
+        if (second >= 0 && reading[second] >= 0.1f) Enqueue(second);
+
+        void Enqueue(int i)
+        {
+            float a = i * (2f * MathF.PI / count);
+            var p = SN.Vector3.Normalize(dir + (e1 * MathF.Cos(a) + e2 * MathF.Sin(a)) * ang);
+            if (SN.Vector3.Dot(p, camDir) < cosCut) return;
+            if (_streamVisited.Contains(StreamCell(p, radius))) return;
+            _streamSeeds.Enqueue(p);
+        }
+    }
+
+    /// <summary>
+    /// Trace the water downhill from a point on a stream and, when it really drops, keep the
+    /// course for <see cref="BuildPlannedWaterfall"/> to build next tick. Tracing and
+    /// draping are each several milliseconds; together in one frame they showed as a hitch.
+    /// </summary>
+    bool TryPlanWaterfall(PlanetTerrain terrain, PlanetConfig config, WaterfallSpringRecipe recipe,
+        SN.Vector3 streamDir, int relax)
+    {
+        float radius = MathF.Max(1f, config.Radius);
+        float minCos = MathF.Cos(WaterfallSpacing / radius);
+        if (NearActiveFall(streamDir, minCos))
+            return false;
+
+        PlanetWaterfallGeometry.RadiusSampler crust = d => CrustRadius(terrain, d);
+        float r0 = crust(streamDir);
+        if (r0 <= 1f)
+            return false;
+
+        // Which way the hillside falls, taken wide enough to ignore the stream's own channel.
+        // Level country is turned away here, before the costly trace.
+        var settings = MakeWaterfallSettings(config, relax);
+        if (!PlanetWaterfallGeometry.Gradient(crust, streamDir, r0, 9f, out var trend))
+            return false;
+        float trendSlope = trend.Length();
+        if (trendSlope < 0.08f)
+            return false;
+        var downhill = -trend / trendSlope;
+        float r20 = crust(SN.Vector3.Normalize(streamDir + downhill * (20f / r0)));
+        float r40 = crust(SN.Vector3.Normalize(streamDir + downhill * (40f / r0)));
+        bool dropsSoon = r20 > 1f && r0 - r20 >= settings.MinFallDrop * 0.6f;
+        bool dropsLater = r40 > 1f && r0 - r40 >= settings.MinFallDrop;
+        if (!dropsSoon && !dropsLater)
+            return false;
+
+        // A point part-way down a steep stretch is not where the water starts to fall.
+        // Every point of that stretch leads back up to the one place where it does.
+        var stream = MakeStreamSampler(terrain);
+        var present = MakeStreamPresence(terrain);
+        var top = streamDir;
+        if (PlanetWaterfallGeometry.FindStreamLip(crust, stream, present, streamDir, settings.SteepSlope,
+                LipWalkStep, LipWalkReach,
+                // These points all belong to the fall being placed. Do not examine them again.
+                c => _streamVisited.Add(StreamCell(c, radius)), out var walked))
+        {
+            if (NearActiveFall(walked, minCos))
+                return false;
+            float rTop = crust(walked);
+            if (rTop > 1f && PlanetWaterfallGeometry.Gradient(crust, walked, rTop, 9f, out var topTrend)
+                         && topTrend.Length() > 0.02f)
+            {
+                top = walked;
+                downhill = -SN.Vector3.Normalize(topTrend);
+                r0 = rTop;
+            }
+        }
+
+        // The steep stretch of the stream is the fall: the water keeps to the stream's course
+        // and ends back in it. Where the stream runs along the hillside instead of down it,
+        // the water spills over its lower bank and finds its own way.
+        var water = MakeWaterSampler(terrain, config);
+        bool followsStream = true;
+        var root = top;
+        SN.Vector3 leadFrom = default;
+        var path = PlanetWaterfallGeometry.Trace(crust, water, root, settings, stream, present);
+        if (path == null || !path.HasFall(settings))
+        {
+            followsStream = false;
+            root = BankBelowStream(terrain, top, downhill, r0);
+            leadFrom = top;
+            path = PlanetWaterfallGeometry.Trace(crust, water, root, settings);
+            if (path == null || !path.HasFall(settings))
+            {
+                DebugWaterfallRejected++;
+                return false;
+            }
+        }
+
+        // Stream points a long way up it all trace down to this same fall, and must not
+        // each lay a sheet of their own over it.
+        if (!FinishCourse(path, crust, settings, leadFrom, null, radius) || !path.HasFall(settings))
+            return false;
+        var lip = path.Nodes[path.FallStartNode].Dir;
+        if (NearActiveFall(lip, minCos))
+            return false;
+
+        float baseWidth = Math.Clamp(recipe.ChannelWidth * config.Radius * 0.6f, 6f, 12f);
+        settings.Width = FallWidth(baseWidth, path.FallDrop);
+        settings.BrookWidth = BrookWidth(baseWidth);
+        _plannedFall = new PlannedFall
+        {
+            Path = path,
+            Settings = settings,
+            Root = root,
+            LeadFrom = leadFrom,
+            Lip = lip,
+            FollowsStream = followsStream,
+            Relax = relax,
+            BaseWidth = baseWidth,
+            // The recipe's default mist setting gives the full effect.
+            MistScale = Math.Clamp(recipe.MistIntensity / 0.8f, 0f, 1.5f),
+            Seed = recipe.Seed
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// The second half of placing a fall, a tick after its course was traced: drape the
+    /// sheet over the rock and put it in the scene.
+    /// </summary>
+    void BuildPlannedWaterfall(PlanetTerrain terrain, PlanetConfig config, PlannedFall plan)
+    {
+        PlanetWaterfallGeometry.RadiusSampler crust = d => CrustRadius(terrain, d);
+        var path = plan.Path;
+        var start = path.Nodes[0].Dir;
+        float startR = crust(start);
+        if (startR <= 1f)
+            return;
+        var origin = start * startR;
+        var ribbon = PlanetWaterfallGeometry.BuildRibbon(path, crust, origin, plan.Settings,
+            MakeWaterSampler(terrain, config));
+        if (ribbon == null)
+            return;
+
+        int serial = ++_waterfallSerial;
+        var go = new GameObject($"WaterfallSheet_{serial}")
+        {
+            HideInHierarchy = !ShowWaterfallsInHierarchy,
+            IsRuntimeGenerated = true
+        };
+        // The object sits at the top of the fall; the mesh is built relative to it.
+        go.Transform.Position = new Vector3(origin.X, origin.Y, origin.Z);
+
+        var se = new StreamedEmitter
+        {
+            Key = $"wf:{serial}",
+            Go = go,
+            IsWaterfall = true,
+            Sheet = go.AddBehavior<PlanetWaterfallSheet>(),
+            StartDir = plan.Root,
+            LeadDir = plan.LeadFrom,
+            LipDir = plan.Lip,
+            FollowsStream = plan.FollowsStream,
+            Relax = plan.Relax,
+            BaseWidth = plan.BaseWidth,
+            MistScale = plan.MistScale,
+            Seed = plan.Seed + serial,
+            Path = path,
+            Width = plan.Settings.Width
+        };
+        ApplyWaterfallGeometry(se, ribbon);
+        se.TracedLod = FallLod(terrain, se);
+
+        EnsureWaterfallRoot().AddChild(go);
+        _activeEmitters[se.Key] = se;
+        SceneService.NotifyChanged(markDirty: false);
+        Log.Info($"[Waterfall] {go.Name}: {ribbon.FallDrop:F0} m fall, {ribbon.Length:F0} m of water" +
+                 (plan.FollowsStream ? ", down the stream's course" : ", spilling from the stream's bank") +
+                 (path.End == PlanetWaterfallGeometry.EndKind.Water ? ", reaches water"
+                     : path.End == PlanetWaterfallGeometry.EndKind.Joins ? ", joins another fall" : ""));
+    }
+
+    /// <summary>
+    /// Finish a traced course: start it back at the stream a spill comes from, begin the
+    /// sheet just above the lip, and end it where it runs into a fall that is already there.
+    /// False when it turns out to be that other fall's water.
+    /// </summary>
+    bool FinishCourse(PlanetWaterfallGeometry.FlowPath path, PlanetWaterfallGeometry.RadiusSampler crust,
+        PlanetWaterfallGeometry.Settings settings, SN.Vector3 leadFrom, StreamedEmitter? self, float radius)
+    {
+        if (leadFrom.LengthSquared() > 0.5f)
+            PlanetWaterfallGeometry.PrependLead(path, crust, leadFrom, settings);
+        PlanetWaterfallGeometry.TrimLead(path, WaterfallLead, settings);
+
+        // Two falls that run into the same gully would be drawn one on top of the other
+        // from there down. The later one ends at the meeting.
+        float reach = 6f / radius;
+        float reachSq = reach * reach;
+        var nodes = path.Nodes;
+        int meet = -1;
+        for (int i = 0; i < nodes.Count && meet < 0; i++)
+        {
+            foreach (var other in _activeEmitters.Values)
+            {
+                if (!other.IsWaterfall || ReferenceEquals(other, self) || other.Path == null) continue;
+                // A fall that itself ends by joining another lies on that other's course at
+                // its foot. Meeting it there must not cut the main fall off part-way down.
+                if (other.Path.End == PlanetWaterfallGeometry.EndKind.Joins) continue;
+                var theirs = other.Path.Nodes;
+                for (int k = 0; k < theirs.Count; k += 2)
+                {
+                    if ((nodes[i].Dir - theirs[k].Dir).LengthSquared() > reachSq) continue;
+                    meet = i;
+                    break;
+                }
+                if (meet >= 0) break;
+            }
+        }
+        if (meet < 0)
+            return true;
+
+        // Met before it had fallen any distance of its own: it is the same water.
+        if (meet <= path.FallStartNode
+            || nodes[path.FallStartNode].Radius - nodes[meet].Radius < settings.MinFallDrop)
+            return false;
+        PlanetWaterfallGeometry.EndAt(path, meet + 2, PlanetWaterfallGeometry.EndKind.Joins, settings);
+        return true;
+    }
+
+    /// <summary>True when a fall already goes over the edge within the spacing of <paramref name="dir"/>.</summary>
+    bool NearActiveFall(SN.Vector3 dir, float minCos)
+    {
+        foreach (var other in _activeEmitters.Values)
+        {
+            if (other.IsWaterfall && SN.Vector3.Dot(other.LipDir, dir) > minCos)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The band a stream's course is found and followed by. The water itself is a couple of
+    /// metres across, too narrow to steer a metre-and-a-half stride, so the band is six times
+    /// that. It is the cheap, shape-only reading: following a stream takes hundreds of them.
+    /// </summary>
+    static PlanetWaterfallGeometry.StreamSampler MakeStreamSampler(PlanetTerrain terrain)
+        => d => terrain.SampleStreamBand(d, StreamBandScale);
+
+    /// <summary>
+    /// Whether the stream really runs at a point on its course: inside its altitude range,
+    /// in a biome that carries it. Costly, so it is asked once per stride at most.
+    /// </summary>
+    static PlanetWaterfallGeometry.StreamSampler MakeStreamPresence(PlanetTerrain terrain)
+        => d => terrain.SampleStreamMask(d, 3f);
+
+    /// <summary>
+    /// A point just outside the stream on its downhill side: where the water would spill
+    /// when the stream runs across a slope instead of down it.
+    /// </summary>
+    static SN.Vector3 BankBelowStream(PlanetTerrain terrain, SN.Vector3 streamDir, SN.Vector3 downhill, float radius)
+    {
+        var p = streamDir;
+        for (int i = 1; i <= 6; i++)
+        {
+            p = SN.Vector3.Normalize(streamDir + downhill * (i * 1.5f / radius));
+            if (terrain.SampleStreamMask(p, 1f) < 0.05f)
+                break;
+        }
+        return p;
+    }
+
+    static void ApplyWaterfallGeometry(StreamedEmitter se, PlanetWaterfallGeometry.Ribbon ribbon)
+    {
+        PlanetWaterfallGeometry.Mist? mist = null;
+        if (se.MistScale >= 0.1f)
+        {
+            for (int i = 0; i < ribbon.Plunges.Count; i++)
+            {
+                var plunge = ribbon.Plunges[i];
+                plunge.Strength = Math.Clamp(plunge.Strength * se.MistScale, 0f, 1.25f);
+                ribbon.Plunges[i] = plunge;
+            }
+            mist = PlanetWaterfallGeometry.BuildMist(ribbon, se.Seed);
+        }
+        se.Sheet!.SetGeometry(ribbon, mist);
+        se.ProbeDirs = ribbon.ProbeDirs;
+        se.ProbeRadii = ribbon.ProbeRadii;
+    }
+
+    /// <summary>Finest chunk level drawn anywhere under the fall.</summary>
+    static int FallLod(PlanetTerrain terrain, StreamedEmitter se)
+    {
+        var chunks = terrain.ChunkManager;
+        if (chunks == null)
+            return 0;
+        int lod = 0;
+        for (int i = 0; i < se.ProbeDirs.Length; i++)
+        {
+            var node = chunks.FindRenderableAtDirection(se.ProbeDirs[i]);
+            if (node != null && node.LodLevel > lod)
+                lod = node.LodLevel;
+        }
+        return lod;
+    }
+
+    /// <summary>
+    /// A fall is draped on the shell that was drawn when it was placed. When a finer or
+    /// coarser LOD moves that rock, the sheet is laid on it again. The course of the water
+    /// is kept, so the fall stays where it is while chunks swap under it; it is only traced
+    /// afresh the first time finer rock than it has yet seen arrives, one fall per tick.
+    /// </summary>
+    void RefreshWaterfalls(PlanetTerrain terrain, PlanetConfig config)
+    {
+        bool traced = false;
+        _pruneBuf.Clear();
+        foreach (var se in _activeEmitters.Values)
+        {
+            if (!se.IsWaterfall || se.Sheet == null) continue;
+            // Chunks near the camera can swap back and forth between two levels. The fall
+            // follows, but not on every swap.
+            if (se.RebuildHold > 0)
+            {
+                se.RebuildHold--;
+                continue;
+            }
+
+            float worst = 0f;
+            for (int i = 0; i < se.ProbeDirs.Length; i++)
+            {
+                float r = CrustRadius(terrain, se.ProbeDirs[i]);
+                if (r <= 1f)
+                {
+                    // No mesh there this instant: judge it next tick.
+                    worst = 0f;
+                    break;
+                }
+                worst = MathF.Max(worst, MathF.Abs(r - se.ProbeRadii[i]));
+            }
+            if (worst < 0.45f) continue;
+            if (!terrain.IsTerrainSettledForVegetation(se.StartDir)) continue;
+
+            bool finer = se.Path == null || FallLod(terrain, se) > se.TracedLod;
+            if (finer && traced) continue; // this one's trace waits for the next tick
+            traced |= finer;
+            se.RebuildHold = 1;
+            if (!RebuildWaterfall(terrain, config, se, finer))
+                _pruneBuf.Add(se.Key); // finer rock shows there is no drop here after all
+        }
+        RemovePruned();
+    }
+
+    /// <summary>False when the fall should be taken away.</summary>
+    bool RebuildWaterfall(PlanetTerrain terrain, PlanetConfig config, StreamedEmitter se, bool trace)
+    {
+        PlanetWaterfallGeometry.RadiusSampler crust = d => CrustRadius(terrain, d);
+        var settings = MakeWaterfallSettings(config, se.Relax);
+        var water = MakeWaterSampler(terrain, config);
+        var path = se.Path;
+        if (trace || path == null)
+        {
+            se.TracedLod = Math.Max(se.TracedLod, FallLod(terrain, se));
+            path = PlanetWaterfallGeometry.Trace(crust, water, se.StartDir, settings,
+                se.FollowsStream ? MakeStreamSampler(terrain) : null, MakeStreamPresence(terrain));
+            if (path == null)
+                return true; // no mesh at the top this instant: keep what is drawn
+            // Another level can shave a little off the drop. Give the fall up only when it is really gone.
+            if (path.Nodes.Count < 8 || path.FallDrop < settings.MinFallDrop * 0.5f)
+                return false;
+            if (!FinishCourse(path, crust, settings, se.LeadDir, se, MathF.Max(1f, config.Radius)))
+                return false;
+            se.Width = FallWidth(se.BaseWidth, path.FallDrop);
+        }
+        else if (!PlanetWaterfallGeometry.Redrape(path, crust, settings))
+        {
+            return true; // part of it has no mesh this instant: try again next tick
+        }
+
+        settings.Width = se.Width;
+        settings.BrookWidth = BrookWidth(se.BaseWidth);
+        var p = se.Go.Transform.Position;
+        var origin = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+        var ribbon = PlanetWaterfallGeometry.BuildRibbon(path, crust, origin, settings, water);
+        if (ribbon == null)
+            return true;
+        ApplyWaterfallGeometry(se, ribbon);
+        se.Path = path;
+        se.LipDir = path.Nodes[path.FallStartNode].Dir;
+        return true;
+    }
+
+    static SN.Vector3 ScatterAroundCamera(SN.Vector3 cam, int index, int seed, float maxAng)
+    {
+        if (cam.LengthSquared() < 1e-8f)
+            cam = SN.Vector3.UnitY;
+        else
+            cam = SN.Vector3.Normalize(cam);
+        float a = index * 2.399963f + (seed & 255) * 0.017f;
+        float u = (index * 0.618034f) % 1f;
+        float rad = Math.Clamp(maxAng, 0.05f, 0.7f) * (0.2f + 0.8f * u);
+        var seedV = MathF.Abs(cam.Y) < 0.9f ? SN.Vector3.UnitY : SN.Vector3.UnitX;
+        var t0 = SN.Vector3.Normalize(SN.Vector3.Cross(seedV, cam));
+        var t1 = SN.Vector3.Normalize(SN.Vector3.Cross(cam, t0));
+        return SN.Vector3.Normalize(cam + (t0 * MathF.Cos(a) + t1 * MathF.Sin(a)) * rad);
+    }
+
+    // ───────────────────────────── geysers ─────────────────────────────
+
+    void SpawnGeyserSteam(PlanetTerrain terrain, PlanetConfig config, SN.Vector3 camDir, float cosCut, float worldScale)
+    {
+        // Waterfalls share the table but are counted against their own limit.
+        int steam = _activeEmitters.Count - ActiveWaterfallCount;
+        for (int i = 0; i < _geysers.Length && steam < MaxActiveMistEmitters; i++)
         {
             var gy = _geysers[i];
             var dirs = PlanetSurfaceUtility.GetGeyserAnchors(config, gy, i);
-            for (int k = 0; k < dirs.Length && _activeEmitters.Count < MaxActiveMistEmitters; k++)
+            for (int k = 0; k < dirs.Length && steam < MaxActiveMistEmitters; k++)
             {
                 var dir = dirs[k];
                 if (SN.Vector3.Dot(dir, camDir) < cosCut) continue;
@@ -180,7 +1021,7 @@ public sealed class PlanetLifeStreaming : Behavior
 
                 float r = terrain.SampleSurfaceRadius(dir) / worldScale;
                 var localPos = dir * (r + 0.4f);
-                var go = new GameObject($"GeyserSteam_{i}_{k}");
+                var go = new GameObject($"GeyserSteam_{i}_{k}") { IsRuntimeGenerated = true };
                 go.Transform.Position = new Vector3(localPos.X, localPos.Y, localPos.Z);
                 var pe = new ParticleEmitter
                 {
@@ -200,6 +1041,7 @@ public sealed class PlanetLifeStreaming : Behavior
                     Loop = true
                 };
                 go.AddBehavior(pe);
+                pe.Play();
                 gameObject?.AddChild(go);
                 _activeEmitters[key] = new StreamedEmitter
                 {
@@ -211,56 +1053,12 @@ public sealed class PlanetLifeStreaming : Behavior
                     BaseRate = 28f,
                     PhaseOffset = (k * 3.17f + i * 7.13f) % MathF.Max(2f, gy.EruptionIntervalSec)
                 };
-            }
-        }
-
-        // Waterfall springs
-        for (int i = 0; i < _waterfallSprings.Length && _activeEmitters.Count < MaxActiveMistEmitters; i++)
-        {
-            var ws = _waterfallSprings[i];
-            if (ws.MistIntensity <= 0.02f) continue;
-            var dirs = PlanetSurfaceUtility.GetWaterfallSpringAnchors(config, ws, i);
-            for (int k = 0; k < dirs.Length && _activeEmitters.Count < MaxActiveMistEmitters; k++)
-            {
-                var dir = dirs[k];
-                if (SN.Vector3.Dot(dir, camDir) < cosCut) continue;
-                string key = $"ws:{i}:{k}";
-                if (_activeEmitters.ContainsKey(key)) continue;
-
-                float r = terrain.SampleSurfaceRadius(dir) / worldScale;
-                var localPos = dir * (r + 0.5f);
-                var go = new GameObject($"WaterfallMist_{i}_{k}");
-                go.Transform.Position = new Vector3(localPos.X, localPos.Y, localPos.Z);
-                float rate = Math.Clamp(18f * ws.MistIntensity, 4f, 45f);
-                var pe = new ParticleEmitter
-                {
-                    EmissionRate = rate,
-                    MaxParticles = 100,
-                    Shape = EmitterShape.Sphere,
-                    ShapeRadius = 1.6f,
-                    Lifetime = 2.4f,
-                    StartSpeed = 1.8f,
-                    StartSize = 1.2f,
-                    EndSize = 3.4f,
-                    EmissionDirection = dir,
-                    StartColor = new SN.Vector4(0.88f, 0.94f, 1.0f, 0.42f * Math.Clamp(ws.MistIntensity, 0.2f, 1.5f)),
-                    EndColor = new SN.Vector4(0.88f, 0.94f, 1.0f, 0f),
-                    PlayOnAwake = true,
-                    Loop = true
-                };
-                go.AddBehavior(pe);
-                gameObject?.AddChild(go);
-                _activeEmitters[key] = new StreamedEmitter
-                {
-                    Key = key,
-                    Go = go,
-                    Emitter = pe,
-                    IsGeyser = false,
-                    BaseRate = rate
-                };
+                steam++;
             }
         }
     }
+
+    // ───────────────────────────── landmark POIs ─────────────────────────────
 
     void UpdateLandmarkPois(PlanetTerrain terrain, PlanetConfig config, SN.Vector3 camDir, float maxAng, float worldScale)
     {
@@ -369,11 +1167,36 @@ public sealed class PlanetLifeStreaming : Behavior
     void ClearStreamedObjects()
     {
         foreach (var se in _activeEmitters.Values)
-            se.Go.RemoveFromParent();
+            DestroyStreamed(se.Go);
         foreach (var go in _activePois.Values)
             go.RemoveFromParent();
         _activeEmitters.Clear();
         _activePois.Clear();
+
+        _streamSeeds.Clear();
+        _streamWaiting.Clear();
+        _streamVisited.Clear();
+        _plannedFall = null;
+        _waterfallSearchTicks = 0;
+        _waterfallDryTicks = 0;
+        _waterfallRelax = 0;
+        _waterfallFaulted = false;
+
+        if (_waterfallRoot != null)
+        {
+            DestroyStreamed(_waterfallRoot);
+            _waterfallRoot = null;
+            SceneService.NotifyChanged(markDirty: false);
+        }
+        else if (gameObject != null)
+        {
+            for (int i = gameObject.Children.Count - 1; i >= 0; i--)
+            {
+                var c = gameObject.Children[i];
+                if (c != null && c.Name == WaterfallRootName)
+                    DestroyStreamed(c);
+            }
+        }
     }
 
     public string MakeCellKey(int face, float u, float v)

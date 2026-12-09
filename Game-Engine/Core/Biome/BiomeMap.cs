@@ -365,7 +365,8 @@ public sealed class BiomeMap
             {
                 // Skip biome filter to avoid GetBiomes → GetMoisture recursion.
                 float mask = PlanetWaterSampler.SampleRiverMask(
-                    dir, paths[i], _riverPrimary, _riverMeander, biomeMap: null);
+                    dir, paths[i], _riverPrimary, _riverMeander, biomeMap: null,
+                    coordinateRadius: _config.Radius);
                 prox = MathF.Max(prox, mask);
             }
         }
@@ -383,7 +384,8 @@ public sealed class BiomeMap
                 },
                 _riverPrimary,
                 _riverMeander,
-                biomeMap: null);
+                biomeMap: null,
+                coordinateRadius: _config.Radius);
             prox = MathF.Max(prox, mask);
         }
 
