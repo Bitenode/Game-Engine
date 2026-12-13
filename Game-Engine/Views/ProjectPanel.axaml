@@ -159,7 +159,7 @@
 					<TextBox x:Name="FilterText"
 							 Grid.Column="1"
 							 Classes="proj-search-input"
-							 Watermark="Filter by file or folder name… (Ctrl+F)"/>
+							 PlaceholderText="Filter by file or folder name… (Ctrl+F)"/>
 
 					<!-- Trailing clear button -->
 					<Button x:Name="BtnClearFilter"

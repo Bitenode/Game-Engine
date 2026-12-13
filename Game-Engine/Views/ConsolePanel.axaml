@@ -238,7 +238,7 @@
 					<TextBox x:Name="FilterText"
 							 Grid.Column="1"
 							 Classes="console-search-input"
-							 Watermark="Search messagesâ€¦" />
+							 PlaceholderText="Search messages…" />
 
 					<Button x:Name="BtnClearSearch"
 							Grid.Column="2"
@@ -314,7 +314,7 @@
 					 Grid.Row="1" Grid.Column="0"
 					 CornerRadius="4"
 					 FontSize="12"
-					 Watermark="&gt; enter command..." />
+					 PlaceholderText="&gt; enter command..." />
 
 			<Button x:Name="RunButton"
 					Grid.Row="1" Grid.Column="1"

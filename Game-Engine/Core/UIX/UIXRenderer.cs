@@ -71,7 +71,7 @@ namespace Game_Engine.Core.UIX
                 var box = new TextBox
                 {
                     Text = tbox.Text ?? "",
-                    Watermark = tbox.Placeholder,
+                    PlaceholderText = tbox.Placeholder,
                     AcceptsReturn = tbox.Multiline,
                     MinLines = tbox.Multiline ? Math.Max(1, tbox.MinLines) : 1,
                     Margin = tbox.Margin,

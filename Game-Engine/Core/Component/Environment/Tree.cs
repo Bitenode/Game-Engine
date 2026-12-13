@@ -55,21 +55,17 @@ namespace Game_Engine.Core.Component
         [Persist] public float WindSpeed { get; set; } = 1f;     // multiplier
         [Persist] public bool IsVegetation { get; set; } = true; // enable wind vertex anim
 
-        // ── Runtime ──
-        private bool _meshDirty = true;
-
         /// <summary>True if using an imported model rather than procedural generation.</summary>
         public bool IsImportMode => !string.IsNullOrEmpty(ModelPath);
 
         /// <summary>Marks the tree for rebuild on next access.</summary>
-        public void MarkDirty() { _meshDirty = true; SceneService.NotifyChanged(); }
+        public void MarkDirty() => SceneService.NotifyChanged();
 
         public override void Awake() => RebuildTree();
 
         /// <summary>Rebuild the tree mesh (procedural or imported).</summary>
         public void RebuildTree()
         {
-            _meshDirty = false;
             var mf = GetComponent<MeshFilter>();
             var mrSelf = GetComponent<MeshRenderer>();
             var lod = GetComponent<TreeLOD>();

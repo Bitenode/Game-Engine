@@ -495,6 +495,16 @@ public class MyLight : Behavior
 
 Path strings are stored project-relative when possible. Import uses the shared `AssetPathEditor` in `Views/Inspector/`.
 
+### Reference and path fields (no custom inspector required)
+| Property type | Inspector UI | Drag-drop |
+|---------------|--------------|-----------|
+| `GameObject` | Scene object combo + **Clear** | Hierarchy row, or **`.prefab`** from Project (instantiates) |
+| `Behavior` / `T : Behavior` | Combo of matching components on scene objects | GameObject from Hierarchy that has `T` |
+| `string` + `[AssetPath]` or inferred `*Path` / `*File` / `*Asset` | `AssetPathEditor` (Import / Clear / hint strip) | Project file rows and OS file drops |
+| `Mesh` (built-in primitive picker) | Primitive list + model drop | Model files from Project |
+
+Project drags use `EditorDragFormats.ProjectNodePath`; Hierarchy drags use `GameObjectRef`. See [Editor Guide — Property editors](02_Editor_Guide.md#property-editors) and [Asset inspector mode](02_Editor_Guide.md#asset-inspector-mode).
+
 ### Built-in component inspectors
 Engine components with non-trivial UI register through `ComponentInspectorRegistry` (see `Views/Inspector/BuiltinComponentInspectors.cs`). User scripts do not need this unless you ship editor-only chrome for your own types.
 

@@ -17,6 +17,7 @@ using Game_Engine.Core;
 using Game_Engine.Core.Component;
 using Game_Engine.Core.Editor;
 using Game_Engine.Core.Importers;
+using Game_Engine.Views.Inspector;
 
 namespace Game_Engine.Views
 {
@@ -1106,32 +1107,15 @@ namespace Game_Engine.Views
                 return;
             }
 
-            // Accept .prefab files from ProjectPanel (or OS file drop)
-            if (e.Payload().HasFiles)
+            // Accept .prefab / model files from ProjectPanel (or OS file drop)
+            if (EditorModelDrop.TryGetDroppedPrefabPath(e) != null ||
+                EditorModelDrop.TryGetDroppedModelPath(e) != null)
             {
-                var files = e.Payload().GetFilePaths()?.ToList();
-                if (files != null && files.Any(f => f.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase)))
-                {
-                    var tvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
-                    SetDropTargetVisual(tvi, tvi == null);
-                    e.DragEffects = DragDropEffects.Copy;
-                    e.Handled = true;
-                    return;
-                }
-            }
-
-            // Also accept the project-node-path format (ProjectPanel internal format)
-            if (e.Payload().GetProjectNodePath() != null)
-            {
-                var path = e.Payload().GetProjectNodePath();
-                if (path != null && path.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
-                {
-                    var tvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
-                    SetDropTargetVisual(tvi, tvi == null);
-                    e.DragEffects = DragDropEffects.Copy;
-                    e.Handled = true;
-                    return;
-                }
+                var tvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
+                SetDropTargetVisual(tvi, tvi == null);
+                e.DragEffects = DragDropEffects.Copy;
+                e.Handled = true;
+                return;
             }
 
             ClearDropTargetVisual();
@@ -1189,44 +1173,21 @@ namespace Game_Engine.Views
                 return;
             }
 
-            // Prefab file drop
-            string prefabPath = null;
+            // Prefab / model file drop from Project panel or OS
+            var dropTvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
+            var dropParent = dropTvi?.DataContext as GameObject;
 
-            if (e.Payload().HasFiles)
-            {
-                var files = e.Payload().GetFilePaths()?.ToList();
-                prefabPath = files?.FirstOrDefault(f => f.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase));
-            }
-            if (prefabPath == null && e.Payload().GetProjectNodePath() != null)
-            {
-                var path = e.Payload().GetProjectNodePath();
-                if (path != null && path.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
-                    prefabPath = path;
-            }
-
+            var prefabPath = EditorModelDrop.TryGetDroppedPrefabPath(e);
             if (prefabPath != null)
             {
-                // Make project-relative
-                string relPath = prefabPath;
-                var proj = ProjectService.Current;
-                if (proj != null)
-                {
-                    var abs = Path.GetFullPath(prefabPath);
-                    var root = Path.GetFullPath(proj.RootPath);
-                    if (abs.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                        relPath = Path.GetRelativePath(root, abs);
-                }
-
+                string relPath = EditorModelDrop.ToProjectRelative(prefabPath);
                 var prefab = Prefab.Load(relPath);
                 if (prefab == null)
                 {
                     Log.Warning($"Failed to load prefab: {relPath}");
+                    e.Handled = true;
                     return;
                 }
-
-                // Drop target
-                var dropTvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
-                var dropParent = dropTvi?.DataContext as GameObject;
 
                 var prevSel = SelectionService.Selected.ToList();
                 var instance = prefab.Instantiate(dropParent);
@@ -1238,6 +1199,31 @@ namespace Game_Engine.Views
                 }
 
                 e.Handled = true;
+                return;
+            }
+
+            var modelPath = EditorModelDrop.TryGetDroppedModelPath(e);
+            if (modelPath != null)
+            {
+                e.Handled = true;
+                _ = ImportModelAtAsync(modelPath, dropParent);
+            }
+        }
+
+        async Task ImportModelAtAsync(string path, GameObject? parent)
+        {
+            var prevCursor = Cursor;
+            Cursor = new Cursor(StandardCursorType.Wait);
+            try
+            {
+                var prevSel = SelectionService.Selected.ToList();
+                var go = await EditorModelDrop.ImportModelIntoSceneAsync(path, parent);
+                if (go != null)
+                    RecordCreateObject(go, $"Import {go.Name}", prevSel);
+            }
+            finally
+            {
+                Cursor = prevCursor;
             }
         }
     }

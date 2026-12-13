@@ -331,22 +331,30 @@ Procedural meshes support dynamic tessellation based on screen-space size:
 | `.png`           | Texture      | Image (lossless compression)         |
 | `.jpg` / `.jpeg` | Texture      | Image (lossy compression)            |
 | `.bmp`           | Texture      | Image (uncompressed bitmap)          |
+| `.psd` / `.psb`  | Texture      | Photoshop (decoded via Magick at runtime; preview in Inspector) |
+| `.tga`           | Texture      | Targa image                          |
+| `.dds`           | Texture      | Compressed texture (decoded for preview) |
 | `.terrain.json`  | Terrain      | Terrain heightmap, layers, and splatmap data |
 | `.boneanim`      | Animation    | Bone animation clip data             |
 | `.dll`           | Assembly     | Compiled script assembly (auto-generated) |
 | `.shader`        | Shader       | Custom GLSL shader (Cook-Torrance PBR, etc.) |
 | `.shadergraph`   | Shader Graph | Visual shader node graph (JSON format) |
+| `.biomegraph`    | Planet       | Biome graph for `PlanetTerrain`      |
+| `.blueprint`     | Scripting    | Visual Blueprint graph               |
 | `input.bindings.json` | Config  | Input axis and action bindings            |
 
 ---
 
 ## Project Panel File Operations
 
+Single-click **materials**, **prefabs**, **models**, and **images** previews them in the Inspector. **Double-click** (or context **Open**, or **Ctrl+P** Quick open) dispatches to the correct editor tab or Inspector mode. See [Editor Guide — Selecting vs opening assets](02_Editor_Guide.md#selecting-vs-opening-assets).
+
 | Action                    | How                                      | Opens With |
 |---------------------------|------------------------------------------|------------|
-| **Open script**           | Double-click `.cs` file                  | Script Editor |
-| **Inspect material**      | Double-click `.material` file            | Inspector |
-| **Load scene**            | Double-click `.scene` file               | Editor (replaces current scene) |
+| **Preview asset**         | Single-click material / prefab / model / image | Inspector asset mode |
+| **Open script**           | Double-click / Open `.cs`                | Script Editor |
+| **Load scene**            | Double-click / Open `.scene`             | Editor (replaces current scene; unsaved prompt) |
+| **Shader / graphs**       | Double-click / Open `.shader`, `.shadergraph`, `.biomegraph`, `.blueprint`, `.boneanim` | Shader Editor, Biome Graph, Blueprint, or Animation tab |
 | **Create script**         | Right-click > New Script                 | Creates template `.cs` file |
 | **Create scene**          | Right-click > New Scene                  | Creates empty `.scene` file |
 | **Create material**       | Right-click > New Material               | Creates default `.material` file |
@@ -354,13 +362,14 @@ Procedural meshes support dynamic tessellation based on screen-space size:
 | **Import files**          | Right-click > Import                     | Opens file dialog |
 | **Reveal in Explorer**    | Right-click > Show in Explorer           | OS file manager |
 | **Refresh**               | Right-click > Refresh                    | Reloads file tree |
+| **Drag into scene**       | Drag model or `.prefab` to Scene / Hierarchy | Import or instantiate (see Editor Guide) |
 
 ---
 
 ## TextureBridge
 
 `TextureBridge` handles conversion between engine `Texture2D` objects and Avalonia `Bitmap` objects for display in the UI. This is used for:
-- Texture thumbnails in the Inspector's material editor
+- Texture thumbnails in the Inspector's material editor and **Texture Asset** preview (including PSD/PSB)
 - Terrain layer texture previews
 - Tree asset preview images
 

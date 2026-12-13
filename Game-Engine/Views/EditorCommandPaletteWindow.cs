@@ -41,7 +41,7 @@ public sealed class EditorCommandPaletteWindow : Window
         MinWidth = 400;
         Background = new SolidColorBrush(Color.Parse("#2B2D31"));
 
-        _search.Watermark = "Filter commands… (Esc to close, Enter to run)";
+        _search.PlaceholderText = "Filter commands… (Esc to close, Enter to run)";
         _search.FontSize = 14;
         _search.Margin = new Thickness(0, 0, 0, 8);
 

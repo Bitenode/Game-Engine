@@ -400,7 +400,7 @@ public sealed class TimelineSequencerCanvas : Control
             e.Handled = true;
             return;
         }
-        if (e.Payload().HasFiles)
+        if (e.Payload().HasFiles || !string.IsNullOrWhiteSpace(e.Payload().GetProjectNodePath()))
             e.DragEffects = DragDropEffects.Copy;
         else
             e.DragEffects = DragDropEffects.None;
@@ -416,8 +416,8 @@ public sealed class TimelineSequencerCanvas : Control
             return;
         }
 
-        string? picked = null;
-        if (e.Payload().HasFiles)
+        string? picked = e.Payload().GetProjectNodePath();
+        if (string.IsNullOrWhiteSpace(picked) && e.Payload().HasFiles)
             picked = e.Payload().GetFilePaths()?.FirstOrDefault();
         if (string.IsNullOrWhiteSpace(picked) && e.Payload().HasFiles)
         {
@@ -462,7 +462,12 @@ public sealed class TimelineSequencerCanvas : Control
         }
 
         var ext = (Path.GetExtension(picked) ?? "").ToLowerInvariant();
-        if (track.Type == TrackType.Audio && ext is not (".wav" or ".ogg" or ".mp3" or ".flac" or ".aiff"))
+        if (track.Type == TrackType.Audio && ext is not (".wav" or ".ogg" or ".mp3" or ".flac" or ".aiff" or ".aif"))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (track.Type == TrackType.Animation && ext is not ".boneanim")
         {
             e.Handled = true;
             return;
@@ -991,7 +996,7 @@ public sealed class TimelineSequencerCanvas : Control
             {
                 Text = clip.TargetName ?? "",
                 Width = 300,
-                Watermark = "Name must match object in Hierarchy",
+                PlaceholderText = "Name must match object in Hierarchy",
                 Background = new SolidColorBrush(Color.FromRgb(0x1A, 0x1C, 0x20)),
                 Foreground = new SolidColorBrush(Color.FromRgb(0xE0, 0xE4, 0xEA)),
                 BorderBrush = new SolidColorBrush(Color.FromRgb(0x3A, 0x3E, 0x48)),

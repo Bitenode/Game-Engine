@@ -482,7 +482,7 @@ public partial class ScriptEditorWindow : Window
 
         var search = new TextBox
         {
-            Watermark = "Filter files... (Enter=open, Esc=close)",
+            PlaceholderText = "Filter files... (Enter=open, Esc=close)",
             Margin = new Thickness(0, 0, 0, 8)
         };
         var list = new ListBox

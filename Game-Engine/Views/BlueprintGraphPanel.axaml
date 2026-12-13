@@ -105,7 +105,7 @@
           <StackPanel Spacing="6">
             <TextBlock Text="Selection" FontWeight="SemiBold" Foreground="#99AABB" FontSize="11"/>
             <TextBlock Text="Title" Foreground="#778899" FontSize="10"/>
-            <TextBox x:Name="TxtPropTitle" FontSize="11" Watermark="Node title" IsEnabled="False"/>
+            <TextBox x:Name="TxtPropTitle" FontSize="11" PlaceholderText="Node title" IsEnabled="False"/>
             <TextBlock Text="Kind" Foreground="#778899" FontSize="10"/>
             <TextBlock x:Name="TblPropKind" Foreground="#E0E4EA" FontSize="11" Text="—"/>
             <TextBlock Text="Id" Foreground="#778899" FontSize="10"/>

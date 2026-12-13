@@ -6,6 +6,7 @@ using System.Linq;
 using Avalonia;
 using Avalonia.Collections;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using AvGrid = Avalonia.Controls.Grid;
@@ -14,6 +15,8 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
+using Game_Engine;
 using Game_Engine.Core;
 using Game_Engine.Core.Blueprint;
 
@@ -663,7 +666,7 @@ public partial class BlueprintGraphPanel : UserControl
 
         var filterBox = new TextBox
         {
-            Watermark = "Search nodes…",
+            PlaceholderText = "Search nodes…",
             FontSize = 11,
             Margin = new Thickness(6)
         };
@@ -1310,7 +1313,7 @@ public partial class BlueprintGraphPanel : UserControl
 
     // ── File I/O ──
 
-    async System.Threading.Tasks.Task OnNewAsync()
+    System.Threading.Tasks.Task OnNewAsync()
     {
         CaptureUndo();
         _doc = new BlueprintDocument();
@@ -1326,6 +1329,7 @@ public partial class BlueprintGraphPanel : UserControl
         SetStatus(ProjectService.Current != null
             ? "New blueprint — wire Begin Play → actions, save, then add Visual Blueprint on a GameObject."
             : "New blueprint — open a project to save under Assets/Blueprints.");
+        return System.Threading.Tasks.Task.CompletedTask;
     }
 
     async System.Threading.Tasks.Task OnOpenAsync()
@@ -1351,6 +1355,17 @@ public partial class BlueprintGraphPanel : UserControl
         var files = await dlg.ShowAsync(win);
         var path = files?.FirstOrDefault();
         if (string.IsNullOrWhiteSpace(path)) return;
+        OpenFile(path);
+    }
+
+    /// <summary>Open a <c>.blueprint</c> file in this editor (Project panel / Quick Open).</summary>
+    public void OpenFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            Log.Warning($"[Blueprint] File not found: {path}");
+            return;
+        }
 
         try
         {
@@ -1376,6 +1391,26 @@ public partial class BlueprintGraphPanel : UserControl
             Log.Warning($"Blueprint open failed: {ex.Message}");
             SetStatus($"Open failed: {ex.Message}", error: true);
         }
+    }
+
+    /// <summary>Focus or create a Blueprint tab and open <paramref name="path"/>.</summary>
+    public static void Open(Window? owner, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        MainWindow? main = owner as MainWindow;
+        if (main == null && owner != null)
+            main = owner.GetVisualRoot() as MainWindow;
+        main ??= (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)
+            ?.MainWindow as MainWindow;
+
+        if (main != null)
+        {
+            main.OpenBlueprintEditor(path);
+            return;
+        }
+
+        Log.Warning($"[Blueprint] Could not open '{path}' — no MainWindow available.");
     }
 
     async System.Threading.Tasks.Task OnSaveAsync()
@@ -1939,7 +1974,7 @@ public partial class BlueprintGraphPanel : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             MinimumPrefixLength = 0,
             FilterMode = AutoCompleteFilterMode.Contains,
-            Watermark = "Search types…",
+            PlaceholderText = "Search types…",
             ItemsSource = staticDisplays
         };
         {
@@ -1971,7 +2006,7 @@ public partial class BlueprintGraphPanel : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             MinimumPrefixLength = 0,
             FilterMode = AutoCompleteFilterMode.Contains,
-            Watermark = "Search components…",
+            PlaceholderText = "Search components…",
             ItemsSource = compDisplays
         };
         {
@@ -2001,7 +2036,7 @@ public partial class BlueprintGraphPanel : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             MinimumPrefixLength = 0,
             FilterMode = AutoCompleteFilterMode.Contains,
-            Watermark = "Search properties…",
+            PlaceholderText = "Search properties…",
             ItemsSource = BuildMemberList()
         };
         memberAc.Text = n.Properties.TryGetValue("memberPath", out var mem) ? mem : "";

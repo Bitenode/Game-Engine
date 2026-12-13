@@ -52,7 +52,7 @@ public partial class ImportUsingPopup : UserControl
             SuggestionList.SelectedIndex = 0;
     }
 
-    public new void Hide()
+    public void Hide()
     {
         IsVisible = false;
         SuggestionList.Items.Clear();

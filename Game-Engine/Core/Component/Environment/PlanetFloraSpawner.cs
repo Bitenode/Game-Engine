@@ -13,7 +13,7 @@ namespace Game_Engine.Core.Component;
 public sealed class PlanetFloraSpawner : Behavior
 {
     [Persist] public int MaxUniqueMeshes { get; set; } = 24;
-    [Persist] public bool Enabled { get; set; } = true;
+    [Persist] public new bool Enabled { get; set; } = true;
 
     readonly HashSet<string> _uniqueMeshes = new(StringComparer.OrdinalIgnoreCase);
     FloraLayerRecipe[] _recipes = Array.Empty<FloraLayerRecipe>();

@@ -21,6 +21,7 @@ using Avalonia.Threading;
 using static Game_Engine.Core.TransformUtil;
 using Game_Engine.Core.Component;
 using Game_Engine.Core.Input;
+using Game_Engine.Views.Inspector;
 using Silk.NET.OpenGL;
 
 
@@ -178,9 +179,6 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     int GetPlanetToolIndex(PlanetTerrain p)
     => PlanetToolIndexProvider?.Invoke(p) ?? PlanetToolNone;
 
-    Terrain? _terrHover;
-    SN.Vector3 _terrHoverHitW;
-    bool _terrPainting;
     bool _terrStrokeDirty;
 
     bool _paintingTerrain;
@@ -1520,6 +1518,12 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         AddHandler(PointerReleasedEvent, OnPointerReleased, RoutingStrategies.Tunnel);
         AddHandler(PointerMovedEvent, OnPointerMoved, RoutingStrategies.Tunnel);
         AddHandler(PointerWheelChangedEvent, OnWheel, RoutingStrategies.Tunnel);
+
+        // Project panel → Scene: drop models / prefabs into the viewport.
+        // Avalonia DragDrop events are Bubble-only — Tunnel handlers never fire.
+        DragDrop.SetAllowDrop(this, true);
+        AddHandler(DragDrop.DragOverEvent, OnAssetDragOver, RoutingStrategies.Bubble);
+        AddHandler(DragDrop.DropEvent, OnAssetDrop, RoutingStrategies.Bubble);
         _flyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _flyTimer.Tick += (_, __) => StepFly();
         _frameLerpTimer.Tick += (_, __) => StepFrameLerp();
@@ -2662,6 +2666,67 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         _target = SN.Vector3.Lerp(_frameStartTarget, _frameEndTarget, s);
         _distance = _frameStartDistance + (_frameEndDistance - _frameStartDistance) * s;
         RequestNextFrameRendering();
+    }
+
+    void OnAssetDragOver(object? s, DragEventArgs e)
+    {
+        if (EditorModelDrop.TryGetDroppedModelPath(e) != null ||
+            EditorModelDrop.TryGetDroppedPrefabPath(e) != null)
+        {
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+            return;
+        }
+        e.DragEffects = DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    async void OnAssetDrop(object? s, DragEventArgs e)
+    {
+        var modelPath = EditorModelDrop.TryGetDroppedModelPath(e);
+        if (modelPath != null)
+        {
+            e.Handled = true;
+            var go = await EditorModelDrop.ImportModelIntoSceneAsync(modelPath, parent: null);
+            if (go != null)
+            {
+                PlaceDroppedObjectAtOrbitTarget(go);
+                FrameSelected(go);
+            }
+            return;
+        }
+
+        var prefabPath = EditorModelDrop.TryGetDroppedPrefabPath(e);
+        if (prefabPath != null)
+        {
+            e.Handled = true;
+            try
+            {
+                var rel = EditorModelDrop.ToProjectRelative(prefabPath);
+                var prefab = Prefab.Load(rel);
+                var instance = prefab?.Instantiate();
+                if (instance != null)
+                {
+                    PlaceDroppedObjectAtOrbitTarget(instance);
+                    SelectionService.Set(instance);
+                    FrameSelected(instance);
+                    Log.Success($"Instantiated prefab: {prefab!.Name}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Prefab drop failed: {ex.Message}");
+            }
+        }
+    }
+
+    void PlaceDroppedObjectAtOrbitTarget(GameObject go)
+    {
+        try
+        {
+            go.Transform.Position = new CoreVec3(_target.X, _target.Y, _target.Z);
+        }
+        catch { /* keep importer transform */ }
     }
 
     void OnPointerPressed(object? s, PointerPressedEventArgs e)

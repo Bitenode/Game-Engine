@@ -111,7 +111,7 @@ public partial class MainWindow : Window
         BindNew("NewExtensionsStatusTab", typeof(ExtensionsStatusPanel), DockRegion.Right);
 
         if (this.FindControl<MenuItem>("InputRemappingMenu") is { } settings)
-            settings.Click += (_, __) => InputRemappingAsync();
+            settings.Click += async (_, __) => await InputRemappingAsync();
 
         if (this.FindControl<MenuItem>("MI_About") is { } aboutItem)
             aboutItem.Click += (_, __) => ShowAboutDialogAsync();
@@ -834,31 +834,65 @@ public partial class MainWindow : Window
         new EditorQuickOpenWindow(this).Show(this);
     }
 
-    public async Task OpenQuickOpenFileAsync(string absPath)
+    public Task OpenQuickOpenFileAsync(string absPath) => TryOpenProjectFileAsync(absPath);
+
+    /// <summary>
+    /// Shared Project / Quick Open dispatcher. Returns true when the engine handled the file
+    /// (vs falling through to the OS shell).
+    /// </summary>
+    public async Task<bool> TryOpenProjectFileAsync(string absPath)
     {
-        if (string.IsNullOrWhiteSpace(absPath) || !File.Exists(absPath)) return;
+        if (string.IsNullOrWhiteSpace(absPath) || !File.Exists(absPath)) return false;
 
         var ext = Path.GetExtension(absPath);
         if (ext.Equals(".cs", StringComparison.OrdinalIgnoreCase))
         {
             ScriptEditorWindow.Open(this, absPath);
-            return;
+            return true;
         }
 
         if (ext.Equals(".scene", StringComparison.OrdinalIgnoreCase))
         {
-            if (!await EnsureSafeToLoseUnsavedSceneAsync()) return;
+            if (!await EnsureSafeToLoseUnsavedSceneAsync()) return true;
             SceneService.LoadFromFile(absPath);
             ProjectService.RememberLastOpenedScene(absPath);
             Log.Info($"Scene loaded: {absPath}");
-            return;
+            return true;
         }
 
         if (ext.Equals(".material", StringComparison.OrdinalIgnoreCase) ||
-            ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase))
+            ext.Equals(".mat", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase) ||
+            Game_Engine.Views.Inspector.EditorModelDrop.IsModelExtension(ext) ||
+            Game_Engine.Views.Inspector.ObjectReferenceEditor.IsImagePath(absPath))
         {
             ProjectService.SelectAssetForInspector(absPath);
-            return;
+            return true;
+        }
+
+        if (ext.Equals(".shader", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".shadergraph", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenShaderEditor(absPath);
+            return true;
+        }
+
+        if (ext.Equals(".biomegraph", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenBiomeGraphEditor(absPath);
+            return true;
+        }
+
+        if (ext.Equals(".blueprint", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenBlueprintEditor(absPath);
+            return true;
+        }
+
+        if (ext.Equals(".boneanim", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenAnimationEditor(absPath);
+            return true;
         }
 
         try
@@ -866,6 +900,72 @@ public partial class MainWindow : Window
             Process.Start(new ProcessStartInfo { FileName = absPath, UseShellExecute = true });
         }
         catch { /* ignore */ }
+        return false;
+    }
+
+    /// <summary>Focus or create a Shader Editor tab and open the given <c>.shader</c> / <c>.shadergraph</c>.</summary>
+    public void OpenShaderEditor(string path)
+        => OpenOrFocusPanelAndLoad<ShaderEditorPanel>(p => p.OpenFile(path));
+
+    /// <summary>Focus or create a Biome Graph tab and open the given <c>.biomegraph</c>.</summary>
+    public void OpenBiomeGraphEditor(string path)
+        => OpenOrFocusPanelAndLoad<BiomeGraphPanel>(p => p.OpenFile(path));
+
+    /// <summary>Focus or create a Blueprint tab and open the given <c>.blueprint</c>.</summary>
+    public void OpenBlueprintEditor(string path)
+        => OpenOrFocusPanelAndLoad<BlueprintGraphPanel>(p => p.OpenFile(path));
+
+    /// <summary>Focus or create an Animation tab and load the given <c>.boneanim</c>.</summary>
+    public void OpenAnimationEditor(string path)
+        => OpenOrFocusPanelAndLoad<AnimationPanel>(p => p.OpenFile(path));
+
+    void OpenOrFocusPanelAndLoad<TPanel>(Action<TPanel> open)
+        where TPanel : Control
+    {
+        TPanel? panel = null;
+        TabControl? host = null;
+        TabItem? tab = null;
+
+        foreach (DockRegion region in Enum.GetValues<DockRegion>())
+        {
+            var tc = HostOf(region);
+            foreach (var obj in tc.Items)
+            {
+                if (obj is TabItem ti && ti.Content is TPanel match)
+                {
+                    panel = match;
+                    host = tc;
+                    tab = ti;
+                    break;
+                }
+            }
+            if (panel != null) break;
+        }
+
+        if (panel == null)
+        {
+            if (!_registry.ContainsKey(typeof(TPanel)))
+            {
+                Log.Warning($"[Open] No dock registry entry for {typeof(TPanel).Name}");
+                return;
+            }
+            var ctrl = AddPanel(typeof(TPanel));
+            panel = (TPanel)ctrl;
+            host = HostOf(_registry[typeof(TPanel)].Region);
+            foreach (var obj in host.Items)
+            {
+                if (obj is TabItem ti && ReferenceEquals(ti.Content, panel))
+                {
+                    tab = ti;
+                    break;
+                }
+            }
+        }
+
+        if (host != null && tab != null)
+            host.SelectedItem = tab;
+
+        open(panel);
     }
 
     private async Task PromptLoadSceneAsync()

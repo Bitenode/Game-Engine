@@ -63,9 +63,9 @@ namespace Game_Engine.Core.Component
         static readonly List<int> _meshTriScratch = new(128);
 
         // ── Events ──
-        public event Action<Collider>? OnTriggerEnter;
-        public event Action<Collider>? OnTriggerStay;
-        public event Action<Collider>? OnTriggerExit;
+        public new event Action<Collider>? OnTriggerEnter;
+        public new event Action<Collider>? OnTriggerStay;
+        public new event Action<Collider>? OnTriggerExit;
         public event Action<Collider, SN.Vector3>? OnCollisionEnter; // collider, contact normal
 
         // ── Registry ──

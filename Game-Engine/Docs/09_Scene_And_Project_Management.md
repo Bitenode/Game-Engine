@@ -87,7 +87,7 @@ When a project is opened, the following sequence executes:
 | `RememberLastOpenedScene(path)` | Persist the last opened `.scene` path to `project.json` |
 | `GetLastOpenedSceneAbsolutePath()` | Resolve persisted `lastOpenedScenePath` to an existing absolute path |
 | `UpdateAutosaveSettings(enabled, minutes)` | Persist per-project autosave toggle + interval |
-| `SelectAssetForInspector(path)` | Select an asset file for display in the Inspector |
+| `SelectAssetForInspector(path)` | Switch the Inspector to **asset** mode for `.material` / `.mat`, `.prefab`, supported model files, and image textures (preview + import/instantiate actions). Cleared when scene selection changes unless Inspector **Lock** is enabled. |
 | `MaterialsLoad(path)` | Load a material from a `.material` file |
 | `RootPath` | Current project root directory |
 | `AssetsPath` | Path to the `Assets/` folder |

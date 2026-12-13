@@ -272,7 +272,6 @@ public sealed class PlanetVegetationSystem : Behavior
     bool _prunedWetPlacements;
     SN.Vector3 _lastVegCamPos = new(float.NaN);
     readonly List<PlanetVegetationPlacement> _assetPlacements = new();
-    int _assetSpawnCursor;
     readonly Dictionary<int, Entry> _assetActive = new();
     readonly HashSet<int> _wantedAssetSet = new();
     readonly List<int> _staleAssetIndices = new();
@@ -491,8 +490,6 @@ public sealed class PlanetVegetationSystem : Behavior
     {
         /// <summary>Live baked import (keeps UVs). JSON clones drop UV channels and kill alpha foliage.</summary>
         public GameObject? Source;
-        /// <summary>Full import root serialized for cloning (multi-part trunk + foliage).</summary>
-        public string? VisualHierarchyJson;
         public Mesh? Mesh;
         public Material? Material;
         public float MeshExtent;
@@ -1016,7 +1013,6 @@ public sealed class PlanetVegetationSystem : Behavior
             p.ModelPath = PlanetAssetIO.NormalizeAssetReference(p.ModelPath);
             p.TexturePath = PlanetAssetIO.NormalizeAssetReference(p.TexturePath);
         }
-        _assetSpawnCursor = 0;
         _prunedWetPlacements = false;
         RebuildAssetPlacementAccel();
         QueuePlacementTemplateLoads();
@@ -1065,7 +1061,6 @@ public sealed class PlanetVegetationSystem : Behavior
                 for (int i = 0; i < group.Count; i++)
                     ReleaseSpawned(group[i].GameObject);
             _leafEntries.Clear();
-            _assetSpawnCursor = 0;
             ClearLocalCarpetTrees();
             ClearCarpetBookkeeping();
             PlanetGpuGrass.ClearOwner(this);
@@ -1098,7 +1093,6 @@ public sealed class PlanetVegetationSystem : Behavior
                 if (UsePlanetAssetPlacements)
                 {
                     _assetPlacements.Clear();
-                    _assetSpawnCursor = 0;
                     RebuildAssetPlacementAccel();
                 }
                 PopulateStoredPlacementsFromGrid();
@@ -1291,7 +1285,6 @@ public sealed class PlanetVegetationSystem : Behavior
                 for (int i = 0; i < group.Count; i++)
                     ReleaseSpawned(group[i].GameObject);
             _leafEntries.Clear();
-            _assetSpawnCursor = 0;
             ClearLocalCarpetTrees();
             ClearCarpetBookkeeping();
             PlanetGpuGrass.ClearOwner(this);
@@ -6461,46 +6454,6 @@ public sealed class PlanetVegetationSystem : Behavior
                    || go.Children.Any(c => HasMeshFilterDeep(c));
         }
 
-        // Prefer pre-baked flat template (model-space meshes, no FBX child offsets).
-        if (!string.IsNullOrWhiteSpace(tpl.VisualHierarchyJson))
-        {
-            var inst = SceneSerialization.DeserializeGameObjectFromJson(tpl.VisualHierarchyJson);
-            if (inst != null)
-            {
-                ClearImportedModelPathRecursive(inst);
-                // Older cache entries may still carry FBX children; bake the clone, not the placed GO.
-                if (inst.Children.Count > 0)
-                    EnsurePlanetImportedTreeCrustLocal(inst);
-
-                while (inst.Children.Count > 0)
-                    go.AddChild(inst.Children[0]);
-
-                var rootMeshBehaviors = new List<Behavior>();
-                foreach (var b in inst.Behaviors)
-                {
-                    if (b is MeshFilter || b is MeshRenderer)
-                        rootMeshBehaviors.Add(b);
-                }
-                foreach (var b in rootMeshBehaviors)
-                {
-                    inst.RemoveBehavior(b);
-                    go.AddBehavior(b);
-                }
-
-                ApplyImportedTreeRenderSettingsRecursive(go);
-                ResolveImportedTreeMaterialsRecursive(go);
-                // Do NOT re-bake on go - it already has crust position/rotation and baking would
-                // embed those into vertex data, then Collapse zeros the anchor -> giant green shards.
-
-                meshExtent = tpl.MeshExtent > 1e-3f ? tpl.MeshExtent : EstimateHierarchyVerticalExtent(go);
-                if (meshExtent < 1e-3f)
-                    meshExtent = tpl.MeshExtent;
-
-                DisablePlanetImportedTreeLod(go);
-                return go.Behaviors.OfType<MeshFilter>().Any(mf => mf.Mesh != null)
-                       || go.Children.Any(c => HasMeshFilterDeep(c));
-            }
-        }
 
         if (tpl.Mesh == null)
             return false;
@@ -6916,7 +6869,7 @@ public sealed class PlanetVegetationSystem : Behavior
     }
 
     static bool TemplateHasVisual(ImportedTreeTemplate? tpl)
-        => tpl != null && (tpl.Source != null || tpl.Mesh != null || !string.IsNullOrWhiteSpace(tpl.VisualHierarchyJson));
+        => tpl != null && (tpl.Source != null || tpl.Mesh != null);
 
     static string TreeTemplateKey(string absModelPath, bool grassOrient)
         => Path.GetFullPath(absModelPath) + TreeTemplateCacheKeySuffix + (grassOrient ? "|zupy" : "");

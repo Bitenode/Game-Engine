@@ -8,7 +8,9 @@ using Avalonia.Media;
 using Avalonia.VisualTree;
 using Avalonia.Threading;
 using Avalonia.Platform.Storage;
+using Game_Engine;
 using Game_Engine.Core;
+using Game_Engine.Views.Inspector;
 using System;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -72,15 +74,17 @@ public sealed partial class ProjectPanel : UserControl
 
         // Enable drops + handlers (internal moves & OS file drops)
         DragDrop.SetAllowDrop(Tree, true); // <- attached property
-        Tree.AddHandler(DragDrop.DragOverEvent, OnTreeDragOver, RoutingStrategies.Tunnel);
-        Tree.AddHandler(DragDrop.DragLeaveEvent, OnTreeDragLeave, RoutingStrategies.Tunnel);
-        Tree.AddHandler(DragDrop.DropEvent, OnTreeDrop, RoutingStrategies.Tunnel);
+        // Avalonia DragDrop events are Bubble-only — Tunnel handlers never fire.
+        Tree.AddHandler(DragDrop.DragOverEvent, OnTreeDragOver, RoutingStrategies.Bubble);
+        Tree.AddHandler(DragDrop.DragLeaveEvent, OnTreeDragLeave, RoutingStrategies.Bubble);
+        Tree.AddHandler(DragDrop.DropEvent, OnTreeDrop, RoutingStrategies.Bubble);
 
         // Context menu for the tree
         Tree.ContextMenu = new ContextMenu
         {
             ItemsSource = new object[]
             {
+                MakeMenu("_Open", async (_, __) => await OpenSelected()),
                 MakeMenu("_Reveal in Explorer", (_, __) => RevealSelected()),
                 MakeMenu("_Rename", async (_, __) => await RenameSelected()),
                 MakeMenu("_Duplicate", async (_, __) => await DuplicateSelected()),
@@ -396,9 +400,11 @@ public sealed partial class ProjectPanel : UserControl
         catch (Exception ex)
         {
             await ShowError("Failed to create script:\n" + ex.Message);
+            return;
         }
 
         Refresh();
+        await OpenProjectPath(path);
     }
 
     private static string MakeValidClassName(string raw)
@@ -524,9 +530,11 @@ public sealed partial class ProjectPanel : UserControl
         catch (Exception ex)
         {
             await ShowError($"Failed to create material:\n{ex.Message}");
+            return;
         }
 
         Refresh();
+        await OpenProjectPath(path);
     }
 
     private async Task ImportFiles()
@@ -736,35 +744,83 @@ public sealed partial class ProjectPanel : UserControl
         var node = SelectedNode;
         if (node is null || node.IsFolder) return;
 
+        // Single-click: inspector for material/prefab/model/texture (editors open on double-click / Open).
         var ext = Path.GetExtension(node.FullPath);
-        if (ext.Equals(".material", StringComparison.OrdinalIgnoreCase))
+        if (ext.Equals(".material", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".mat", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase) ||
+            EditorModelDrop.IsModelExtension(ext) ||
+            ObjectReferenceEditor.IsImagePath(node.FullPath))
         {
-            // send absolute path to inspector
             ProjectService.SelectAssetForInspector(node.FullPath);
         }
     }
 
-    private void OnTreeDoubleTapped(object? s, RoutedEventArgs e)
+    private async void OnTreeDoubleTapped(object? s, RoutedEventArgs e)
     {
         var node = NodeFromObject(e.Source) ?? SelectedNode;
         if (node is null) return;
 
         if (!node.IsFolder)
         {
-            var ext = Path.GetExtension(node.FullPath);
-            if (ext.Equals(".cs", StringComparison.OrdinalIgnoreCase))
-            {
-                ScriptEditorWindow.Open(OwnerWindow, node.FullPath);
+            if (await OpenProjectPath(node.FullPath))
                 return;
-            }
-            if (ext.Equals(".material", StringComparison.OrdinalIgnoreCase))
-            {
-                ProjectService.SelectAssetForInspector(node.FullPath);
-                return;
-            }
         }
 
         Reveal(node);
+    }
+
+    private async Task OpenSelected()
+    {
+        var node = SelectedNode;
+        if (node is null || node.IsFolder) return;
+        if (!await OpenProjectPath(node.FullPath))
+            Reveal(node);
+    }
+
+    private async Task<bool> OpenProjectPath(string absPath)
+    {
+        if (OwnerWindow is MainWindow main)
+            return await main.TryOpenProjectFileAsync(absPath);
+
+        // Fallback without MainWindow (shouldn't happen in normal docking).
+        var ext = Path.GetExtension(absPath);
+        if (ext.Equals(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            ScriptEditorWindow.Open(OwnerWindow, absPath);
+            return true;
+        }
+        if (ext.Equals(".material", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".mat", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase) ||
+            EditorModelDrop.IsModelExtension(ext) ||
+            ObjectReferenceEditor.IsImagePath(absPath))
+        {
+            ProjectService.SelectAssetForInspector(absPath);
+            return true;
+        }
+        if (ext.Equals(".shader", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".shadergraph", StringComparison.OrdinalIgnoreCase))
+        {
+            ShaderEditorPanel.Open(OwnerWindow, absPath);
+            return true;
+        }
+        if (ext.Equals(".biomegraph", StringComparison.OrdinalIgnoreCase))
+        {
+            BiomeGraphPanel.Open(OwnerWindow, absPath);
+            return true;
+        }
+        if (ext.Equals(".blueprint", StringComparison.OrdinalIgnoreCase))
+        {
+            BlueprintGraphPanel.Open(OwnerWindow, absPath);
+            return true;
+        }
+        if (ext.Equals(".boneanim", StringComparison.OrdinalIgnoreCase))
+        {
+            AnimationPanel.Open(OwnerWindow, absPath);
+            return true;
+        }
+        return false;
     }
 
     
@@ -1113,9 +1169,11 @@ public sealed class ProjectIconConverter : IValueConverter
         {
             ".scene" => SceneGeom,
             ".prefab" => PrefabGeom,
-            ".cs" or ".shader" or ".hlsl" or ".glsl" => ScriptGeom,
+            ".cs" or ".shader" or ".shadergraph" or ".hlsl" or ".glsl" => ScriptGeom,
+            ".biomegraph" or ".blueprint" => PrefabGeom,
+            ".boneanim" => AudioGeom,
             ".material" or ".mat" => MaterialGeom,
-            ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tga" or ".webp" or ".gif" or ".hdr" or ".exr" or ".dds" or ".tif" or ".tiff" => ImageGeom,
+            ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tga" or ".webp" or ".gif" or ".hdr" or ".exr" or ".dds" or ".tif" or ".tiff" or ".psd" or ".psb" => ImageGeom,
             ".fbx" or ".obj" or ".gltf" or ".glb" or ".dae" or ".stl" or ".3ds" or ".blend" or ".mesh" => ModelGeom,
             ".wav" or ".mp3" or ".ogg" or ".flac" or ".aiff" or ".aif" => AudioGeom,
             _ => FileGeom

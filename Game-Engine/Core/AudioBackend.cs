@@ -181,7 +181,7 @@ namespace Game_Engine.Core
 #else
     /// <summary>
     /// Low-level audio backend using NAudio with a decoded PCM clip cache (<see cref="AudioClipCache"/>),
-    /// a single shared <see cref="WaveOutEvent"/> + hierarchical <see cref="MixingSampleProvider"/> bus graph,
+    /// a single shared <see cref="WaveOut"/> + hierarchical <see cref="MixingSampleProvider"/> bus graph,
     /// and real-time <see cref="AudioMixerGroupProvider"/> DSP effects per mixer group.
     /// </summary>
     public static class AudioBackend
@@ -190,7 +190,7 @@ namespace Game_Engine.Core
 
         // Shared output device & hierarchical mixer graph (protected by s_mixerLock)
         private static readonly object s_mixerLock = new();
-        private static WaveOutEvent? s_waveOut;
+        private static WaveOut? s_waveOut;
         private static MixerGroupBus? s_masterBus;
         private static readonly Dictionary<AudioMixerGroup, MixerGroupBus> s_groupBuses = new();
 
@@ -381,7 +381,7 @@ namespace Game_Engine.Core
                 s_groupBuses[master] = masterBus;
 
                 var masterOutput = new ZoneReverbProvider(masterBus.EffectProvider);
-                var waveOut = new WaveOutEvent();
+                var waveOut = new WaveOut();
                 waveOut.Init(masterOutput);
                 waveOut.Play();
 

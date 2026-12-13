@@ -1211,7 +1211,7 @@ public class CodeEditorControl : UserControl
 
         var input = new Avalonia.Controls.TextBox
         {
-            Watermark = $"Line number (1–{_buffer.LineCount})",
+            PlaceholderText = $"Line number (1–{_buffer.LineCount})",
             Margin = new Thickness(12, 12, 12, 8),
         };
 

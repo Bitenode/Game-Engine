@@ -5,6 +5,7 @@
     <RootNamespace>Game_Engine</RootNamespace>
     <AssemblyName>Engine.Player</AssemblyName>
     <Nullable>enable</Nullable>
+    <NoWarn>$(NoWarn);CS8618;CS8600;CS8601;CS8602;CS8603;CS8604;CS8619;CS8620;CS8622;CS8625;CS1570;CS1574;CS1734;CS0169;CS0414;CS0618</NoWarn>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>latest</LangVersion>

@@ -864,7 +864,6 @@ namespace Game_Engine.Core.Component
             int tPerBlade = srcTris.Length;
             if (vPerBlade == 0 || tPerBlade == 0) return 0;
             float srcMinY = 0f;
-            float srcMaxY = 1f;
             float srcH = 1f;
 
             int totalV = bladeCount * vPerBlade;

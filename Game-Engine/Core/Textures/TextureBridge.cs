@@ -92,7 +92,9 @@ public static class TextureBridge
             using var ms = new System.IO.MemoryStream();
             try
             {
+#pragma warning disable CS0618 // Bitmap.Save(Stream) obsolete on newer Avalonia; encoder options not on all targets
                 bmp.Save(ms); // PNG
+#pragma warning restore CS0618
                 var tex = TryCreateEngineTextureFromBytes(ms.ToArray());
                 if (tex != null) return tex;
             }

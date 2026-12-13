@@ -31,7 +31,7 @@ public sealed class PlanetAtmosphere : Behavior
         }
     }
 
-    [Persist] public bool Enabled { get; set; } = true;
+    [Persist] public new bool Enabled { get; set; } = true;
     [Persist] public float Ambient { get; set; } = 0.18f;
 
     [Persist] public bool UseDirectionalLight { get; set; } = true;

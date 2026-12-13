@@ -87,7 +87,7 @@ public sealed class FullFeatureDemoExtension : EditorExtension
                     Row(
                         Mount(p =>
                         {
-                            var tb = new TextBox { Watermark = "New item name…", Width = 180, Margin = new Thickness(12, 6, 6, 6) };
+                            var tb = new TextBox { PlaceholderText = "New item name…", Width = 180, Margin = new Thickness(12, 6, 6, 6) };
                             _addBox = tb;
                             p.Children.Add(tb);
                         }),
@@ -244,7 +244,7 @@ public sealed class FullFeatureDemoExtension : EditorExtension
         }
 
         // add-new-property row
-        var addPropBox = new TextBox { Watermark = "New property…", Margin = new Thickness(4, 8, 4, 4) };
+        var addPropBox = new TextBox { PlaceholderText = "New property…", Margin = new Thickness(4, 8, 4, 4) };
         var addPropBtn = new Button { Content = "Add Property", Margin = new Thickness(4, 8, 4, 4) };
         addPropBtn.Click += (_, __) =>
         {

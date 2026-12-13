@@ -22,7 +22,7 @@ public sealed class PlanetScatterRenderer : Behavior
     public const int FloatsPerInstance = 12; // vec4 PosScale + vec4 UpYaw + vec4 Tint
     public const int StrideBytes = FloatsPerInstance * sizeof(float); // 48 bytes
 
-    [Persist] public bool Enabled { get; set; } = true;
+    [Persist] public new bool Enabled { get; set; } = true;
     [Persist] public int MaxInstances { get; set; } = 1024;
 
     readonly record struct BatchKey(Mesh Mesh, Material? Material, bool DoubleSided);

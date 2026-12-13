@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia;
 
@@ -6,7 +6,7 @@ namespace Game_Engine
 {
     public sealed class ProjectNameDialog : Window
     {
-        readonly TextBox _tb = new() { Width = 280, Watermark = "My Game" };
+        readonly TextBox _tb = new() { Width = 280, PlaceholderText = "My Game" };
 
         public ProjectNameDialog()
         {

@@ -70,7 +70,7 @@ public partial class FindReplaceOverlay : UserControl
         PerformSearch();
     }
 
-    public new void Hide()
+    public void Hide()
     {
         IsVisible = false;
         _matches.Clear();

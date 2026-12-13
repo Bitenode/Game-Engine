@@ -31,12 +31,12 @@ public static class AssetPathEditor
 {
     static readonly List<FileDialogFilter> ImageDialogFilters = new()
     {
-        new() { Name = "Image Files", Extensions = { "png", "jpg", "jpeg", "tga", "bmp", "tiff" } },
+        new() { Name = "Image Files", Extensions = { "png", "jpg", "jpeg", "tga", "bmp", "tiff", "psd", "psb", "webp", "gif" } },
         new() { Name = "All Files", Extensions = { "*" } }
     };
 
     static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
-        { ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tiff", ".gif", ".webp" };
+        { ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tiff", ".gif", ".webp", ".psd", ".psb" };
 
     public static readonly AssetPathEditorOptions AudioClip = new()
     {
@@ -72,13 +72,13 @@ public static class AssetPathEditor
         Filters = new List<FileDialogFilter>
         {
             new() { Name = "3D Models", Extensions = { "fbx", "obj", "gltf", "glb", "dae", "3ds" } },
-            new() { Name = "Textures", Extensions = { "png", "jpg", "jpeg", "tga", "bmp", "tiff" } },
+            new() { Name = "Textures", Extensions = { "png", "jpg", "jpeg", "tga", "bmp", "tiff", "psd", "psb" } },
             new() { Name = "All Files", Extensions = { "*" } }
         },
         AcceptedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             ".fbx", ".obj", ".gltf", ".glb", ".dae", ".3ds",
-            ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tiff", ".gif", ".webp"
+            ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tiff", ".gif", ".webp", ".psd", ".psb"
         }
     };
 
@@ -224,7 +224,7 @@ public static class AssetPathEditor
         var tbPath = new TextBox
         {
             Width = 200,
-            Watermark = options.Watermark
+            PlaceholderText = options.Watermark
         };
         tbPath.Bind(TextBox.TextProperty, new Binding(pathProp.Name)
         {
@@ -296,7 +296,11 @@ public static class AssetPathEditor
 
         dropZone.AddHandler(DragDrop.DragOverEvent, (_, e) =>
         {
-            e.DragEffects = e.Payload().HasFiles ? DragDropEffects.Copy : DragDropEffects.None;
+            var candidate = TryGetDroppedPath(e);
+            e.DragEffects = candidate != null &&
+                            (accepted.Count == 0 || accepted.Contains(Path.GetExtension(candidate)))
+                ? DragDropEffects.Copy
+                : DragDropEffects.None;
             e.Handled = true;
         }, RoutingStrategies.Tunnel | RoutingStrategies.Bubble);
 
@@ -304,7 +308,7 @@ public static class AssetPathEditor
         {
             var pickedPath = TryGetDroppedPath(e);
             if (string.IsNullOrWhiteSpace(pickedPath)) return;
-            if (!accepted.Contains(Path.GetExtension(pickedPath))) return;
+            if (accepted.Count > 0 && !accepted.Contains(Path.GetExtension(pickedPath))) return;
 
             ApplyPath(target, pathProp, tbPath, pickedPath);
             e.Handled = true;
@@ -323,14 +327,16 @@ public static class AssetPathEditor
 
     static string? TryGetDroppedPath(DragEventArgs e)
     {
+        var projectPath = e.Payload().GetProjectNodePath();
+        if (!string.IsNullOrWhiteSpace(projectPath))
+            return projectPath;
+
         if (e.Payload().HasFiles)
         {
             var names = e.Payload().GetFilePaths();
             var fromNames = names?.FirstOrDefault();
             if (!string.IsNullOrWhiteSpace(fromNames)) return fromNames;
         }
-
-        if (!e.Payload().HasFiles) return null;
 
         if (e.Payload().GetStorageItems() is IEnumerable<IStorageItem> items)
         {

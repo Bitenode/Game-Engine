@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
@@ -13,9 +14,13 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Game_Engine;
+using Game_Engine.Core;
 using Game_Engine.Core.Biome;
 using Game_Engine.Core.Biome.Graph;
 using Game_Engine.Core.Noise;
+using Game_Engine.Views.Inspector;
 
 namespace Game_Engine.Views;
 
@@ -35,6 +40,7 @@ public partial class BiomeGraphPanel : UserControl
     BiomeNodeDescriptor? _pickerFirstMatch;
     bool _loadedOnce;
     string _currentGraphPath = "";
+    string? _pendingOpenPath;
     Dictionary<string, VegetationProfile> _vegProfiles = new(StringComparer.OrdinalIgnoreCase);
 
     BiomeNode? _selectedNode;
@@ -116,11 +122,21 @@ public partial class BiomeGraphPanel : UserControl
             _canvas.KeyDown += OnCanvasKeyDown;
         }
 
-        _graph = BiomeGraph.CreateDefault();
         LoadVegetationProfiles();
-        CaptureUndo();
-        RefreshGraphPathLabel();
-        Redraw();
+
+        var pending = _pendingOpenPath;
+        _pendingOpenPath = null;
+        if (!string.IsNullOrWhiteSpace(pending) && System.IO.File.Exists(pending))
+        {
+            OpenFile(pending);
+        }
+        else
+        {
+            _graph = BiomeGraph.CreateDefault();
+            CaptureUndo();
+            RefreshGraphPathLabel();
+            Redraw();
+        }
     }
 
     void RefreshGraphPathLabel()
@@ -906,8 +922,36 @@ public partial class BiomeGraphPanel : UserControl
                 }
             });
         if (files.Count > 0)
+            OpenFile(files[0].Path.LocalPath);
+    }
+
+    /// <summary>Open a <c>.biomegraph</c> file in this editor (Project panel / Quick Open).</summary>
+    public void OpenFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path))
         {
-            _currentGraphPath = files[0].Path.LocalPath;
+            Log.Warning($"[BiomeGraph] File not found: {path}");
+            return;
+        }
+
+        var ext = System.IO.Path.GetExtension(path);
+        if (!ext.Equals(".biomegraph", StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Warning($"[BiomeGraph] Unsupported asset: {System.IO.Path.GetFileName(path)}");
+            return;
+        }
+
+        // Panel UI wires up in OnLoaded — defer until then for a freshly created tab.
+        if (!_loadedOnce)
+        {
+            _pendingOpenPath = path;
+            _currentGraphPath = path;
+            return;
+        }
+
+        try
+        {
+            _currentGraphPath = path;
             _graph = BiomeGraph.LoadFromFile(_currentGraphPath);
             _selectedNode = null;
             _undoStack.Clear();
@@ -917,6 +961,30 @@ public partial class BiomeGraphPanel : UserControl
             Redraw();
             UpdateProperties();
         }
+        catch (Exception ex)
+        {
+            Log.Error($"[BiomeGraph] OpenFile failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Focus or create a Biome Graph tab and open <paramref name="path"/>.</summary>
+    public static void Open(Window? owner, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        MainWindow? main = owner as MainWindow;
+        if (main == null && owner != null)
+            main = owner.GetVisualRoot() as MainWindow;
+        main ??= (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)
+            ?.MainWindow as MainWindow;
+
+        if (main != null)
+        {
+            main.OpenBiomeGraphEditor(path);
+            return;
+        }
+
+        Log.Warning($"[BiomeGraph] Could not open '{path}' — no MainWindow available.");
     }
 
     void OnCompile(object? sender, RoutedEventArgs e)
@@ -1545,7 +1613,7 @@ public partial class BiomeGraphPanel : UserControl
             case BiomeShoreNode n:
                 AddPropText("Shore Biome", n.ShoreBiomeName, v => n.ShoreBiomeName = v);
                 AddPropFloat("Shore Width", n.ShoreWidth, v => n.ShoreWidth = v);
-                AddPropText("Texture Path", n.TexturePath, v => n.TexturePath = v);
+                AddPropFilePicker("Texture", n.TexturePath, v => n.TexturePath = v);
                 AddPropFloat("Tiling", n.Tiling, v => n.Tiling = v);
                 break;
             case BiomeContinentNode n:
@@ -1862,7 +1930,18 @@ public partial class BiomeGraphPanel : UserControl
                 break;
             case BiomeLandmarkPoiNode n:
                 AddPropText("POI Id", n.PoiId, v => n.PoiId = v);
-                AddPropText("Prefab Path", n.PrefabPath, v => n.PrefabPath = v);
+                AddPropFilePicker(
+                    "Prefab",
+                    n.PrefabPath,
+                    v => n.PrefabPath = v,
+                    "Select Prefab",
+                    new[]
+                    {
+                        new Avalonia.Platform.Storage.FilePickerFileType("Prefabs")
+                        {
+                            Patterns = new[] { "*.prefab" }
+                        }
+                    });
                 AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
                 AddPropFloat("Min Spacing", n.MinSpacing, v => n.MinSpacing = v);
                 AddPropInt("Max Count", n.MaxCount, v => n.MaxCount = Math.Clamp(v, 1, 64));
@@ -1923,9 +2002,16 @@ public partial class BiomeGraphPanel : UserControl
                 break;
             case BiomeAmbientSoundscapeNode n:
                 AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
-                AddPropText("Day Clip", n.DayClipPath, v => n.DayClipPath = v);
-                AddPropText("Night Clip", n.NightClipPath, v => n.NightClipPath = v);
-                AddPropText("Underwater", n.UnderwaterClipPath, v => n.UnderwaterClipPath = v);
+                var audioFilter = new[]
+                {
+                    new Avalonia.Platform.Storage.FilePickerFileType("Audio")
+                    {
+                        Patterns = new[] { "*.wav", "*.ogg", "*.mp3", "*.flac", "*.aiff", "*.aif" }
+                    }
+                };
+                AddPropFilePicker("Day Clip", n.DayClipPath, v => n.DayClipPath = v, "Select Day Clip", audioFilter);
+                AddPropFilePicker("Night Clip", n.NightClipPath, v => n.NightClipPath = v, "Select Night Clip", audioFilter);
+                AddPropFilePicker("Underwater", n.UnderwaterClipPath, v => n.UnderwaterClipPath = v, "Select Underwater Clip", audioFilter);
                 AddPropSlider("Volume", n.Volume, 0f, 1f, v => n.Volume = v);
                 AddPropFloat("Crossfade (s)", n.CrossfadeSeconds, v => n.CrossfadeSeconds = MathF.Max(0.1f, v));
                 break;
@@ -2094,6 +2180,48 @@ public partial class BiomeGraphPanel : UserControl
             CaptureUndo();
         };
         sp.Children.Add(clearBtn);
+
+        // Accept Project panel / OS drops into the path field.
+        var accepted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (fileTypeFilter != null)
+        {
+            foreach (var ft in fileTypeFilter)
+            {
+                foreach (var pat in ft.Patterns ?? Array.Empty<string>())
+                {
+                    var p = pat.Trim();
+                    if (p.StartsWith("*."))
+                        accepted.Add(p[1..]);
+                    else if (p.StartsWith('.'))
+                        accepted.Add(p);
+                    else
+                        accepted.Add("." + p.TrimStart('*', '.'));
+                }
+            }
+        }
+        if (accepted.Count == 0)
+        {
+            foreach (var e in new[] { ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".tif", ".tiff", ".psd", ".webp" })
+                accepted.Add(e);
+        }
+
+        DragDrop.SetAllowDrop(tb, true);
+        tb.AddHandler(DragDrop.DragOverEvent, (_, e) =>
+        {
+            e.DragEffects = ObjectReferenceEditor.TryGetDroppedPathWithExt(e, accepted) != null
+                ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+        tb.AddHandler(DragDrop.DropEvent, (_, e) =>
+        {
+            var picked = ObjectReferenceEditor.TryGetDroppedPathWithExt(e, accepted);
+            if (picked == null) return;
+            var stored = ToStoredProjectPath(picked) ?? picked;
+            tb.Text = stored;
+            setter(stored);
+            CaptureUndo();
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
 
         _propsPanel?.Children.Add(sp);
     }

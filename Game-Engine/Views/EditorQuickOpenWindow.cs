@@ -39,7 +39,7 @@ public sealed class EditorQuickOpenWindow : Window
         MinWidth = 480;
         Background = new SolidColorBrush(Color.Parse("#2B2D31"));
 
-        _search.Watermark = "Filter by path or name… (Esc to close, Enter to open)";
+        _search.PlaceholderText = "Filter by path or name… (Esc to close, Enter to open)";
         _search.FontSize = 14;
         _search.Margin = new Thickness(0, 0, 0, 8);
 
@@ -79,7 +79,9 @@ public sealed class EditorQuickOpenWindow : Window
         var rows = new List<FileRow>();
         var exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".scene", ".cs", ".material", ".prefab", ".boneanim", ".shadergraph"
+            ".scene", ".cs", ".material", ".mat", ".prefab", ".boneanim", ".shader", ".shadergraph",
+            ".biomegraph", ".blueprint", ".fbx", ".obj", ".gltf", ".glb", ".dae",
+            ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".webp", ".gif", ".tiff", ".tif", ".dds", ".psd", ".psb"
         };
 
         try

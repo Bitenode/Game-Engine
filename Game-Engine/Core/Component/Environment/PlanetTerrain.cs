@@ -72,7 +72,9 @@ public sealed class PlanetTerrain : Behavior
     [Persist] public bool StreamSurfaceFromServerWhenClient { get; set; } = true;
 
     [Persist] public string PlanetAssetPath { get; set; } = "";
-    [Persist] public string BiomeGraphPath { get; set; } = "";
+    [Persist]
+    [AssetPath(".biomegraph")]
+    public string BiomeGraphPath { get; set; } = "";
 
     PlanetConfig? _config;
     BiomeMap? _biomeMap;

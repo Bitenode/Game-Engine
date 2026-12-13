@@ -1,15 +1,19 @@
 #nullable enable
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Game_Engine;
 using Game_Engine.Core;
 using Game_Engine.Core.Component;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 namespace Game_Engine.Views
@@ -111,8 +115,110 @@ namespace Game_Engine.Views
             RefreshBoneTreeSection();
             RefreshClipDropdown();
             RefreshTrackList();
+            TryApplyPendingBoneAnim();
             Canvas.InvalidateVisual();
             SmCanvas.InvalidateVisual();
+        }
+
+        /// <summary>Open a <c>.boneanim</c> from Project / Quick Open into the Animation panel.</summary>
+        public void OpenFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                Log.Warning($"[Animation] File not found: {path}");
+                return;
+            }
+
+            string relPath = path;
+            var proj = ProjectService.Current;
+            if (proj != null)
+            {
+                try
+                {
+                    var root = Path.GetFullPath(proj.RootPath);
+                    var abs = Path.GetFullPath(path);
+                    if (abs.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                        relPath = Path.GetRelativePath(root, abs).Replace('\\', '/');
+                }
+                catch { /* keep abs */ }
+            }
+
+            _pendingBoneAnimPath = relPath;
+            if (!TryApplyPendingBoneAnim())
+            {
+                // Warm the cache so the clip is ready once an Animator is selected.
+                BoneAnimationClipAsset.Load(relPath);
+                Log.Info($"[Animation] Loaded '{Path.GetFileName(relPath)}' — select a GameObject with Animator + Skeleton to assign.");
+            }
+        }
+
+        bool TryApplyPendingBoneAnim()
+        {
+            if (string.IsNullOrWhiteSpace(_pendingBoneAnimPath)) return false;
+            if (_animator == null || _activeSkeleton == null) return false;
+
+            var animPath = _pendingBoneAnimPath;
+            _pendingBoneAnimPath = null;
+
+            var clip = BoneAnimationClipAsset.Load(animPath);
+            if (clip == null) return false;
+
+            foreach (var track in clip.Tracks)
+            {
+                int idx = _activeSkeleton.FindBone(track.BoneName);
+                if (idx >= 0) track.BoneIndex = idx;
+            }
+            clip.InvalidateCache();
+
+            var stateName = clip.Name;
+            if (string.IsNullOrWhiteSpace(stateName))
+                stateName = Path.GetFileNameWithoutExtension(animPath);
+
+            if (_animator.States.ContainsKey(stateName))
+                _animator.RemoveState(stateName);
+            _animator.AddState(stateName, clip);
+            _animator.Play(stateName);
+
+            bool hasDto = _animator.StateList.Any(s =>
+                string.Equals(s.Name, stateName, StringComparison.OrdinalIgnoreCase));
+            if (!hasDto)
+            {
+                _animator.StateList.Add(new Animator.AnimStateDTO
+                {
+                    Name = stateName,
+                    BoneClipPath = animPath,
+                    ClipPath = "",
+                    Speed = 1f
+                });
+            }
+
+            _boneClip = clip;
+            RefreshBoneTreeSection();
+            RefreshClipDropdown();
+            Canvas.InvalidateVisual();
+            SmCanvas.InvalidateVisual();
+            Log.Info($"[Animation] Assigned '{stateName}' to {_selectedGO?.Name ?? "Animator"}");
+            return true;
+        }
+
+        /// <summary>Focus or create an Animation tab and open <paramref name="path"/>.</summary>
+        public static void Open(Window? owner, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+
+            MainWindow? main = owner as MainWindow;
+            if (main == null && owner != null)
+                main = owner.GetVisualRoot() as MainWindow;
+            main ??= (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)
+                ?.MainWindow as MainWindow;
+
+            if (main != null)
+            {
+                main.OpenAnimationEditor(path);
+                return;
+            }
+
+            Log.Warning($"[Animation] Could not open '{path}' — no MainWindow available.");
         }
 
         // ── GameObject Selector ──
@@ -719,6 +825,7 @@ namespace Game_Engine.Views
         private int _selectedBoneIndex = -1;
         private BoneAnimationClip? _boneClip;
         private Skeleton? _activeSkeleton;
+        private string? _pendingBoneAnimPath;
 
         /// <summary>The currently active bone animation clip (from the Animator or loaded from file).</summary>
         public BoneAnimationClip? CurrentBoneClip => _boneClip;
@@ -2297,7 +2404,7 @@ namespace Game_Engine.Views
                     var stateNames = anim.States.Keys.ToList();
                     var fromBox = new ComboBox { ItemsSource = stateNames, SelectedIndex = 0, MinWidth = 120 };
                     var toBox = new ComboBox { ItemsSource = stateNames, SelectedIndex = Math.Min(1, stateNames.Count - 1), MinWidth = 120 };
-                    var condBox = new TextBox { Watermark = "Parameter name (optional)", Width = 180 };
+                    var condBox = new TextBox { PlaceholderText = "Parameter name (optional)", Width = 180 };
                     var okBtn = new Button { Content = "Add", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
 
                     var dialog = new Window

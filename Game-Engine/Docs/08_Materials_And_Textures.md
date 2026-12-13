@@ -56,10 +56,10 @@ Each slot contains:
 Both `RuntimeTexSlot` and `MaterialTexture` formats are supported for texture binding.
 
 ### Texture Loading Pipeline
-Textures are loaded via **SkiaSharp** from image files:
+Runtime loading goes through `Texture2D.FromFile` (cached by absolute path):
 
-1. Image file is read from disk (PNG, JPG, BMP, etc.)
-2. SkiaSharp decodes the image to RGBA byte array
+1. Image file is read from disk (PNG, JPG, BMP, WebP, TGA, TIFF, DDS, **PSD**, **PSB**, …)
+2. **SkiaSharp** decodes most formats to an RGBA byte array; **TGA/TIFF** and **PSD/PSB** fall back to **Magick.NET** when Skia cannot decode them
 3. The `Texture2D` object is created with width, height, and pixel data
 4. On first render, `ResourceCache.GetTexture()` uploads to the GPU:
    - Format: `GL_RGBA8` (8 bits per channel)

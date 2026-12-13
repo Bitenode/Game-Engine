@@ -11,6 +11,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
+using Game_Engine;
 using Game_Engine.Core;
 using Game_Engine.Core.Component;
 using Game_Engine.Core.Component.UI;
@@ -24,6 +25,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -120,7 +122,10 @@ public partial class InspectorPanel : UserControl
         TryAppendUICustomInspector(panel, b);
         foreach (var p in InspectableProps(b))
         {
-            if (p.GetCustomAttribute<AssetPathAttribute>() != null)
+            // Path editors include their own label + drop zone — don't double-label.
+            if (p.PropertyType == typeof(string) &&
+                (p.GetCustomAttribute<AssetPathAttribute>() != null ||
+                 ObjectReferenceEditor.InferPathOptions(p.Name) != null))
             {
                 panel.Children.Add(PropertyEditor(b, p));
                 continue;
@@ -465,7 +470,9 @@ public partial class InspectorPanel : UserControl
         if (bmp != null)
         {
             using var ms = new MemoryStream();
+#pragma warning disable CS0618 // Bitmap.Save(Stream) obsolete on newer Avalonia; encoder options not on all targets
             bmp.Save(ms); // PNG-encoded bytes
+#pragma warning restore CS0618
             var bytes = ms.ToArray();
 
             m = t.GetMethod("FromBytes", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
@@ -490,7 +497,7 @@ public partial class InspectorPanel : UserControl
         try
         {
             var ext = Path.GetExtension(path).ToLowerInvariant();
-            if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp")
+            if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".webp" or ".gif" or ".tif" or ".tiff")
             {
                 using var fs = File.OpenRead(path);
                 var bmp = new Bitmap(fs);                 // preview for UI
@@ -513,6 +520,14 @@ public partial class InspectorPanel : UserControl
                 var (w, h, rgba) = DecodeDdsToRgba(bytes);
                 var wb = (WriteableBitmap)RgbaToWriteableBitmap(w, h, rgba);
                 var tex = TryCreateEngineTextureFromPath(path, wb);  // FromBytes(PNG)
+                return (tex, wb);
+            }
+
+            // Photoshop — decode via Texture2D.FromFile (Magick) then preview from RGBA.
+            if (ext is ".psd" or ".psb")
+            {
+                var tex = Texture2D.FromFile(path);
+                var wb = (WriteableBitmap)RgbaToWriteableBitmap(tex.Width, tex.Height, tex.Rgba);
                 return (tex, wb);
             }
 
@@ -1070,7 +1085,7 @@ public partial class InspectorPanel : UserControl
             }
         }
 
-        var search = new TextBox { Watermark = "Type to filter components...", Margin = new Thickness(0, 0, 0, 8) };
+        var search = new TextBox { PlaceholderText = "Type to filter components...", Margin = new Thickness(0, 0, 0, 8) };
         var list = new ListBox { SelectionMode = SelectionMode.Single };
 
         void Rebuild()
@@ -1225,8 +1240,28 @@ public partial class InspectorPanel : UserControl
 
     private void OnAssetSelected(string absPath)
     {
-        // If it’s not a .material, leave asset mode and go back to normal inspector.
-        if (!absPath.EndsWith(".material", StringComparison.OrdinalIgnoreCase))
+        var ext = Path.GetExtension(absPath);
+        if (ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase))
+        {
+            BuildPrefabAssetInspector(absPath);
+            return;
+        }
+
+        if (ObjectReferenceEditor.IsModelPath(absPath))
+        {
+            BuildModelAssetInspector(absPath);
+            return;
+        }
+
+        if (ObjectReferenceEditor.IsImagePath(absPath))
+        {
+            BuildTextureAssetInspector(absPath);
+            return;
+        }
+
+        // .mat is treated as a material asset (same JSON schema).
+        if (!ext.Equals(".material", StringComparison.OrdinalIgnoreCase) &&
+            !ext.Equals(".mat", StringComparison.OrdinalIgnoreCase))
         {
             _assetInspectorActive = false;
             _target = SelectionService.Current;
@@ -1297,6 +1332,353 @@ public partial class InspectorPanel : UserControl
             if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(k, out var v)) return d;
             return v.ValueKind == JsonValueKind.True ? true :
                    v.ValueKind == JsonValueKind.False ? false : d;
+        }
+    }
+
+    void BuildTextureAssetInspector(string absPath)
+    {
+        _assetInspectorActive = true;
+        RememberBuiltSelection();
+        SetSelectionSummary(Path.GetFileName(absPath));
+        Host.Children.Clear();
+
+        var panel = new StackPanel { Spacing = 8 };
+        Host.Children.Add(panel);
+
+        panel.Children.Add(new TextBlock { Text = "Texture Asset", FontWeight = FontWeight.Bold, FontSize = 14 });
+        panel.Children.Add(TextureLabeledRo("File", Path.GetFileName(absPath)));
+        panel.Children.Add(TextureLabeledRo("Path", absPath));
+
+        var previewHost = new Border
+        {
+            Width = 256,
+            Height = 256,
+            CornerRadius = new CornerRadius(6),
+            BorderBrush = Brushes.Gray,
+            BorderThickness = new Thickness(1),
+            Background = new SolidColorBrush(Color.FromRgb(0x1C, 0x1E, 0x24)),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = new TextBlock
+            {
+                Text = "Loading…",
+                Opacity = 0.6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        panel.Children.Add(previewHost);
+
+        var stats = new TextBlock { Opacity = 0.75, FontSize = 11, Text = "Reading…" };
+        panel.Children.Add(stats);
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0) };
+        var btnReveal = new Button { Content = "Reveal in Explorer", Padding = new Thickness(8, 4) };
+        btnReveal.Click += (_, __) =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{absPath}\"",
+                    UseShellExecute = true
+                });
+            }
+            catch { }
+        };
+        row.Children.Add(btnReveal);
+        panel.Children.Add(row);
+
+        IImage? preview = null;
+        string status;
+        try
+        {
+            var (_, img) = TryLoadTexture2D(absPath);
+            preview = img;
+            if (preview is Bitmap bmp)
+                status = $"{bmp.PixelSize.Width} × {bmp.PixelSize.Height}  •  {Path.GetExtension(absPath).TrimStart('.').ToUpperInvariant()}";
+            else if (preview != null)
+                status = Path.GetExtension(absPath).TrimStart('.').ToUpperInvariant();
+            else
+                status = "Could not decode image";
+
+            try
+            {
+                var len = new FileInfo(absPath).Length;
+                status += $"  •  {FormatBytes(len)}";
+            }
+            catch { }
+        }
+        catch (Exception ex)
+        {
+            status = $"Load failed: {ex.Message}";
+        }
+
+        stats.Text = status;
+        if (preview != null)
+        {
+            previewHost.Child = new Image
+            {
+                Source = preview,
+                Stretch = Stretch.Uniform,
+                Width = 256,
+                Height = 256
+            };
+        }
+        else
+        {
+            previewHost.Child = new TextBlock
+            {
+                Text = "No preview",
+                Opacity = 0.6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+
+        static Control TextureLabeledRo(string label, string value)
+        {
+            var r = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            r.Children.Add(new TextBlock { Text = label, Width = 50, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center });
+            r.Children.Add(new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap });
+            return r;
+        }
+
+        static string FormatBytes(long bytes)
+        {
+            if (bytes < 1024) return $"{bytes} B";
+            if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.#} KB";
+            return $"{bytes / (1024.0 * 1024.0):0.##} MB";
+        }
+    }
+
+    bool IsSameSelectedAsset(string absPath)
+    {
+        var cur = ProjectService.SelectedAssetPath;
+        if (string.IsNullOrWhiteSpace(cur)) return false;
+        try
+        {
+            return string.Equals(Path.GetFullPath(cur), Path.GetFullPath(absPath), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return string.Equals(cur, absPath, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    void BuildModelAssetInspector(string absPath)
+    {
+        _assetInspectorActive = true;
+        RememberBuiltSelection();
+        SetSelectionSummary(Path.GetFileName(absPath));
+        Host.Children.Clear();
+
+        var panel = new StackPanel { Spacing = 8 };
+        Host.Children.Add(panel);
+
+        panel.Children.Add(new TextBlock { Text = "Model Asset", FontWeight = FontWeight.Bold, FontSize = 14 });
+        panel.Children.Add(LabeledRo("File", Path.GetFileName(absPath)));
+        panel.Children.Add(LabeledRo("Path", absPath));
+
+        var previewHost = new Border
+        {
+            Width = 256,
+            Height = 256,
+            CornerRadius = new CornerRadius(6),
+            BorderBrush = Brushes.Gray,
+            BorderThickness = new Thickness(1),
+            Background = new SolidColorBrush(Color.FromRgb(0x1C, 0x1E, 0x24)),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = new TextBlock
+            {
+                Text = "Loading preview…",
+                Opacity = 0.6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        panel.Children.Add(previewHost);
+
+        var stats = new TextBlock { Opacity = 0.75, FontSize = 11, Text = "Reading mesh data…" };
+        panel.Children.Add(stats);
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0) };
+        var btnImport = new Button { Content = "Import into Scene", Padding = new Thickness(8, 4) };
+        btnImport.Click += async (_, __) =>
+        {
+            btnImport.IsEnabled = false;
+            try
+            {
+                await EditorModelDrop.ImportModelIntoSceneAsync(absPath, parent: null);
+            }
+            finally { btnImport.IsEnabled = true; }
+        };
+        var btnReveal = new Button { Content = "Reveal in Explorer", Padding = new Thickness(8, 4) };
+        btnReveal.Click += (_, __) =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{absPath}\"",
+                    UseShellExecute = true
+                });
+            }
+            catch { }
+        };
+        row.Children.Add(btnImport);
+        row.Children.Add(btnReveal);
+        panel.Children.Add(row);
+
+        // Load + render off the UI thread; ImportModel/cache can be heavy on first open.
+        var capturedPath = absPath;
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            WriteableBitmap? bmp = null;
+            string status = "";
+            try
+            {
+                var meshes = Game_Engine.Core.Importers.ModelImporter.LoadModelMeshParts(capturedPath);
+                int verts = 0, tris = 0;
+                for (int i = 0; i < meshes.Count; i++)
+                {
+                    var m = meshes[i];
+                    if (m == null) continue;
+                    verts += m.Vertices?.Length ?? 0;
+                    tris += (m.TriIndices?.Length ?? 0) / 3;
+                }
+                status = $"{meshes.Count} mesh part(s)  •  {verts:N0} verts  •  {tris:N0} tris";
+                bmp = ModelPreviewRenderer.Render(meshes, 256);
+            }
+            catch (Exception ex)
+            {
+                status = $"Preview failed: {ex.Message}";
+            }
+
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                // Ignore stale results if selection moved on.
+                if (!string.Equals(ProjectService.SelectedAssetPath, capturedPath, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(Path.GetFullPath(ProjectService.SelectedAssetPath ?? ""), Path.GetFullPath(capturedPath), StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                stats.Text = status;
+                if (bmp != null)
+                    previewHost.Child = new Image { Source = bmp, Stretch = Stretch.Uniform, Width = 256, Height = 256 };
+                else
+                    previewHost.Child = new TextBlock
+                    {
+                        Text = "No preview",
+                        Opacity = 0.6,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+            });
+        });
+
+        static Control LabeledRo(string label, string value)
+        {
+            var r = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            r.Children.Add(new TextBlock { Text = label, Width = 50, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center });
+            r.Children.Add(new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap });
+            return r;
+        }
+    }
+
+    void BuildPrefabAssetInspector(string absPath)
+    {
+        _assetInspectorActive = true;
+        RememberBuiltSelection();
+        SetSelectionSummary(Path.GetFileName(absPath));
+        Host.Children.Clear();
+
+        var panel = new StackPanel { Spacing = 8 };
+        Host.Children.Add(panel);
+
+        var prefab = Prefab.Load(absPath);
+        if (prefab == null)
+        {
+            panel.Children.Add(new TextBlock { Text = "Failed to load prefab.", Foreground = Brushes.IndianRed });
+            return;
+        }
+
+        panel.Children.Add(new TextBlock { Text = "Prefab Asset", FontWeight = FontWeight.Bold, FontSize = 14 });
+        panel.Children.Add(LabeledReadOnly("Name", prefab.Name));
+        panel.Children.Add(LabeledReadOnly("Path", absPath));
+        panel.Children.Add(LabeledReadOnly("Prefab Id", prefab.PrefabId));
+        panel.Children.Add(LabeledReadOnly("Version", prefab.Version.ToString(CultureInfo.InvariantCulture)));
+
+        int behaviorCount = 0;
+        try
+        {
+            // SerializedData is JSON of the hierarchy; count BehaviorDTO-like tokens lightly.
+            if (!string.IsNullOrEmpty(prefab.SerializedData))
+                behaviorCount = CountOccurrences(prefab.SerializedData, "\"Type\"");
+        }
+        catch { }
+
+        panel.Children.Add(LabeledReadOnly("Serialized size", $"{prefab.SerializedData?.Length ?? 0} chars"));
+        if (behaviorCount > 0)
+            panel.Children.Add(LabeledReadOnly("Type markers", behaviorCount.ToString(CultureInfo.InvariantCulture)));
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0) };
+        var btnReveal = new Button { Content = "Reveal in Explorer", Padding = new Thickness(8, 4) };
+        btnReveal.Click += (_, __) =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{absPath}\"",
+                    UseShellExecute = true
+                });
+            }
+            catch { }
+        };
+
+        var btnInstantiate = new Button { Content = "Instantiate in Scene", Padding = new Thickness(8, 4) };
+        btnInstantiate.Click += (_, __) =>
+        {
+            try
+            {
+                var instance = prefab.Instantiate();
+                if (instance == null)
+                {
+                    Log.Warning("[Prefab] Instantiate returned null");
+                    return;
+                }
+                SelectionService.Set(instance);
+                SceneService.NotifyChanged();
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[Prefab] Instantiate failed: {ex.Message}");
+            }
+        };
+
+        row.Children.Add(btnReveal);
+        row.Children.Add(btnInstantiate);
+        panel.Children.Add(row);
+
+        static Control LabeledReadOnly(string label, string value)
+        {
+            var r = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            r.Children.Add(new TextBlock { Text = label, Width = 110, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center });
+            r.Children.Add(new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap });
+            return r;
+        }
+
+        static int CountOccurrences(string haystack, string needle)
+        {
+            int count = 0, idx = 0;
+            while ((idx = haystack.IndexOf(needle, idx, StringComparison.Ordinal)) >= 0)
+            {
+                count++;
+                idx += needle.Length;
+            }
+            return count;
         }
     }
 
@@ -1455,7 +1837,7 @@ public partial class InspectorPanel : UserControl
                 var primTb = new TextBox
                 {
                     MinWidth = 160,
-                    Watermark = "Scene / path / channel",
+                    PlaceholderText = "Scene / path / channel",
                     Text = idx < strings.Count ? strings[idx] : ""
                 };
                 primTb.LostFocus += (_, __) =>
@@ -1801,7 +2183,7 @@ public partial class InspectorPanel : UserControl
             {
                 Width = 52, FontSize = 11,
                 Text = val.ToString("F3", CultureInfo.InvariantCulture),
-                Watermark = label
+                PlaceholderText = label
             };
             return tb;
         }
@@ -2393,14 +2775,50 @@ public partial class InspectorPanel : UserControl
         props.Children.Add(Labeled("Name", tbName));
 
         // Shader 
-        var tbShader = new TextBox { Text = shader ?? "", Width = 240, Watermark = "Shader asset path (.shader)" };
+        var tbShader = new TextBox { Text = shader ?? "", Width = 240, PlaceholderText = "Shader asset path (.shader)" };
         var btnPickShader = new Button { Content = "Browse…" };
         var btnClearShader = new Button { Content = "Clear" };
+        var btnOpenShader = new Button { Content = "Open" };
         var shaderRowInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         shaderRowInner.Children.Add(tbShader);
         shaderRowInner.Children.Add(btnPickShader);
         shaderRowInner.Children.Add(btnClearShader);
+        shaderRowInner.Children.Add(btnOpenShader);
         props.Children.Add(Labeled("Shader", shaderRowInner));
+
+        var shaderExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".shader", ".shadergraph" };
+        var shaderDropHint = new TextBlock
+        {
+            Text = "Drop .shader / .shadergraph here",
+            Opacity = 0.5,
+            FontSize = 11,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var shaderDrop = new Border
+        {
+            Padding = new Thickness(8, 4),
+            BorderBrush = Brushes.Gray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            MinHeight = 28,
+            Child = shaderDropHint
+        };
+        DragDrop.SetAllowDrop(shaderDrop, true);
+        shaderDrop.AddHandler(DragDrop.DragOverEvent, (_, e) =>
+        {
+            e.DragEffects = ObjectReferenceEditor.TryGetDroppedPathWithExt(e, shaderExts) != null
+                ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+        shaderDrop.AddHandler(DragDrop.DropEvent, (_, e) =>
+        {
+            var picked = ObjectReferenceEditor.TryGetDroppedPathWithExt(e, shaderExts);
+            if (picked == null) return;
+            tbShader.Text = isUnderProject(picked) ? absToProjectRel(picked) : AssetPathEditor.ToProjectRelative(picked);
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+        props.Children.Add(shaderDrop);
 
         btnPickShader.Click += async (_, __) =>
         {
@@ -2411,7 +2829,7 @@ public partial class InspectorPanel : UserControl
                 AllowMultiple = false,
                 Filters = new List<FileDialogFilter>
             {
-                new FileDialogFilter { Name = "Shader", Extensions = new List<string>{ "shader" } },
+                new FileDialogFilter { Name = "Shader", Extensions = new List<string>{ "shader", "shadergraph" } },
                 new FileDialogFilter { Name = "All Files", Extensions = new List<string>{ "*" } },
             }
             };
@@ -2423,6 +2841,18 @@ public partial class InspectorPanel : UserControl
             }
         };
         btnClearShader.Click += (_, __) => tbShader.Text = "";
+        btnOpenShader.Click += (_, __) =>
+        {
+            var p = tbShader.Text?.Trim();
+            if (string.IsNullOrWhiteSpace(p)) return;
+            try
+            {
+                var abs = Path.IsPathRooted(p) ? p : Path.Combine(ProjectService.Current?.RootPath ?? "", p);
+                if (OwnerWindow is MainWindow mw) mw.OpenShaderEditor(abs);
+                else ShaderEditorPanel.Open(OwnerWindow, abs);
+            }
+            catch { }
+        };
 
         // Tint
         var tbTint = new TextBox { Text = string.IsNullOrWhiteSpace(tintHex) ? "#FFFFFFFF" : tintHex.Trim(), Width = 120 };
@@ -2526,7 +2956,7 @@ public partial class InspectorPanel : UserControl
             ensureKey(slot);
             var initial = texMap[slot] ?? "";
 
-            var tbPath = new TextBox { Text = initial, Width = 240, Watermark = "(none)" };
+            var tbPath = new TextBox { Text = initial, Width = 240, PlaceholderText = "(none)" };
             var btnPick = new Button { Content = "Browse…" };
             var btnClear = new Button { Content = "Clear" };
 
@@ -2609,7 +3039,7 @@ public partial class InspectorPanel : UserControl
 
                 // image filter (match your MaterialEditor)
                 var ok = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { ".png",".jpg",".jpeg",".bmp",".tga",".dds",".tif",".tiff",".webp" };
+            { ".png",".jpg",".jpeg",".bmp",".tga",".dds",".tif",".tiff",".webp",".psd",".psb" };
                 if (!ok.Contains(Path.GetExtension(pickedPath))) return;
 
                 // If outside project, copy beside the .material
@@ -3042,10 +3472,10 @@ public partial class InspectorPanel : UserControl
                                 d.Length > 2 ? d[2] : 0f,
                                 d.Length > 3 ? d[3] : 0f);
                         }
-                        var tbX = new TextBox { Text = vec.X.ToString("0.###", inv), Width = 54, Watermark = "X" };
-                        var tbY = new TextBox { Text = vec.Y.ToString("0.###", inv), Width = 54, Watermark = "Y" };
-                        var tbZ = new TextBox { Text = vec.Z.ToString("0.###", inv), Width = 54, Watermark = "Z" };
-                        var tbW = new TextBox { Text = vec.W.ToString("0.###", inv), Width = 54, Watermark = "W" };
+                        var tbX = new TextBox { Text = vec.X.ToString("0.###", inv), Width = 54, PlaceholderText = "X" };
+                        var tbY = new TextBox { Text = vec.Y.ToString("0.###", inv), Width = 54, PlaceholderText = "Y" };
+                        var tbZ = new TextBox { Text = vec.Z.ToString("0.###", inv), Width = 54, PlaceholderText = "Z" };
+                        var tbW = new TextBox { Text = vec.W.ToString("0.###", inv), Width = 54, PlaceholderText = "W" };
 
                         void OnVecChanged()
                         {
@@ -3076,7 +3506,7 @@ public partial class InspectorPanel : UserControl
                     case Game_Engine.Core.Rendering.GPU.ShaderPropertyType.Texture2D:
                     {
                         customProps.TryGetTexturePath(prop.Name, out var curTexPath);
-                        var tbTex = new TextBox { Text = curTexPath ?? "", Width = 180, Watermark = prop.DefaultTexture ?? "white" };
+                        var tbTex = new TextBox { Text = curTexPath ?? "", Width = 180, PlaceholderText = prop.DefaultTexture ?? "white" };
                         var btnBrowse = new Button { Content = "Browse…" };
                         var btnClear = new Button { Content = "Clear" };
 
@@ -3345,199 +3775,6 @@ public partial class InspectorPanel : UserControl
             if (s == S_Back) return "Back (+Z)";
             if (s == S_Front) return "Front (-Z)";
             return "All";
-        }
-
-        // ====== NEW: auto-bind helpers ===========================================
-        static string GetPathFromMaterial(Material m)
-        {
-            try
-            {
-                var t = m.GetType();
-                var names = new[] { "AssetPath", "MaterialPath", "SourcePath", "Path", "FilePath" };
-                for (int i = 0; i < names.Length; i++)
-                {
-                    var pi = t.GetProperty(names[i], BF);
-                    if (pi != null && pi.PropertyType == typeof(string))
-                    {
-                        var v = pi.GetValue(m) as string;
-                        if (!string.IsNullOrWhiteSpace(v)) return v;
-                    }
-                    var fi = t.GetField(names[i], BF);
-                    if (fi != null && fi.FieldType == typeof(string))
-                    {
-                        var v = fi.GetValue(m) as string;
-                        if (!string.IsNullOrWhiteSpace(v)) return v;
-                    }
-                }
-            }
-            catch { }
-            return null;
-        }
-
-        static string GetMaterialName(Material m)
-        {
-            try
-            {
-                var t = m.GetType();
-                var pi = t.GetProperty("Name", BF) ?? t.GetProperty("name", BF);
-                if (pi != null && pi.PropertyType == typeof(string))
-                {
-                    var v = pi.GetValue(m) as string;
-                    if (!string.IsNullOrWhiteSpace(v)) return v;
-                }
-            }
-            catch { }
-            return null;
-        }
-
-        static IEnumerable<string> EnumerateProjectMaterials()
-        {
-            var results = new List<string>();
-            try
-            {
-                var proj = ProjectService.Current;
-                if (proj == null) return results;
-
-                string rootDir = proj.RootPath;
-                string assets = string.IsNullOrWhiteSpace(proj.AssetsPath) ? Path.Combine(rootDir, "Assets") : proj.AssetsPath;
-
-                // common places first (ranked)
-                var likely = new List<string>();
-                var matsDir = Path.Combine(assets, "Materials");
-                if (Directory.Exists(matsDir)) likely.Add(matsDir);
-                if (Directory.Exists(assets)) likely.Add(assets);
-
-                // unique & walk
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < likely.Count; i++)
-                {
-                    var d = likely[i];
-                    if (!seen.Add(d)) continue;
-                    try { results.AddRange(Directory.GetFiles(d, "*.material", SearchOption.AllDirectories)); }
-                    catch { }
-                }
-            }
-            catch { }
-            return results;
-        }
-
-        static IEnumerable<string> TextureDirsFromMaterial(Material m)
-        {
-            var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                var t = m.GetType();
-                var members = t.GetMembers(BF);
-                for (int i = 0; i < members.Length; i++)
-                {
-                    var mi = members[i];
-                    Type mt;
-                    object val = null;
-                    if (mi.MemberType == MemberTypes.Property)
-                    {
-                        var pi = (PropertyInfo)mi;
-                        if (!pi.CanRead) continue;
-                        mt = pi.PropertyType;
-                        try { val = pi.GetValue(m); } catch { val = null; }
-                    }
-                    else if (mi.MemberType == MemberTypes.Field)
-                    {
-                        var fi = (FieldInfo)mi;
-                        mt = fi.FieldType;
-                        try { val = fi.GetValue(m); } catch { val = null; }
-                    }
-                    else continue;
-
-                    // string "*Path"
-                    if (mt == typeof(string) && mi.Name.EndsWith("Path", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var s = val as string;
-                        if (!string.IsNullOrWhiteSpace(s))
-                        {
-                            var abs = s;
-                            try { abs = Path.GetFullPath(abs); } catch { }
-                            try
-                            {
-                                if (!Path.IsPathRooted(s))
-                                {
-                                    var proj = ProjectService.Current;
-                                    if (proj != null) abs = Path.GetFullPath(Path.Combine(proj.RootPath, s));
-                                }
-                            }
-                            catch { }
-                            try
-                            {
-                                var d = Path.GetDirectoryName(abs);
-                                if (!string.IsNullOrWhiteSpace(d)) dirs.Add(d);
-                            }
-                            catch { }
-                        }
-                    }
-
-                    // Texture2D with SourcePath/AssetPath
-                    if (typeof(Texture2D).IsAssignableFrom(mt) && val is Texture2D tex)
-                    {
-                        try
-                        {
-                            var tp = tex.GetType().GetProperty("SourcePath", BF) ?? tex.GetType().GetProperty("AssetPath", BF);
-                            var sp = tp != null ? tp.GetValue(tex) as string : null;
-                            if (!string.IsNullOrWhiteSpace(sp))
-                            {
-                                var d = Path.GetDirectoryName(sp);
-                                if (!string.IsNullOrWhiteSpace(d)) dirs.Add(d);
-                            }
-                        }
-                        catch { }
-                    }
-                }
-            }
-            catch { }
-            return dirs;
-        }
-
-        static string TryAutoFindMaterialAsset(Material mat)
-        {
-            if (mat == null) return null;
-
-            // If material already knows its path, use it.
-            var fromMat = GetPathFromMaterial(mat);
-            if (!string.IsNullOrWhiteSpace(fromMat)) return fromMat;
-
-            var name = GetMaterialName(mat);
-            var candidates = new List<string>();
-
-            // Look near textures used by this material
-            foreach (var d in TextureDirsFromMaterial(mat))
-            {
-                try
-                {
-                    var hits = Directory.GetFiles(d, "*.material", SearchOption.TopDirectoryOnly);
-                    for (int i = 0; i < hits.Length; i++) candidates.Add(hits[i]);
-                }
-                catch { }
-            }
-
-            // Look under Assets/Materials/** (ranked primary bucket)
-            foreach (var f in EnumerateProjectMaterials()) candidates.Add(f);
-
-            // De-dup
-            var uniq = new List<string>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < candidates.Count; i++)
-                if (seen.Add(candidates[i])) uniq.Add(candidates[i]);
-
-            // Scoring: exact name match first, else first available
-            if (!string.IsNullOrWhiteSpace(name))
-            {
-                for (int i = 0; i < uniq.Count; i++)
-                {
-                    var fn = Path.GetFileNameWithoutExtension(uniq[i]);
-                    if (string.Equals(fn, name, StringComparison.OrdinalIgnoreCase))
-                        return uniq[i];
-                }
-            }
-
-            return uniq.Count > 0 ? uniq[0] : null;
         }
 
         // ---------- container ----------
@@ -4164,7 +4401,9 @@ public partial class InspectorPanel : UserControl
 
         drop.AddHandler(DragDrop.DragOverEvent, (s, e) =>
         {
-            if (e.Payload().HasFiles)
+            var candidate = ObjectReferenceEditor.TryGetDroppedPathWithExt(e,
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".material" });
+            if (candidate != null || e.Payload().HasFiles)
             {
                 e.DragEffects = DragDropEffects.Copy;
                 e.Handled = true;
@@ -4172,8 +4411,10 @@ public partial class InspectorPanel : UserControl
         });
         drop.AddHandler(DragDrop.DropEvent, async (s, e) =>
         {
-            string picked = null;
-            if (e.Payload().HasFiles)
+            string picked = ObjectReferenceEditor.TryGetDroppedPathWithExt(e,
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".material" });
+
+            if (picked == null && e.Payload().HasFiles)
                 picked = e.Payload().GetFilePaths()?.FirstOrDefault();
 
             if (picked == null && e.Payload().HasFiles)
@@ -4560,10 +4801,58 @@ public partial class InspectorPanel : UserControl
             CommitPropertyEdit(owner, prop);
         };
 
+        void ApplyTextureFromPath(string rawPath)
+        {
+            var inProj = EnsureInProject(rawPath);
+            var (engineTex, bmp) = TryLoadTexture2D(inProj);
+            if (engineTex == null && bmp == null)
+            {
+                Game_Engine.Core.Log.Warning($"Could not load texture from: {rawPath}");
+                return;
+            }
+
+            var rel = MakeProjectRelative(inProj);
+            BeginPropertyEdit(owner, prop);
+            prop.SetValue(owner, engineTex);
+            TrySetSiblingPath(owner, prop, rel);
+            if (bmp != null)
+            {
+                preview.Source = bmp;
+                SetCachedPreview(owner, prop, bmp);
+            }
+            SceneService.NotifyChanged();
+            CommitPropertyEdit(owner, prop);
+        }
+
         row.Children.Add(previewHost);
         row.Children.Add(choose);
         row.Children.Add(clear);
-        return row;
+
+        var wrap = new StackPanel { Spacing = 4 };
+        wrap.Children.Add(row);
+
+        var dropHint = new TextBlock
+        {
+            Text = "Drop texture here (.png/.jpg/.tga…)",
+            Opacity = 0.5,
+            FontSize = 11,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var dropZone = new Border
+        {
+            Padding = new Thickness(8, 4),
+            BorderBrush = Brushes.Gray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Background = Brushes.Transparent,
+            MinWidth = 220,
+            MinHeight = 28,
+            Child = dropHint
+        };
+        ObjectReferenceEditor.AttachTextureDrop(dropZone, dropHint, owner, prop, ApplyTextureFromPath, () => clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+        wrap.Children.Add(dropZone);
+        return wrap;
     }
 
     Control MeshColliderTargetRow(GameObject owner, MeshCollider mc)
@@ -5974,7 +6263,7 @@ public partial class InspectorPanel : UserControl
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        var tb = new TextBox { Width = 120, Watermark = "#RRGGBB or name" };
+        var tb = new TextBox { Width = 120, PlaceholderText = "#RRGGBB or name" };
         tb.Bind(TextBox.TextProperty, new Binding(p.Name)
         {
             Source = target,
@@ -6077,7 +6366,11 @@ public partial class InspectorPanel : UserControl
         if (t == typeof(string) && p.GetCustomAttribute<AssetPathAttribute>() is { } assetPath)
             return PathRow(target, p, AssetPathEditor.FromAttribute(assetPath, p.Name));
 
-        // ---- Mesh editor (None / Cube / etc.) --------------------------------
+        // ---- string *Path / *File / *Asset without [AssetPath]: inferred drop editor ----
+        if (t == typeof(string) && ObjectReferenceEditor.InferPathOptions(p.Name) is { } inferredPath)
+            return PathRow(target, p, inferredPath);
+
+        // ---- Mesh editor (primitives + model drag-drop) ----------------------
         if (t == typeof(Game_Engine.Core.Mesh))
         {
             var options = new[]
@@ -6128,7 +6421,7 @@ public partial class InspectorPanel : UserControl
                 CommitPropertyEdit(target, p);
             };
 
-            return cb;
+            return ObjectReferenceEditor.WrapMeshField(cb, target, p, BeginPropertyEdit, CommitPropertyEdit);
         }
 
         // ---- Color editor -----------------------------------------------------
@@ -6276,8 +6569,12 @@ public partial class InspectorPanel : UserControl
             return MaterialEditor(target, p);
 
         // ---- GameObject reference ----------------------------------------------
-        if (t == typeof(GameObject))
+        if (typeof(GameObject).IsAssignableFrom(t))
             return GameObjectRefEditor(target, p);
+
+        // ---- Behavior / component reference (Camera, Transform, Animator, …) --
+        if (typeof(Behavior).IsAssignableFrom(t))
+            return ObjectReferenceEditor.CreateBehaviorField(target, p, t, BeginPropertyEdit, CommitPropertyEdit);
 
         // ---- List<T> -----------------------------------------------------------
         if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>))
@@ -6511,9 +6808,9 @@ public partial class InspectorPanel : UserControl
             var v = (CoreVector3)(list[index] ?? new CoreVector3());
             var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
 
-            var tbX = new TextBox { Width = 60, Text = v.X.ToString(CultureInfo.InvariantCulture), Watermark = "X" };
-            var tbY = new TextBox { Width = 60, Text = v.Y.ToString(CultureInfo.InvariantCulture), Watermark = "Y" };
-            var tbZ = new TextBox { Width = 60, Text = v.Z.ToString(CultureInfo.InvariantCulture), Watermark = "Z" };
+            var tbX = new TextBox { Width = 60, Text = v.X.ToString(CultureInfo.InvariantCulture), PlaceholderText = "X" };
+            var tbY = new TextBox { Width = 60, Text = v.Y.ToString(CultureInfo.InvariantCulture), PlaceholderText = "Y" };
+            var tbZ = new TextBox { Width = 60, Text = v.Z.ToString(CultureInfo.InvariantCulture), PlaceholderText = "Z" };
 
             void CommitVec3()
             {
@@ -6552,7 +6849,7 @@ public partial class InspectorPanel : UserControl
         if (elementType == typeof(Color))
         {
             var c = (Color)(list[index] ?? new Color());
-            var tb = new TextBox { Width = 140, Text = c.ToString(), Watermark = "#RRGGBB" };
+            var tb = new TextBox { Width = 140, Text = c.ToString(), PlaceholderText = "#RRGGBB" };
             tb.LostFocus += (_, __) =>
             {
                 try
@@ -6563,6 +6860,29 @@ public partial class InspectorPanel : UserControl
                 catch { }
             };
             return tb;
+        }
+
+        // ── GameObject reference ──
+        if (typeof(GameObject).IsAssignableFrom(elementType))
+        {
+            return ObjectReferenceEditor.CreateGameObjectField(
+                () => list[index] as GameObject,
+                go => { list[index] = go!; SceneService.NotifyChanged(); rebuild(); },
+                beginEdit: () => BeginPropertyEdit(target, listProp),
+                commitEdit: () => CommitPropertyEdit(target, listProp),
+                acceptPrefabInstantiate: true);
+        }
+
+        // ── Behavior / component reference ──
+        if (typeof(Behavior).IsAssignableFrom(elementType))
+        {
+            // Bind via a temporary holder property-like setter on the list slot.
+            return ObjectReferenceEditor.CreateBehaviorField(
+                new ListSlotProxy(list, index),
+                ListSlotProxy.ValueProperty,
+                elementType,
+                (_, __) => BeginPropertyEdit(target, listProp),
+                (_, __) => { SceneService.NotifyChanged(); CommitPropertyEdit(target, listProp); rebuild(); });
         }
 
         // ── Complex objects with [Persist] properties: inline sub-inspector ──
@@ -6740,9 +7060,9 @@ public partial class InspectorPanel : UserControl
                     (byte)Math.Clamp(v.Y * 255f, 0, 255),
                     (byte)Math.Clamp(v.Z * 255f, 0, 255)))
             };
-            var tbR = new TextBox { Width = 46, Text = v.X.ToString("F3", CultureInfo.InvariantCulture), FontSize = 11, Watermark = "R" };
-            var tbG = new TextBox { Width = 46, Text = v.Y.ToString("F3", CultureInfo.InvariantCulture), FontSize = 11, Watermark = "G" };
-            var tbB = new TextBox { Width = 46, Text = v.Z.ToString("F3", CultureInfo.InvariantCulture), FontSize = 11, Watermark = "B" };
+            var tbR = new TextBox { Width = 46, Text = v.X.ToString("F3", CultureInfo.InvariantCulture), FontSize = 11, PlaceholderText = "R" };
+            var tbG = new TextBox { Width = 46, Text = v.Y.ToString("F3", CultureInfo.InvariantCulture), FontSize = 11, PlaceholderText = "G" };
+            var tbB = new TextBox { Width = 46, Text = v.Z.ToString("F3", CultureInfo.InvariantCulture), FontSize = 11, PlaceholderText = "B" };
 
             void CommitSNV()
             {
@@ -6772,6 +7092,14 @@ public partial class InspectorPanel : UserControl
 
         if (t == typeof(string))
         {
+            if (ObjectReferenceEditor.InferPathOptions(sp.Name) is { } inferred)
+            {
+                return AssetPathEditor.Create(item, sp, OwnerWindow,
+                    (_, __) => { },
+                    (_, __) => onChanged(),
+                    inferred);
+            }
+
             var tb = new TextBox { Width = 160, Text = (val as string) ?? "", FontSize = 11 };
             tb.LostFocus += (_, __) =>
             {
@@ -6781,8 +7109,42 @@ public partial class InspectorPanel : UserControl
             return tb;
         }
 
+        if (typeof(GameObject).IsAssignableFrom(t))
+            return ObjectReferenceEditor.CreateGameObjectField(item, sp, null, (_, __) => onChanged());
+
+        if (typeof(Behavior).IsAssignableFrom(t))
+            return ObjectReferenceEditor.CreateBehaviorField(item, sp, t, null, (_, __) => onChanged());
+
+        if (typeof(Texture2D).IsAssignableFrom(t))
+            return Texture2DEditor(item, sp);
+
+        if (t == typeof(Material))
+            return MaterialEditor(item, sp);
+
         // Fallback: read-only
         return new TextBlock { Text = val?.ToString() ?? "(null)", Opacity = 0.5, FontSize = 11 };
+    }
+
+    /// <summary>Tiny proxy so Behavior list slots can reuse CreateBehaviorField.</summary>
+    sealed class ListSlotProxy
+    {
+        public static readonly PropertyInfo ValueProperty =
+            typeof(ListSlotProxy).GetProperty(nameof(Value))!;
+
+        readonly IList _list;
+        readonly int _index;
+
+        public ListSlotProxy(IList list, int index)
+        {
+            _list = list;
+            _index = index;
+        }
+
+        public object? Value
+        {
+            get => _list[_index];
+            set => _list[_index] = value!;
+        }
     }
 
     /// <summary>
@@ -6815,233 +7177,7 @@ public partial class InspectorPanel : UserControl
     /// Builds a GameObject reference editor: dropdown of all scene objects (+ prefabs), drag-and-drop zone, and clear button.
     /// </summary>
     Control GameObjectRefEditor(object target, PropertyInfo prop)
-    {
-        var container = new StackPanel { Spacing = 4 };
-
-        // ── Row 1: Dropdown + Clear ──
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-
-        // Gather all GameObjects in the scene (flat list with path labels)
-        var goList = new List<GameObjectRefItem> { new() { Label = "(None)", GO = null } };
-        foreach (var root in SceneService.Root)
-            CollectGameObjectsRecursive(root, "", goList);
-
-        var combo = new ComboBox
-        {
-            Width = 220,
-            ItemsSource = goList,
-            DisplayMemberBinding = new Binding(nameof(GameObjectRefItem.Label))
-        };
-
-        // Pre-select current value
-        var current = prop.GetValue(target) as GameObject;
-        if (current == null)
-            combo.SelectedIndex = 0;
-        else
-        {
-            var idx = goList.FindIndex(i => ReferenceEquals(i.GO, current));
-            combo.SelectedIndex = idx >= 0 ? idx : 0;
-        }
-
-        combo.DropDownOpened += (_, __) =>
-        {
-            // Refresh the list each time the dropdown opens to pick up new objects
-            var fresh = new List<GameObjectRefItem> { new() { Label = "(None)", GO = null } };
-            foreach (var root in SceneService.Root)
-                CollectGameObjectsRecursive(root, "", fresh);
-            combo.ItemsSource = fresh;
-
-            // Re-select current
-            var cur = prop.GetValue(target) as GameObject;
-            if (cur == null) combo.SelectedIndex = 0;
-            else
-            {
-                var i = fresh.FindIndex(x => ReferenceEquals(x.GO, cur));
-                combo.SelectedIndex = i >= 0 ? i : 0;
-            }
-
-            BeginPropertyEdit(target, prop);
-        };
-
-        combo.SelectionChanged += (_, __) =>
-        {
-            var sel = combo.SelectedItem as GameObjectRefItem;
-            prop.SetValue(target, sel?.GO);
-            SceneService.NotifyChanged();
-            CommitPropertyEdit(target, prop);
-        };
-
-        var btnClear = new Button { Content = "Clear", Padding = new Thickness(6, 2) };
-        btnClear.Click += (_, __) =>
-        {
-            prop.SetValue(target, null);
-            combo.SelectedIndex = 0;
-            SceneService.NotifyChanged();
-        };
-
-        row.Children.Add(combo);
-        row.Children.Add(btnClear);
-        container.Children.Add(row);
-
-        // ── Row 2: Current reference display ──
-        var refLabel = new TextBlock
-        {
-            Text = current != null ? $"→ {current.Name}" : "(no reference)",
-            Opacity = 0.6,
-            FontSize = 11,
-            Margin = new Thickness(2, 0, 0, 0)
-        };
-        container.Children.Add(refLabel);
-
-        // Update the label when selection changes
-        combo.SelectionChanged += (_, __) =>
-        {
-            var sel = combo.SelectedItem as GameObjectRefItem;
-            refLabel.Text = sel?.GO != null ? $"→ {sel.GO.Name}" : "(no reference)";
-        };
-
-        // ── Row 3: Drag-and-drop zone ──
-        var dropText = new TextBlock
-        {
-            Text = "Drop GameObject or .prefab here",
-            Opacity = 0.5,
-            FontSize = 11,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center
-        };
-        var dropZone = new Border
-        {
-            Padding = new Thickness(8, 4),
-            BorderBrush = Brushes.Gray,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Background = Brushes.Transparent,
-            MinWidth = 240,
-            MinHeight = 28,
-            Child = dropText
-        };
-        DragDrop.SetAllowDrop(dropZone, true);
-
-        dropZone.AddHandler(DragDrop.DragOverEvent, (s, e) =>
-        {
-            // Accept GameObjects from hierarchy
-            if (e.Payload().GetGameObject() != null)
-            {
-                e.DragEffects = DragDropEffects.Link;
-                e.Handled = true;
-                return;
-            }
-            // Accept .prefab files from project panel or OS
-            if (e.Payload().HasFiles)
-            {
-                var files = e.Payload().GetFilePaths()?.ToList();
-                if (files != null && files.Any(f => f.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase)))
-                {
-                    e.DragEffects = DragDropEffects.Copy;
-                    e.Handled = true;
-                    return;
-                }
-            }
-            if (e.Payload().GetProjectNodePath() != null)
-            {
-                var path = e.Payload().GetProjectNodePath();
-                if (path != null && path.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
-                {
-                    e.DragEffects = DragDropEffects.Copy;
-                    e.Handled = true;
-                    return;
-                }
-            }
-            e.DragEffects = DragDropEffects.None;
-            e.Handled = true;
-        }, RoutingStrategies.Tunnel);
-
-        dropZone.AddHandler(DragDrop.DropEvent, (s, e) =>
-        {
-            // Handle GameObject drop from hierarchy
-            if (e.Payload().GetGameObject() != null)
-            {
-                var go = e.Payload().GetGameObject();
-                if (go != null)
-                {
-                    prop.SetValue(target, go);
-                    refLabel.Text = $"→ {go.Name}";
-                    // Update combo selection
-                    var items = combo.ItemsSource as List<GameObjectRefItem>;
-                    if (items != null)
-                    {
-                        var idx = items.FindIndex(x => ReferenceEquals(x.GO, go));
-                        if (idx >= 0) combo.SelectedIndex = idx;
-                    }
-                    SceneService.NotifyChanged();
-                    e.Handled = true;
-                    return;
-                }
-            }
-
-            // Handle .prefab file drop — instantiate and assign
-            string prefabPath = null;
-            if (e.Payload().HasFiles)
-            {
-                var files = e.Payload().GetFilePaths()?.ToList();
-                prefabPath = files?.FirstOrDefault(f => f.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase));
-            }
-            if (prefabPath == null && e.Payload().GetProjectNodePath() != null)
-            {
-                var p2 = e.Payload().GetProjectNodePath();
-                if (p2 != null && p2.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
-                    prefabPath = p2;
-            }
-
-            if (prefabPath != null)
-            {
-                // Make project-relative
-                string relPath = prefabPath;
-                var proj = ProjectService.Current;
-                if (proj != null)
-                {
-                    var abs = Path.GetFullPath(prefabPath);
-                    var root = Path.GetFullPath(proj.RootPath);
-                    if (abs.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                        relPath = Path.GetRelativePath(root, abs);
-                }
-
-                var prefab = Prefab.Load(relPath);
-                if (prefab != null)
-                {
-                    var instance = prefab.Instantiate();
-                    if (instance != null)
-                    {
-                        prop.SetValue(target, instance);
-                        refLabel.Text = $"→ {instance.Name} (prefab)";
-                        SceneService.NotifyChanged();
-                        Log.Info($"Instantiated prefab '{prefab.Name}' and assigned to {prop.Name}");
-                    }
-                }
-                e.Handled = true;
-            }
-        }, RoutingStrategies.Tunnel);
-
-        container.Children.Add(dropZone);
-        return container;
-    }
-
-    /// <summary>Helper item for the GameObject reference dropdown.</summary>
-    class GameObjectRefItem
-    {
-        public string Label { get; set; } = "";
-        public GameObject? GO { get; set; }
-    }
-
-    /// <summary>Recursively collect all GameObjects in the scene with indented path labels.</summary>
-    static void CollectGameObjectsRecursive(GameObject go, string prefix, List<GameObjectRefItem> list)
-    {
-        var label = string.IsNullOrEmpty(prefix) ? go.Name : $"{prefix}/{go.Name}";
-        list.Add(new GameObjectRefItem { Label = label, GO = go });
-        foreach (var child in go.Children)
-            CollectGameObjectsRecursive(child, label, list);
-    }
-
+        => ObjectReferenceEditor.CreateGameObjectField(target, prop, BeginPropertyEdit, CommitPropertyEdit);
     // ═══════════════════════ Behavior Tree Runner Inspector UI ═══════════════════════
 
     // Node type color coding
@@ -7097,7 +7233,7 @@ public partial class InspectorPanel : UserControl
         {
             MinWidth = 200,
             Text = vb.BlueprintAssetPath ?? "",
-            Watermark = "Assets/Blueprints/My.blueprint"
+            PlaceholderText = "Assets/Blueprints/My.blueprint"
         };
         var resolved = new TextBlock { FontSize = 10, Opacity = 0.6, TextWrapping = TextWrapping.Wrap };
 
@@ -7153,9 +7289,75 @@ public partial class InspectorPanel : UserControl
             SceneService.NotifyChanged();
         };
 
+        var openBp = new Button { Content = "Open", Padding = new Thickness(8, 3) };
+        openBp.Click += (_, __) =>
+        {
+            var p = vb.ResolvedBlueprintPath ?? vb.BlueprintAssetPath;
+            if (string.IsNullOrWhiteSpace(p)) return;
+            try
+            {
+                var abs = Path.IsPathRooted(p) ? p : Path.Combine(ProjectService.Current?.RootPath ?? "", p);
+                if (OwnerWindow is MainWindow mw) mw.OpenBlueprintEditor(abs);
+                else BlueprintGraphPanel.Open(OwnerWindow, abs);
+            }
+            catch { }
+        };
+
         pathRow.Children.Add(tb);
         pathRow.Children.Add(browse);
+        pathRow.Children.Add(openBp);
         root.Children.Add(pathRow);
+
+        var bpExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".blueprint" };
+        var bpDropHint = new TextBlock
+        {
+            Text = "Drop .blueprint here",
+            Opacity = 0.5,
+            FontSize = 11,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var bpDrop = new Border
+        {
+            Padding = new Thickness(8, 4),
+            BorderBrush = Brushes.Gray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            MinHeight = 28,
+            Child = bpDropHint,
+            Margin = new Thickness(72, 0, 0, 0)
+        };
+        DragDrop.SetAllowDrop(bpDrop, true);
+        bpDrop.AddHandler(DragDrop.DragOverEvent, (_, e) =>
+        {
+            e.DragEffects = ObjectReferenceEditor.TryGetDroppedPathWithExt(e, bpExts) != null
+                ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+        bpDrop.AddHandler(DragDrop.DropEvent, (_, e) =>
+        {
+            var pick = ObjectReferenceEditor.TryGetDroppedPathWithExt(e, bpExts);
+            if (pick == null) return;
+            try
+            {
+                var rootPath = ProjectService.Current?.RootPath;
+                var rel = string.IsNullOrWhiteSpace(rootPath)
+                    ? pick
+                    : Path.GetRelativePath(rootPath, Path.GetFullPath(pick)).Replace('\\', '/');
+                vb.BlueprintAssetPath = rel;
+                tb.Text = rel;
+            }
+            catch
+            {
+                vb.BlueprintAssetPath = pick;
+                tb.Text = pick;
+            }
+            vb.Reload();
+            RefreshResolved();
+            SceneService.NotifyChanged();
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+        root.Children.Add(bpDrop);
 
         var reload = new Button
         {
@@ -7720,8 +7922,8 @@ public partial class InspectorPanel : UserControl
 
         // Add new entry
         var addRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(0, 4, 0, 0) };
-        var newKeyBox = new TextBox { Width = 100, Watermark = "key", FontSize = 11 };
-        var newValBox = new TextBox { Width = 100, Watermark = "value", FontSize = 11 };
+        var newKeyBox = new TextBox { Width = 100, PlaceholderText = "key", FontSize = 11 };
+        var newValBox = new TextBox { Width = 100, PlaceholderText = "value", FontSize = 11 };
         var addBtn = new Button { Content = "+ Add", Padding = new Thickness(6, 2), FontSize = 11 };
         addBtn.Click += (_, __) =>
         {
@@ -8041,7 +8243,7 @@ public partial class InspectorPanel : UserControl
                     clipStack.Children.Add(TimelineClipFieldRow("Speed", clip.Speed, v => { clip.Speed = v; }));
 
                     if (track.Type == TrackType.Animation || track.Type == TrackType.Audio)
-                        clipStack.Children.Add(TimelineClipTextRow("Asset/State", clip.AssetPath, v => clip.AssetPath = v));
+                        clipStack.Children.Add(TimelineClipAssetRow(track.Type, clip));
                     if (track.Type == TrackType.Animation || track.Type == TrackType.Camera || track.Type == TrackType.Activation)
                         clipStack.Children.Add(TimelineClipTextRow("Target", clip.TargetName, v => clip.TargetName = v));
                     if (track.Type == TrackType.Event)
@@ -8178,6 +8380,54 @@ public partial class InspectorPanel : UserControl
         };
         row.Children.Add(tb);
         return row;
+    }
+
+    Control TimelineClipAssetRow(TrackType trackType, TimelineClip clip)
+    {
+        var wrap = new StackPanel { Spacing = 3 };
+        wrap.Children.Add(TimelineClipTextRow("Asset/State", clip.AssetPath, v => clip.AssetPath = v));
+
+        var accepted = trackType == TrackType.Audio
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                { ".wav", ".ogg", ".mp3", ".flac", ".aiff", ".aif" }
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".boneanim" };
+
+        var hint = new TextBlock
+        {
+            Text = trackType == TrackType.Audio ? "Drop audio here" : "Drop .boneanim here",
+            Opacity = 0.5,
+            FontSize = 10,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var drop = new Border
+        {
+            Padding = new Thickness(6, 3),
+            BorderBrush = Brushes.Gray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            MinHeight = 24,
+            Margin = new Thickness(60, 0, 0, 0),
+            Child = hint
+        };
+        DragDrop.SetAllowDrop(drop, true);
+        drop.AddHandler(DragDrop.DragOverEvent, (_, e) =>
+        {
+            e.DragEffects = ObjectReferenceEditor.TryGetDroppedPathWithExt(e, accepted) != null
+                ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+        drop.AddHandler(DragDrop.DropEvent, (_, e) =>
+        {
+            var picked = ObjectReferenceEditor.TryGetDroppedPathWithExt(e, accepted);
+            if (picked == null) return;
+            clip.AssetPath = AssetPathEditor.ToProjectRelative(picked);
+            SceneService.NotifyChanged();
+            e.Handled = true;
+            // Rebuild so textbox shows new path
+            if (_target != null) BuildUI(_target);
+        }, RoutingStrategies.Tunnel);
+        wrap.Children.Add(drop);
+        return wrap;
     }
 
     // ═══════════════════════ Dialogue Runner Inspector UI ═══════════════════════
@@ -8549,74 +8799,35 @@ public partial class InspectorPanel : UserControl
 
     Control DialogueVoiceClipRow(DialogueNode node)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        row.Children.Add(new TextBlock
+        // Temporary holder so AssetPathEditor can bind a string property.
+        var holder = new DialogueVoicePathHolder { VoiceClipPath = node.VoiceClipPath ?? "" };
+        var prop = typeof(DialogueVoicePathHolder).GetProperty(nameof(DialogueVoicePathHolder.VoiceClipPath))!;
+        var opts = AssetPathEditor.AudioClip;
+        opts = new AssetPathEditorOptions
         {
-            Text = "Voice",
-            Width = 70,
-            VerticalAlignment = VerticalAlignment.Center,
-            FontSize = 11
-        });
-
-        var pathBox = new TextBox
-        {
-            Width = 160,
-            Text = node.VoiceClipPath,
-            FontSize = 11,
-            Watermark = "(none - import audio)"
+            Label = "Voice",
+            Watermark = opts.Watermark,
+            DropHint = opts.DropHint,
+            DialogTitle = "Import Voice Clip",
+            Filters = opts.Filters,
+            AcceptedExtensions = opts.AcceptedExtensions
         };
-        pathBox.LostFocus += (_, __) =>
-        {
-            node.VoiceClipPath = pathBox.Text ?? "";
-            SceneService.NotifyChanged();
-        };
-        row.Children.Add(pathBox);
-
-        var btnImport = new Button { Content = "...", Padding = new Thickness(6, 2), FontSize = 11 };
-        btnImport.Click += async (_, __) =>
-        {
-            var win = OwnerWindow;
-            if (win == null) return;
-
-            var assetsDir = ProjectService.Current?.AssetsPath;
-            var dlg = new OpenFileDialog
+        return AssetPathEditor.Create(
+            holder,
+            prop,
+            OwnerWindow,
+            (_, __) => { },
+            (_, __) =>
             {
-                Title = "Import Voice Clip",
-                AllowMultiple = false,
-                Directory = assetsDir,
-                Filters = new List<FileDialogFilter>
-                {
-                    new FileDialogFilter { Name = "Audio Files", Extensions = { "wav", "mp3", "ogg", "flac", "aiff" } },
-                    new FileDialogFilter { Name = "All Files", Extensions = { "*" } }
-                }
-            };
-            var files = await dlg.ShowAsync(win);
-            var picked = files?.FirstOrDefault();
-            if (string.IsNullOrWhiteSpace(picked)) return;
+                node.VoiceClipPath = holder.VoiceClipPath ?? "";
+                SceneService.NotifyChanged();
+            },
+            opts);
+    }
 
-            var relPath = AssetPathEditor.ToProjectRelative(picked);
-            pathBox.Text = relPath;
-            node.VoiceClipPath = relPath;
-            SceneService.NotifyChanged();
-        };
-        row.Children.Add(btnImport);
-
-        var btnClear = new Button
-        {
-            Content = "\u2715",
-            Padding = new Thickness(4, 2),
-            FontSize = 10,
-            Foreground = Brushes.IndianRed
-        };
-        btnClear.Click += (_, __) =>
-        {
-            pathBox.Text = "";
-            node.VoiceClipPath = "";
-            SceneService.NotifyChanged();
-        };
-        row.Children.Add(btnClear);
-
-        return row;
+    sealed class DialogueVoicePathHolder
+    {
+        public string VoiceClipPath { get; set; } = "";
     }
 
     Control DialogueFloatRow(string label, float value, Action<float> onChange)
@@ -8731,7 +8942,7 @@ public partial class InspectorPanel : UserControl
                 // Choice text
                 var textRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
                 textRow.Children.Add(new TextBlock { Text = $"[{idx}]", Width = 24, FontSize = 10, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center });
-                var textBox = new TextBox { Width = 180, Text = choice.Text, FontSize = 11, Watermark = "Choice text..." };
+                var textBox = new TextBox { Width = 180, Text = choice.Text, FontSize = 11, PlaceholderText = "Choice text..." };
                 textBox.LostFocus += (_, __) => { choice.Text = textBox.Text ?? ""; SceneService.NotifyChanged(); };
                 textRow.Children.Add(textBox);
 
@@ -8772,7 +8983,7 @@ public partial class InspectorPanel : UserControl
                     SceneService.NotifyChanged();
                 };
 
-                var condVal = new TextBox { Width = 60, Text = choice.ConditionValue, FontSize = 10, Watermark = "value" };
+                var condVal = new TextBox { Width = 60, Text = choice.ConditionValue, FontSize = 10, PlaceholderText = "value" };
                 condVal.LostFocus += (_, __) => { choice.ConditionValue = condVal.Text ?? ""; SceneService.NotifyChanged(); };
                 condRow.Children.Add(condVar);
                 condRow.Children.Add(new TextBlock { Text = "=", FontSize = 10, VerticalAlignment = VerticalAlignment.Center });
@@ -8834,7 +9045,7 @@ public partial class InspectorPanel : UserControl
                     SceneService.NotifyChanged();
                 };
 
-                var valBox = new TextBox { Width = 60, Text = action.Value, FontSize = 10, Watermark = "value" };
+                var valBox = new TextBox { Width = 60, Text = action.Value, FontSize = 10, PlaceholderText = "value" };
                 valBox.LostFocus += (_, __) => { action.Value = valBox.Text ?? ""; SceneService.NotifyChanged(); };
                 row.Children.Add(varBox);
                 row.Children.Add(new TextBlock { Text = "=", FontSize = 10, VerticalAlignment = VerticalAlignment.Center });
@@ -8896,8 +9107,8 @@ public partial class InspectorPanel : UserControl
         RebuildVars();
 
         var addRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(0, 4, 0, 0) };
-        var newKeyBox = new TextBox { Width = 100, Watermark = "key", FontSize = 11 };
-        var newValBox = new TextBox { Width = 100, Watermark = "value", FontSize = 11 };
+        var newKeyBox = new TextBox { Width = 100, PlaceholderText = "key", FontSize = 11 };
+        var newValBox = new TextBox { Width = 100, PlaceholderText = "value", FontSize = 11 };
         var addBtn = new Button { Content = "+ Add", Padding = new Thickness(6, 2), FontSize = 11 };
         addBtn.Click += (_, __) =>
         {

@@ -37,7 +37,6 @@ namespace Game_Engine.Core.Component
 
         // ---- Debug logging ----
         //[Persist] public bool DebugLogJump { get; set; } = true;
-        double _heldLogCooldown = 0; // rate-limit held logs
 
         // ---- Runtime ----
         CharacterController _motor;

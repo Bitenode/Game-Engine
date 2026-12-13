@@ -1,0 +1,11 @@
+<Project>
+  <!--
+    Nullable reference types stay enabled for annotations, but the legacy CS86xx
+    noise (hundreds of pre-existing nullability warnings) is suppressed so the
+    VS Error List stays actionable. Tighten file-by-file later; do not re-enable
+    globally without a dedicated cleanup pass.
+  -->
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);CS8618;CS8600;CS8601;CS8602;CS8603;CS8604;CS8619;CS8620;CS8622;CS8625;CS1570;CS1574;CS1734;CS0169;CS0414</NoWarn>
+  </PropertyGroup>
+</Project>

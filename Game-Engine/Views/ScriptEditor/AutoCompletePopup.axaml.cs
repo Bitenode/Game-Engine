@@ -39,7 +39,7 @@ public partial class AutoCompletePopup : UserControl
         IsVisible = _items.Count > 0;
     }
 
-    public new void Hide()
+    public void Hide()
     {
         IsVisible = false;
         _items.Clear();

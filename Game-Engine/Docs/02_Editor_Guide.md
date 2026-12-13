@@ -42,7 +42,7 @@ These work when the main editor window has focus (with a project open where note
 | Shortcut | Action |
 |----------|--------|
 | **Ctrl+Shift+P** | **Command palette** — fuzzy filter over every command in `CommandRegistry` (editor built-ins such as new panel tabs, save/load scene, compile scripts, plus any commands registered by `EditorExtension` scripts). **Enter** or double-click runs the selection; **Esc** closes; **↓** moves focus from the search box to the list. Matching built-in commands show their global shortcut on the right when one exists. |
-| **Ctrl+P** | **Quick open** — fuzzy search project files under the current project root (`.scene`, `.cs`, `.material`, `.prefab`, `.boneanim`, `.shadergraph`; `bin` / `obj` / `.git` are skipped). **Enter** or double-click opens: scripts in the Script Editor, scenes with the usual unsaved-scene prompt, materials/prefabs via `SelectAssetForInspector`, other types with the OS default handler. Requires an open project. |
+| **Ctrl+P** | **Quick open** — fuzzy search project files under the current project root (`.scene`, `.cs`, `.material`, `.mat`, `.prefab`, `.boneanim`, `.shader`, `.shadergraph`, `.biomegraph`, `.blueprint`, common model extensions, and image/texture types including `.psd` / `.psb`; `bin` / `obj` / `.git` are skipped). **Enter** runs the same dispatcher as Project **Open** (see **Selecting vs opening** under Project Panel): Script Editor for `.cs`, unsaved-scene prompt for `.scene`, Inspector for materials / prefabs / models / textures, dedicated tabs for shaders, biome graphs, blueprints, and bone clips; unhandled types may fall through to the OS default handler. Requires an open project. |
 | **Ctrl+S** | **Save scene** — same as **Project > Save Scene** (silent save when the scene already has a path). Skipped while keyboard focus is in a **TextBox** or **NumericUpDown** on the main editor window so filters and inspector fields keep normal typing. Requires an open project. |
 | **F5** | **Toggle Play / Stop** — if any Game View is playing, stops every Game panel; otherwise starts **Play** on the first Game panel in dock order (left → center → center secondary → right → bottom). Skipped while focus is in a **TextBox** or **NumericUpDown** on the main window. Same behavior as the palette command **Game: Toggle Play / Stop**. Requires an open project. |
 | **Ctrl+Shift+R** | **Reveal selection in Project** — same as the command palette entry **Project: Reveal Selection in Project Panel**. Skipped while focus is in a **TextBox** or **NumericUpDown** on the main window (so inspector numeric fields keep normal typing). Requires an open project. |
@@ -134,6 +134,16 @@ Click on an object in the Scene View to select it:
 **Overlapping objects:** clicking again at the **same screen pixel** (within a short time window) **cycles** through other objects hit by that ray, so you can reach items behind the front-most mesh without nudging the camera.
 
 `F` frames the selected object in Scene View. Framing uses a short smooth camera transition.
+
+### Importing models and prefabs (drag and drop)
+Drop assets from the **Project** panel (or the OS file manager) onto the Scene View viewport to add them to the open scene:
+
+| Drop | Result |
+|------|--------|
+| **3D model** (FBX, OBJ, glTF, GLB, DAE, …) | Imports via the model pipeline and parents the root under the scene (same path as **Hierarchy → Create → Import Model**) |
+| **`.prefab`** | Instantiates the prefab at the scene root |
+
+Dropped objects are selected after import when possible. For a read-only preview and **Import into Scene** without drag-drop, single-select the model in Project (see **Asset inspector mode**).
 
 ### Translate snap
 - **Ctrl+G** toggles **snap** for move operations (world grid step; see Scene View log line for the active step).
@@ -249,7 +259,7 @@ Each row displays a **type icon** based on attached components (Camera, Light, T
 | **Default (theme)** | Normal active GameObject |
 | **Blue (`#5599FF`) + `P` badge** | Prefab instance (has a `PrefabId`) |
 | **Red (`#DD4444`)** | Disabled GameObject — either its own `Enabled` is `false`, or an ancestor is disabled. The entire subtree under a disabled object appears in red. |
-| **Accent highlight on drag** | Highlights the target row (or tree border for root) when dragging a GameObject to reparent or dropping a `.prefab` asset. |
+| **Accent highlight on drag** | Highlights the target row (or tree border for root) when dragging a GameObject to reparent, or when dropping a **`.prefab`** or **model file** onto a parent object. |
 
 ### Actions
 | Action | Input | Description |
@@ -259,6 +269,7 @@ Each row displays a **type icon** based on attached components (Camera, Light, T
 | **Context menu** | Right-click | Grouped **Create** and **Prefab** submenus, object actions, expand/collapse, and **Reveal in Project** |
 | **Reveal in Project** | Hierarchy context menu (`Ctrl+Shift+R`) or command palette | Selects the corresponding asset in the Project panel when the selection maps to a project file (e.g. model or prefab path) |
 | **Reparent** | Drag and drop | Move objects in the hierarchy (updates parent-child relationships) with drop-target highlighting |
+| **Import model / prefab** | Drag from Project (or OS) onto a row or empty tree | **Model** — import under the drop target (scene root if dropped on empty space). **`.prefab`** — instantiate as a child of the target (scene root when dropped on empty space) |
 | **Expand/Collapse** | Arrow click | Navigate nested GameObjects |
 | **Expand all / Collapse all** | Toolbar buttons or context menu | Expand or collapse the hierarchy tree in one action |
 | **Keyboard shortcuts** | `Delete`, `Ctrl+D`, `F2`, `Ctrl+F`, `Ctrl+Shift+R`, `Ctrl+Z` / `Ctrl+Y` | Delete, duplicate, rename selected object; **Ctrl+F** expands and focuses the search bar; **Ctrl+Shift+R** reveals in Project; **Ctrl+Z** / **Ctrl+Y** (**Ctrl+Shift+Z**) undo/redo create, delete, duplicate, reparent, unparent, prefab instantiate, and rename actions (grouped atomically for multi-select) |
@@ -298,8 +309,20 @@ When a new project is opened with no existing scene, a default scene is created 
 
 Displays and edits properties of the selected GameObject. Supports single and multi-selection. The panel is a thin **shell** (`InspectorPanel.axaml` + code-behind) that builds UI on demand; heavy helpers live under `Views/Inspector/` (see **Architecture** below).
 
+### Asset inspector mode
+When `ProjectService.SelectAssetForInspector` runs (Project **single-click** on supported assets, **Quick open**, or programmatic selection), the Inspector switches to **asset** mode instead of the scene selection. Scene selection is remembered while asset mode is active; clearing asset selection or picking a Hierarchy/Scene object returns to the saved GameObject inspector unless **Lock** is on.
+
+| Asset type | Inspector content |
+|------------|-------------------|
+| **`.material` / `.mat`** | Full material editor (shader path, tint, PBR sliders, texture slots, dynamic shader properties) |
+| **Image** (PNG, JPG, TGA, BMP, TIFF, GIF, WebP, DDS, **PSD**, **PSB**, …) | **Texture Asset** — path, decoded preview (PSD/PSB via Magick / `Texture2D.FromFile`), dimensions and file size, **Reveal in Explorer** |
+| **Model** (FBX, OBJ, glTF, GLB, DAE, …) | **Model Asset** — CPU mesh preview, mesh stats, **Import into Scene**, **Reveal in Explorer** |
+| **`.prefab`** | **Prefab Asset** — name, id, serialized summary, **Instantiate in Scene**, **Reveal in Explorer** |
+
+Dedicated graph and clip editors (shader, biome graph, blueprint, bone animation) open in their own dock tabs on **double-click** / **Open**, not in this asset view.
+
 ### Lock & Header
-The compact header bar shows the active selection summary (object name, multi-selection count, material asset name, or **No selection**) alongside a rounded **Lock** pill toggle. While **Locked**, selection changes do not rebuild the panel until you unlock it.
+The compact header bar shows the active selection summary (object name, multi-selection count, material or asset file name, or **No selection**) alongside a rounded **Lock** pill toggle. While **Locked**, selection changes do not rebuild the panel until you unlock it.
 
 ### Layout (single selection)
 1. **Name** — enabled checkbox + editable name
@@ -347,17 +370,19 @@ The inspector avoids full tree rebuilds when nothing structural changed:
 | Type | Editor | Notes |
 |------|--------|-------|
 | `string` | Text field | Single-line; path fields normalize to project-relative on commit |
-| `string` + `[AssetPath]` | Import / Clear / drop zone | Shared `AssetPathEditor`; presets for audio, image, model |
+| `string` + `[AssetPath]` | Import / Clear / drop zone | Shared `AssetPathEditor`; presets for audio, image, model, model-or-texture; accepts Project drags and OS file drops |
+| `string` `*Path` / `*File` / `*Asset` (no attribute) | Inferred `AssetPathEditor` when the name matches | e.g. `AlbedoPath`, `BlueprintPath`, `ShaderPath`, `BiomeGraphPath` — same Import / drop behavior as `[AssetPath]` |
 | `int` / `float` / etc. | Text field or slider | `[Range(min,max)]` → slider + numeric box with undo on drag |
 | `bool` | Checkbox | |
 | `Vector3` (`Core.Vector3`) | Three bound fields (X, Y, Z) | Binds through `Transform.Position.X` style paths for gizmo/undo |
 | `System.Numerics.Vector3` | RGB swatch + R/G/B fields | Swatch opens the same color flyout as `Color` |
 | `Color` | Swatch + hex/name field | Swatch opens RGBA slider flyout |
 | `enum` | Dropdown | |
-| `Mesh` | Primitive combo | None / Cube / Sphere / … / Custom |
-| `List<>` | Expandable list | Add/remove/reorder; sub-editors for complex elements |
-
-Material assets (double-click `.material`) still use the dedicated material inspector embedded in the panel.
+| `GameObject` | Scene combo + drop zone | Pick from hierarchy list; drop a **Hierarchy** row or **`.prefab`** (instantiates on drop) |
+| `Behavior` / `T : Behavior` | Filtered combo + drop zone | Lists scene objects that already have `T`; drop a GameObject that carries the component |
+| `Mesh` | Primitive combo + model drop | Built-in primitives or drop a **model file** from Project to assign imported mesh |
+| `Texture2D` / texture slots (material UI) | Preview + drop zone | Drop image files from Project onto material texture rows |
+| `List<>` | Expandable list | Add/remove/reorder; sub-editors for complex elements (including nested `GameObject` / `Behavior` refs) |
 
 ### Inspector attributes (scripting)
 On properties and fields:
@@ -366,7 +391,7 @@ On properties and fields:
 |-----------|--------|
 | `[HideInInspector]` | Excluded from the default property list (use custom UI or another property) |
 | `[Range(min, max)]` | Slider + text box for numeric types |
-| `[AssetPath(...)]` | Import dialog + drag-drop; `AssetPathKind.Audio`, `.Image`, `.ModelOrImage`, or custom extensions |
+| `[AssetPath(...)]` | Import dialog + Project/OS drag-drop; `AssetPathKind.Audio`, `.Image`, `.ModelOrImage`, or custom extensions (includes **PSD** / **PSB** on image presets) |
 
 See [06 — Scripting & Extensibility](06_Scripting_And_Extensibility.md#inspector-attributes-and-custom-inspectors).
 
@@ -442,7 +467,9 @@ Opened from **DialogueRunner → Open Dialogue Editor**. Hosts the full dialogue
 | File | Role |
 |------|------|
 | `InspectorContext.cs` | Public `ICustomInspector`, `[CustomInspector]`, `InspectorContext` API for user scripts |
-| `AssetPathEditor.cs` | Shared Import / Clear / drop-zone for `[AssetPath]` properties |
+| `AssetPathEditor.cs` | Shared Import / Clear / drop-zone for `[AssetPath]` and inferred `*Path` string properties |
+| `ObjectReferenceEditor.cs` | `GameObject`, `Behavior`, mesh, material, and texture reference fields; Project drag formats |
+| `EditorModelDrop.cs` | Model / prefab paths from Project; Scene and Hierarchy import drops |
 | `ComponentCatalog.cs` | Cached built-in + script list for **Add Component** |
 | `IComponentInspector.cs` / `ComponentInspectorRegistry.cs` | Per-component chrome and hidden-property hooks |
 | `BuiltinComponentInspectors.cs` | Registrations for terrain, dialogue, BT, timeline, etc. |
@@ -469,6 +496,13 @@ File browser for the project directory with asset management capabilities.
 
 For keyboard-driven access to many of the same file types from anywhere in the editor, use **Quick open** (**Ctrl+P**) on the main window (see **Global shortcuts** under Editor Layout).
 
+### Selecting vs opening assets
+| Input | Behavior |
+|-------|----------|
+| **Single-click** | **Materials**, **prefabs**, **models**, and **images** (including PSD/PSB) call `SelectAssetForInspector` — preview and asset actions appear in the Inspector without opening a separate editor tab. |
+| **Double-click** or context **Open** | Runs `TryOpenProjectFileAsync`: `.cs` → Script Editor; `.scene` → load scene (with unsaved prompt); materials / models / textures / prefabs → Inspector; `.shader` / `.shadergraph` → Shader Editor; `.biomegraph` → Biome Graph; `.blueprint` → Blueprint; `.boneanim` → Animation panel; other files may open in the OS default app. |
+| **Drag** from a file row | Starts a drag with `ProjectNodePath` so Inspector fields and Scene/Hierarchy can accept the file. |
+
 ### Search filter
 - The rounded **Filter** search pill above the tree narrows entries by **file or folder name** (case-insensitive substring) and includes a clear (**×**) button when text is entered. Empty filter shows the full **Assets**, **Scenes**, **Packages**, and **Builds** roots.
 - **Ctrl+F** while the Project panel (or its children) has focus focuses the filter and selects its text.
@@ -478,7 +512,7 @@ For keyboard-driven access to many of the same file types from anywhere in the e
 ProjectRoot/
 ├── Assets/              # Game assets
 │   ├── Models/          # 3D models (FBX, OBJ, glTF)
-│   ├── Textures/        # Image files (PNG, JPG, BMP)
+│   ├── Textures/        # Image files (PNG, JPG, BMP, TGA, PSD, …)
 │   ├── Materials/       # Material definitions (.material)
 │   ├── Scripts/         # C# scripts (.cs)
 │   └── Terrain/         # Terrain data (`.terrain.json` and optional `.terrain.bin`)
@@ -492,9 +526,11 @@ ProjectRoot/
 ### File Actions
 | Action | How | Description |
 |--------|-----|-------------|
-| **Open script** | Double-click `.cs` file | Opens the built-in Script Editor |
-| **Inspect material** | Double-click `.material` file | Shows material properties in Inspector |
-| **Load scene** | Double-click `.scene` file | Loads the scene into the editor |
+| **Preview asset** | Single-click `.material`, `.prefab`, model, or image | Inspector **asset** mode (see **Asset inspector mode**) |
+| **Open** | Double-click, or right-click **Open** | Shared project file dispatcher (editors + Inspector per table in **Selecting vs opening**) |
+| **Open script** | Double-click / Open `.cs` | Built-in Script Editor |
+| **Load scene** | Double-click / Open `.scene` | Loads the scene (unsaved-scene prompt when needed) |
+| **Shader / graph / clip** | Double-click / Open `.shader`, `.shadergraph`, `.biomegraph`, `.blueprint`, `.boneanim` | Focuses or creates the matching dock tab and loads the file |
 | **Create script** | Right-click > New Script | Creates a new C# file with Behavior template |
 | **Create scene** | Right-click > New Scene | Creates a new empty `.scene` file |
 | **Create material** | Right-click > New Material | Creates a new `.material` file |
@@ -502,7 +538,7 @@ ProjectRoot/
 | **Import files** | Right-click > Import | Opens file dialog for external assets |
 | **Reveal in Explorer** | Right-click > Show in Explorer | Opens the folder in the OS file manager |
 | **Refresh** | Right-click > Refresh | Reloads the file tree |
-| **Quick open** | **Ctrl+P** (main window) | Fuzzy-open `.scene` / `.cs` / `.material` / `.prefab` / `.boneanim` / `.shadergraph` anywhere under the project (see **Global shortcuts**) |
+| **Quick open** | **Ctrl+P** (main window) | Same open dispatcher as double-click (see **Global shortcuts**) |
 | **Focus filter** | **Ctrl+F** (panel focus) | Focuses the project filter field |
 
 ---
@@ -626,7 +662,7 @@ The Animation panel provides a timeline-based editor for bone animations and a s
 - **Bone visualization** — see which bones are affected by each keyframe
 - **Transport controls** — Play / Pause / Stop preview the selected clip on the **Scene View** character without entering Play mode
 
-Bone animations are imported automatically from 3D model files (FBX, DAE; see [10 — Model Import](10_Model_Import_And_Assets.md)) and stored as `.boneanim` files next to the model in a `{ModelName}_Animations/` folder.
+Bone animations are imported automatically from 3D model files (FBX, DAE; see [10 — Model Import](10_Model_Import_And_Assets.md)) and stored as `.boneanim` files next to the model in a `{ModelName}_Animations/` folder. **Double-click** or **Quick open** a `.boneanim` file to load it in the Animation panel tab.
 
 ### Editor Preview (No Play Mode Required)
 Skinned characters animate in **Scene View** when you preview from the Animation panel:
@@ -740,7 +776,7 @@ The Timeline Sequencer panel provides a visual editor for creating and editing c
 
 ## Blueprint panel
 
-The **Blueprint** panel edits **Visual behavior graphs** saved as `.blueprint` JSON (typically under `Assets/Blueprints/`). Open it via **Window → New Blueprint Tab** or the command palette entry **Window: New Blueprint Tab**.
+The **Blueprint** panel edits **Visual behavior graphs** saved as `.blueprint` JSON (typically under `Assets/Blueprints/`). Open it via **Window → New Blueprint Tab**, the command palette entry **Window: New Blueprint Tab**, or **double-click** / **Quick open** a `.blueprint` file in Project.
 
 ### Workflow
 - **File** — New / Open / Save / Save As; saves version-2 documents (graph + typed variables + functions).
@@ -770,7 +806,7 @@ The Shader Editor panel provides a visual **Shader Graph v2** workflow with a re
 - **Hot-reload** — saving `.shader` / `.shadergraph` / project GLSL triggers `ShaderHotReloader` (~150 ms debounce); editing built-in engine `.glsl` hot-reloads in dev when `ShaderPreprocessor.DevShadersDirectory` is found
 
 ### Workflow
-1. Open via **Window → Shader Editor** or double-click a `.shadergraph` file
+1. Open via **Window → Shader Editor**, double-click a **`.shadergraph`** or compiled **`.shader`** in Project, or **Quick open** either extension
 2. Add nodes from **+ Add Node** or the type combo; wire into the **Output** node (BaseColor, Normal, Metallic, Roughness, Emission, Opacity)
 3. Tune **Queue / Cull / Lighting** if needed
 4. Click **Compile & Save** to write the `.shader` asset and refresh the GPU preview
@@ -818,7 +854,7 @@ The panel uses the same theme-aware toolbar and rounded `editor-panel` framing a
 - Compile also bakes a `PlanetClimateAtlas` (256² per cube face) and a `RecipeHash` that keys the chunk mesh cache.
 
 ### Typical workflow
-1. Open via **Window > Biome Graph**
+1. Open via **Window → Biome Graph**, double-click a **`.biomegraph`** in Project, or **Quick open**
 2. Build or load a graph (`.biomegraph`)
 3. Wire biome layers to **Output**, water nodes to **Output.Water**, and optional geology/climate/life nodes (or leave water disconnected for legacy sea-level-only water)
 4. Click **Validate** to catch graph issues

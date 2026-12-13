@@ -94,7 +94,7 @@ namespace Game_Engine.Core.Component.UI
                 // Draw the character
                 float drawX = cursorX - bounds.Left;
                 float drawY = cursorY + baseline;
-                canvas.DrawText(s, drawX, drawY, font, paint);
+                canvas.DrawText(s, drawX, drawY, SKTextAlign.Left, font, paint);
 
                 // Emit BMFont char line
                 float xoff = bounds.Left;

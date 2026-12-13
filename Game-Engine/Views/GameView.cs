@@ -78,7 +78,6 @@ namespace Game_Engine.Views
         const double FIXED_DT = 1.0 / 60.0;
         double _fixedAccum = 0.0;
 
-        bool _mouseLook;
         SN.Vector2 _lastMouse;
         bool _hasLastMouse;
         IPointer? _capturedPointer;
@@ -1030,7 +1029,7 @@ namespace Game_Engine.Views
         void ExitLookAndClear()
         {
             if (_capturedPointer != null) { try { _capturedPointer.Capture(null); } catch { } _capturedPointer = null; }
-            _mouseLook = false; _hasLastMouse = false;
+            _hasLastMouse = false;
             Cursor = Cursor.Default;
             Input.ClearAll(); Input.FeedMouseDelta(0, 0);
             Input.PlayViewportCaptureActive = false;
@@ -1320,7 +1319,7 @@ namespace Game_Engine.Views
                     ScriptTypeReload.NeedsFreshPlay = true;
                     _awakened = _started = false; _collidersWarm = false; _needsWarm = true;
                     if (_capturedPointer != null) { try { _capturedPointer.Capture(null); } catch { } _capturedPointer = null; }
-                    _mouseLook = false; _hasLastMouse = false;
+                    _hasLastMouse = false;
                     Input.ClearAll();
                     break;
                 }

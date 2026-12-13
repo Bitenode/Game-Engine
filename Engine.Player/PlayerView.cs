@@ -38,7 +38,6 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     private GLContext? _glCtx;
     private ViewRenderResources? _res;
     private GPUFramebuffer? _sceneFBO;
-    private int _sceneFBO_W, _sceneFBO_H;
     #endregion
 
     #region Clocks & State
@@ -50,17 +49,15 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     readonly Stopwatch _fpsTick = new();
     readonly Stopwatch _fpsWindow = new();
 
-    double _msFrameLast, _msFrameEma;
+    double _msFrameEma;
     int _fpsFrames;
     double _fpsDisplay;
 
-    bool _awakened, _started, _collidersWarm, _needsWarm;
     bool _playing;
     readonly Game_Engine.Core.Rendering.PlayerFrameState _frame = new();
     readonly Game_Engine.Core.PlayerSimulation _sim = new();
 
     const double FIXED_DT = 1.0 / 60.0;
-    double _fixedAccum = 0.0;
 
     SN.Vector2 _lastMouse;
     bool _hasLastMouse;
@@ -100,7 +97,7 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
         // Play-mode NotifyChanged is extremely chatty (transforms). Do not InvalidateAll here —
         // that wiped BCn skip state and re-probed every texture path every frame.
-        SceneService.Changed += () => { RebuildSceneCaches(); _needsWarm = true; RequestNextFrameRendering(); };
+        SceneService.Changed += () => { RebuildSceneCaches(); RequestNextFrameRendering(); };
 
         Focusable = true;
         AttachedToVisualTree += (_, __) => Focus();
@@ -124,7 +121,6 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         _playing = true;
         _sim.Start();
 
-        _needsWarm = true;
         Focus();
         Core.Time.Reset();
         _updateWatch.Restart();
@@ -165,7 +161,7 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             SceneRenderer.DisposeStaticGlResources(g);
             CustomShaderCache.ClearContext(g);
         }
-        _sceneFBO?.Dispose(); _sceneFBO = null; _sceneFBO_W = 0; _sceneFBO_H = 0;
+        _sceneFBO?.Dispose(); _sceneFBO = null;
         _res?.Dispose(); _res = null;
         _glCtx?.Dispose();
         _glCtx = null;
@@ -248,7 +244,7 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         {
             ShowFpsHud = !ShowFpsHud;
             e.Handled = true;
-            InvalidateVisual();
+            RequestNextFrameRendering();
             return;
         }
         if (!_playing) return;

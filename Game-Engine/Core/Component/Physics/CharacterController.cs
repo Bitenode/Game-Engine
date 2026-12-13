@@ -92,11 +92,11 @@ namespace Game_Engine.Core.Component
         private readonly HashSet<Collider> _previousTriggers = new();
 
         /// <summary>Fired when the player enters a trigger volume.</summary>
-        public event Action<Collider>? OnTriggerEnter;
+        public new event Action<Collider>? OnTriggerEnter;
         /// <summary>Fired every frame while the player stays inside a trigger volume.</summary>
-        public event Action<Collider>? OnTriggerStay;
+        public new event Action<Collider>? OnTriggerStay;
         /// <summary>Fired when the player exits a trigger volume.</summary>
-        public event Action<Collider>? OnTriggerExit;
+        public new event Action<Collider>? OnTriggerExit;
 
         public override void Awake() => RefreshCapsule();
         public override void OnEnable() => RefreshCapsule();

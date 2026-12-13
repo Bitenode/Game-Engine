@@ -1885,11 +1885,13 @@ namespace Game_Engine.Core
             Terrain? terrain = null;
             Tree? tree = null;
             TreeLOD? treeLod = null;
+            Water? water = null;
             foreach (var b in go.Behaviors)
             {
                 if (terrain == null && b is Terrain tt && tt.Enabled) terrain = tt;
                 if (tree == null && b is Tree tr && tr.Enabled) tree = tr;
                 if (treeLod == null && b is TreeLOD tl && tl.Enabled) treeLod = tl;
+                if (water == null && b is Water w && w.Enabled) water = w;
             }
             if (terrain == null && go.Parent != null)
             {
@@ -1979,6 +1981,7 @@ namespace Game_Engine.Core
                         Terrain = terrain,
                         Tree = tree,
                         TreeLOD = treeLod,
+                        Water = water,
                         Skinned = skinned
                     };
 
@@ -4904,14 +4907,15 @@ namespace Game_Engine.Core
         private static string?[]? _boundBiomePaths;
         private static string?[]? _boundBiomeUnderPaths;
         private static bool _biomeTexDirty = true;
-        private static bool _biomeMetaReady;
         private static int _biomeLoadCursor;
+#if XBOX_UWP
+        private static bool _biomeMetaReady;
         private static int _biomeLoadFrame = -1;
         private static int _planetSplatUploadPhase; // Xbox legacy; face index uses _planetSplatUploadFace
         private static int _planetSplatUploadFace; // Xbox: 0..11 (splat0 faces, then splat1)
         private static int _planetSplatUploadVersion = int.MinValue;
-
         static int _xboxVegUnlockFrame;
+#endif
 
         /// <summary>
         /// Xbox: true while biome decode, height bake, or splat atlas faces are still landing.
@@ -4979,9 +4983,11 @@ namespace Game_Engine.Core
         public static void ResetBiomeTexDebug()
         {
             _biomeTexDirty = true;
-            _biomeMetaReady = false;
             _biomeLoadCursor = 0;
+#if XBOX_UWP
+            _biomeMetaReady = false;
             _biomeLoadFrame = -1;
+#endif
         }
 
         /// <summary>True while planet biome CPU textures are still trickling in one-per-frame.</summary>
@@ -5230,7 +5236,6 @@ namespace Game_Engine.Core
                     _cachedUnderColor![i] = new SN.Vector3(0.22f);
                 }
 
-                _biomeMetaReady = true;
                 _biomeLoadCursor = Math.Min(8, biomes.Length);
                 _biomeTexDirty = false;
             }

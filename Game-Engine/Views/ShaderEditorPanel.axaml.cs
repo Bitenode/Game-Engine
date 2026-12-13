@@ -5,11 +5,14 @@ using System.Globalization;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Game_Engine;
 using Game_Engine.Core;
 using Game_Engine.Core.Rendering;
 using Game_Engine.Core.Rendering.GPU;
@@ -475,7 +478,8 @@ public partial class ShaderEditorPanel : UserControl
                 AllowMultiple = false,
                 FileTypeFilter = new[]
                 {
-                    new FilePickerFileType("Shader Graph") { Patterns = new[] { "*.shadergraph" } }
+                    new FilePickerFileType("Shader Graph") { Patterns = new[] { "*.shadergraph" } },
+                    new FilePickerFileType("Shader File") { Patterns = new[] { "*.shader" } }
                 }
             });
 
@@ -483,23 +487,109 @@ public partial class ShaderEditorPanel : UserControl
             var path = result[0].TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            _graph = ShaderGraph.LoadFromFile(path);
-            ShaderNameBox.Text = _graph.Name;
-            _selectedNode = null;
-            _connectingFrom = null;
-
-            SyncRenderStateToolbar();
-            RenderGraph();
-            UpdateProperties();
-            ScheduleGpuPreview();
-            StatusLabel.Text = $"Loaded: {System.IO.Path.GetFileName(path)}";
-            StatusLabel.Foreground = StatusOkBrush;
+            OpenFile(path);
         }
         catch (Exception ex)
         {
             StatusLabel.Text = $"Load error: {ex.Message}";
             StatusLabel.Foreground = StatusErrBrush;
         }
+    }
+
+    /// <summary>
+    /// Open a <c>.shadergraph</c> (or sibling graph for a <c>.shader</c>) in this editor.
+    /// Called from the Project panel / Quick Open.
+    /// </summary>
+    public void OpenFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path))
+        {
+            StatusLabel.Text = "File not found";
+            StatusLabel.Foreground = StatusErrBrush;
+            return;
+        }
+
+        try
+        {
+            var ext = System.IO.Path.GetExtension(path);
+            string? graphPath = null;
+            string? shaderOnlyPath = null;
+
+            if (ext.Equals(".shadergraph", StringComparison.OrdinalIgnoreCase))
+            {
+                graphPath = path;
+            }
+            else if (ext.Equals(".shader", StringComparison.OrdinalIgnoreCase))
+            {
+                var sibling = System.IO.Path.ChangeExtension(path, ".shadergraph");
+                if (System.IO.File.Exists(sibling))
+                    graphPath = sibling;
+                else
+                    shaderOnlyPath = path;
+            }
+            else
+            {
+                StatusLabel.Text = $"Unsupported shader asset: {System.IO.Path.GetFileName(path)}";
+                StatusLabel.Foreground = StatusNeutralBrush;
+                return;
+            }
+
+            if (graphPath != null)
+            {
+                _graph = ShaderGraph.LoadFromFile(graphPath);
+                ShaderNameBox.Text = _graph.Name;
+                _selectedNode = null;
+                _connectingFrom = null;
+
+                SyncRenderStateToolbar();
+                RenderGraph();
+                UpdateProperties();
+                ScheduleGpuPreview();
+                StatusLabel.Text = $"Loaded: {System.IO.Path.GetFileName(graphPath)}";
+                StatusLabel.Foreground = StatusOkBrush;
+                return;
+            }
+
+            // Compiled .shader with no editable graph — preview the source as-is.
+            var name = System.IO.Path.GetFileNameWithoutExtension(shaderOnlyPath!);
+            var src = System.IO.File.ReadAllText(shaderOnlyPath!);
+            _graph = new ShaderGraph { Name = name };
+            ShaderNameBox.Text = name;
+            _selectedNode = null;
+            _connectingFrom = null;
+            SyncRenderStateToolbar();
+            RenderGraph();
+            UpdateProperties();
+            GpuPreview.SetShaderSource(src, name, BuildPreviewMaterial());
+            StatusLabel.Text = $"Opened {System.IO.Path.GetFileName(shaderOnlyPath)} (no .shadergraph — preview only)";
+            StatusLabel.Foreground = StatusNeutralBrush;
+        }
+        catch (Exception ex)
+        {
+            StatusLabel.Text = $"Open error: {ex.Message}";
+            StatusLabel.Foreground = StatusErrBrush;
+            Log.Error($"[ShaderEditor] OpenFile failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Focus or create a Shader Editor tab and open <paramref name="path"/>.</summary>
+    public static void Open(Window? owner, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        MainWindow? main = owner as MainWindow;
+        if (main == null && owner != null)
+            main = owner.GetVisualRoot() as MainWindow;
+        main ??= (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)
+            ?.MainWindow as MainWindow;
+
+        if (main != null)
+        {
+            main.OpenShaderEditor(path);
+            return;
+        }
+
+        Log.Warning($"[ShaderEditor] Could not open '{path}' — no MainWindow available.");
     }
 
     // ── Port Hit Testing ──
