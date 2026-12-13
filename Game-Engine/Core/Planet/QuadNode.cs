@@ -38,6 +38,12 @@ public sealed class QuadNode
     public Mesh? GeneratedCaveMesh { get; set; }
 
     /// <summary>
+    /// One byte per shell cell. 1 = a triangle still covers it. 0 = punched
+    /// (cave mouth). Null until <see cref="RebuildShellCoverage"/> runs.
+    /// </summary>
+    public byte[]? ShellCovered { get; set; }
+
+    /// <summary>
     /// Max mesh radius per leaf UV cell. Built once from the generated mesh
     /// so LOD join ramps / T-junction snaps are in the player collider
     /// without walking verts every frame.
@@ -253,7 +259,7 @@ public sealed class QuadNode
     /// <summary>Make children the visible leaves only when all four already have meshes.</summary>
     public bool TryCommitSplit()
     {
-        if (_splitCommitted || Children == null || !ChildrenHaveMeshes())
+        if (_splitCommitted || Children == null || !ChildrenReadyForCommit())
             return false;
         _splitCommitted = true;
         // Editor: free the parent immediately. Play: keep it as a fallback shell so a
@@ -277,6 +283,30 @@ public sealed class QuadNode
         return true;
     }
 
+    /// <summary>
+    /// Play builds several LOD levels under the player at once (see
+    /// FaceQuadtree.UpdateRecursive), so a child whose own shell is still in the job
+    /// queue counts as ready when everything under it is drawn instead. The editor
+    /// keeps the strict rule: every child has its own mesh.
+    /// </summary>
+    bool ChildrenReadyForCommit()
+        => SceneService.PlayMode ? ChildrenHaveCoverage() : ChildrenHaveMeshes();
+
+    /// <summary>This patch is drawn by its own shell or, recursively, by its children.</summary>
+    public bool HasCoverage() => GeneratedMesh != null || ChildrenHaveCoverage();
+
+    public bool ChildrenHaveCoverage()
+    {
+        if (Children == null) return false;
+        for (int i = 0; i < 4; i++)
+        {
+            var c = Children[i];
+            if (c == null || !c.HasCoverage())
+                return false;
+        }
+        return true;
+    }
+
     public void CancelPrefetch()
     {
         if (_splitCommitted || Children == null) return;
@@ -284,7 +314,11 @@ public sealed class QuadNode
         {
             var child = Children[i];
             if (child == null) continue;
-            child.CancelPrefetch();
+            // A deep-prefetched child may already have committed its own split.
+            if (child._splitCommitted)
+                child.Merge();
+            else
+                child.CancelPrefetch();
             DisposeChunkData(child);
         }
         Children = null;
@@ -294,7 +328,7 @@ public sealed class QuadNode
     {
         if (_splitCommitted) return;
         EnsurePrefetchChildren();
-        if (ChildrenHaveMeshes())
+        if (ChildrenReadyForCommit())
         {
             _splitCommitted = true;
             // Play: keep the parent shell. CollectRenderable draws the children, but
@@ -315,6 +349,7 @@ public sealed class QuadNode
         GeneratedWaterMesh = null;
         GeneratedCaveMesh = null;
         StandRadiusGrid = null;
+        ShellCovered = null;
     }
 
     public void Merge()
@@ -389,6 +424,7 @@ public sealed class QuadNode
         node.GeneratedWaterMesh = null;
         node.GeneratedCaveMesh = null;
         node.StandRadiusGrid = null;
+        node.ShellCovered = null;
         node.InvalidateGeneration();
     }
 
@@ -412,8 +448,13 @@ public sealed class QuadNode
             for (int i = 0; i < 4; i++)
             {
                 var c = Children[i];
-                if (c != null)
-                    nodes.Add(c);
+                if (c == null)
+                    continue;
+                nodes.Add(c);
+                // Play prefetches whole columns, so a prefetch child can hold its own
+                // prefetch children; those need generation jobs too.
+                if (SceneService.PlayMode)
+                    c.CollectPrefetchChildren(nodes);
             }
             return;
         }
@@ -436,12 +477,19 @@ public sealed class QuadNode
         {
             if (GeneratedMesh != null)
                 nodes.Add(this);
+            else if (Children != null && ChildrenHaveCoverage())
+            {
+                // Deep prefetch: the parent committed on this child's coverage before
+                // the child's own shell landed. Draw what covers it, not a hole.
+                for (int i = 0; i < 4; i++)
+                    Children[i]?.CollectRenderable(nodes, playCamLocal, worldRadius, playLockDist);
+            }
             return;
         }
 
         // Always prefer children once ready — parent shells miss biome-merge
         // cliffs/slopes that only exist at the finer LOD.
-        if (ChildrenHaveMeshes())
+        if (ChildrenHaveCoverage())
         {
             for (int i = 0; i < 4; i++)
                 Children![i]?.CollectRenderable(nodes, playCamLocal, worldRadius, playLockDist);
@@ -503,7 +551,9 @@ public sealed class QuadNode
                 float tu = x * inv;
                 float u = u0 + (u1 - u0) * tu;
                 var dir = CubeSphereMath.FaceUVToDirection(face, u, v);
-                grid[y * n + x] = MathF.Max(1f, sampler.SampleEditedSurfaceRadius(dir));
+                // Same source as the shell mesh (cubemap + digs). The carved radius ran
+                // the river/biome stack per cell, which made every dig stroke stall.
+                grid[y * n + x] = MathF.Max(1f, sampler.SampleMeshSurfaceRadius(dir));
             }
         }
         return grid;
@@ -601,6 +651,64 @@ public sealed class QuadNode
     /// <see cref="GeneratedMesh"/>, row-major over UV). The 16×16 stand grid is a
     /// max-binned collision approximation and sits up to a metre off on hills.
     /// </summary>
+    /// <summary>True when this direction falls in a shell cell whose triangles were removed.</summary>
+    public bool ShellCellMissing(SN.Vector3 sphereDir, int gridN)
+    {
+        if (ShellCovered == null && GeneratedMesh != null)
+            RebuildShellCoverage(gridN);
+        var covered = ShellCovered;
+        if (covered == null || GeneratedCaveMesh == null || gridN < 2)
+            return false;
+        if (sphereDir.LengthSquared() < 1e-12f)
+            return false;
+
+        var (face, u, v) = CubeSphereMath.SphereToCubeExact(SN.Vector3.Normalize(sphereDir));
+        if (face != Face)
+            return false;
+
+        float tu = (u - U0) / MathF.Max(1e-6f, U1 - U0);
+        float tv = (v - V0) / MathF.Max(1e-6f, V1 - V0);
+        if (tu < 0f || tu > 1f || tv < 0f || tv > 1f)
+            return false;
+
+        int size = gridN - 1;
+        int x = Math.Min(size - 1, (int)MathF.Floor(tu * size));
+        int y = Math.Min(size - 1, (int)MathF.Floor(tv * size));
+        int cell = y * size + x;
+        return (uint)cell < (uint)covered.Length && covered[cell] == 0;
+    }
+
+    public void RebuildShellCoverage(int gridN)
+    {
+        int size = gridN - 1;
+        var idx = GeneratedMesh?.TriIndices;
+        if (size < 1 || idx == null)
+        {
+            ShellCovered = null;
+            return;
+        }
+
+        var covered = new byte[size * size];
+        int limit = gridN * gridN;
+        for (int i = 0; i + 2 < idx.Length; i += 3)
+        {
+            int a = idx[i], b = idx[i + 1], c = idx[i + 2];
+            if ((uint)a >= (uint)limit || (uint)b >= (uint)limit || (uint)c >= (uint)limit)
+                continue;
+            int xa = a % gridN, ya = a / gridN;
+            int xb = b % gridN, yb = b / gridN;
+            int xc = c % gridN, yc = c / gridN;
+            int minX = Math.Min(xa, Math.Min(xb, xc));
+            int minY = Math.Min(ya, Math.Min(yb, yc));
+            int maxX = Math.Max(xa, Math.Max(xb, xc));
+            int maxY = Math.Max(ya, Math.Max(yb, yc));
+            if (maxX == minX + 1 && maxY == minY + 1
+                && (uint)minX < (uint)size && (uint)minY < (uint)size)
+                covered[minY * size + minX] = 1;
+        }
+        ShellCovered = covered;
+    }
+
     public bool TrySampleShellLocalRadius(SN.Vector3 sphereDir, int gridN, out float localR)
     {
         localR = 0f;
@@ -740,9 +848,19 @@ public sealed class QuadNode
     public QuadNode? FindRenderableAtUv(float u, float v)
     {
         if (IsLeaf)
-            return HasStandSurface ? this : Parent;
+        {
+            if (HasStandSurface)
+                return this;
+            if (Children != null && ChildrenHaveCoverage())
+            {
+                // Mirrors CollectRenderable: a deep-prefetched leaf drawn by its children.
+                int cidx = (u < UCentre ? 0 : 1) + (v < VCentre ? 0 : 2);
+                return Children[cidx]!.FindRenderableAtUv(u, v);
+            }
+            return Parent;
+        }
 
-        if (ChildrenHaveMeshes())
+        if (ChildrenHaveCoverage())
         {
             int idx = (u < UCentre ? 0 : 1) + (v < VCentre ? 0 : 2);
             return Children![idx]!.FindRenderableAtUv(u, v);

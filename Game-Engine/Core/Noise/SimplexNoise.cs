@@ -93,6 +93,16 @@ public sealed class SimplexNoise
         return 70f * (n0 + n1 + n2);
     }
 
+    // Flat copy of Grad3 (x, y, z per gradient) so the hot 3D path reads one table
+    // without the jagged-array double indirection and its bounds checks.
+    static ReadOnlySpan<sbyte> Grad3Flat => new sbyte[]
+    {
+        1,1,0,  -1,1,0,  1,-1,0,  -1,-1,0,
+        1,0,1,  -1,0,1,  1,0,-1,  -1,0,-1,
+        0,1,1,  0,-1,1,  0,1,-1,  0,-1,-1,
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public float Noise3D(float x, float y, float z)
     {
         float s = (x + y + z) * F3;
@@ -123,28 +133,49 @@ public sealed class SimplexNoise
         float x3 = x0 - 1f + 3f*G3, y3 = y0 - 1f + 3f*G3, z3 = z0 - 1f + 3f*G3;
 
         int ii = i & 255, jj = j & 255, kk = k & 255;
-        int gi0 = _perm12[ii + _perm[jj + _perm[kk]]];
-        int gi1 = _perm12[ii + i1 + _perm[jj + j1 + _perm[kk + k1]]];
-        int gi2 = _perm12[ii + i2 + _perm[jj + j2 + _perm[kk + k2]]];
-        int gi3 = _perm12[ii + 1 + _perm[jj + 1 + _perm[kk + 1]]];
+        // Every index below is provably < 512 (255 + 255 + 1 at most); read without the
+        // per-access bounds checks the JIT cannot elide through the nested lookups.
+        ref byte perm = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_perm);
+        ref byte perm12 = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_perm12);
+        int gi0 = Unsafe.Add(ref perm12, ii + Unsafe.Add(ref perm, jj + Unsafe.Add(ref perm, kk)));
+        int gi1 = Unsafe.Add(ref perm12, ii + i1 + Unsafe.Add(ref perm, jj + j1 + Unsafe.Add(ref perm, kk + k1)));
+        int gi2 = Unsafe.Add(ref perm12, ii + i2 + Unsafe.Add(ref perm, jj + j2 + Unsafe.Add(ref perm, kk + k2)));
+        int gi3 = Unsafe.Add(ref perm12, ii + 1 + Unsafe.Add(ref perm, jj + 1 + Unsafe.Add(ref perm, kk + 1)));
 
-        float n0, n1, n2, n3;
+        ref sbyte grad = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(Grad3Flat);
+        float n0 = 0f, n1 = 0f, n2 = 0f, n3 = 0f;
 
         float t0 = 0.6f - x0*x0 - y0*y0 - z0*z0;
-        if (t0 < 0) n0 = 0f;
-        else { t0 *= t0; n0 = t0 * t0 * Dot3(Grad3[gi0], x0, y0, z0); }
+        if (t0 >= 0f)
+        {
+            t0 *= t0;
+            ref sbyte g = ref Unsafe.Add(ref grad, gi0 * 3);
+            n0 = t0 * t0 * (g * x0 + Unsafe.Add(ref g, 1) * y0 + Unsafe.Add(ref g, 2) * z0);
+        }
 
         float t1 = 0.6f - x1*x1 - y1*y1 - z1*z1;
-        if (t1 < 0) n1 = 0f;
-        else { t1 *= t1; n1 = t1 * t1 * Dot3(Grad3[gi1], x1, y1, z1); }
+        if (t1 >= 0f)
+        {
+            t1 *= t1;
+            ref sbyte g = ref Unsafe.Add(ref grad, gi1 * 3);
+            n1 = t1 * t1 * (g * x1 + Unsafe.Add(ref g, 1) * y1 + Unsafe.Add(ref g, 2) * z1);
+        }
 
         float t2 = 0.6f - x2*x2 - y2*y2 - z2*z2;
-        if (t2 < 0) n2 = 0f;
-        else { t2 *= t2; n2 = t2 * t2 * Dot3(Grad3[gi2], x2, y2, z2); }
+        if (t2 >= 0f)
+        {
+            t2 *= t2;
+            ref sbyte g = ref Unsafe.Add(ref grad, gi2 * 3);
+            n2 = t2 * t2 * (g * x2 + Unsafe.Add(ref g, 1) * y2 + Unsafe.Add(ref g, 2) * z2);
+        }
 
         float t3 = 0.6f - x3*x3 - y3*y3 - z3*z3;
-        if (t3 < 0) n3 = 0f;
-        else { t3 *= t3; n3 = t3 * t3 * Dot3(Grad3[gi3], x3, y3, z3); }
+        if (t3 >= 0f)
+        {
+            t3 *= t3;
+            ref sbyte g = ref Unsafe.Add(ref grad, gi3 * 3);
+            n3 = t3 * t3 * (g * x3 + Unsafe.Add(ref g, 1) * y3 + Unsafe.Add(ref g, 2) * z3);
+        }
 
         return 32f * (n0 + n1 + n2 + n3);
     }

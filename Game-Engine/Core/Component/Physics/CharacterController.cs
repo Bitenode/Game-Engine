@@ -223,7 +223,7 @@ namespace Game_Engine.Core.Component
                 float crustR = planet!.SampleCollisionRadius(LocalUp);
                 float radial = (pos - planetCenter).Length();
                 Rigidbody.RefreshPlanetSurfaceMode(ref _surfaceMode, radial, crustR,
-                    planet.Config != null && planet.Config.CameraBelowCrust);
+                    ForceDensityFromCaveLod(planet, radial, crustR));
                 if (!_surfaceMode)
                     planet.ResolveDensityPenetration(ref pos, CapsuleRadius);
                 else
@@ -285,7 +285,7 @@ namespace Game_Engine.Core.Component
                         float crustR = planet!.SampleCollisionRadius(LocalUp);
                         float radial = (pos - planetCenter).Length();
                         Rigidbody.RefreshPlanetSurfaceMode(ref _surfaceMode, radial, crustR,
-                            planet.Config != null && planet.Config.CameraBelowCrust);
+                            ForceDensityFromCaveLod(planet, radial, crustR));
                         if (_surfaceMode)
                             pos = planetCenter + LocalUp * (crustR + capsuleH);
                         else
@@ -314,7 +314,7 @@ namespace Game_Engine.Core.Component
                     float crustR = planet!.SampleCollisionRadius(LocalUp);
                     float radial = (pos - planetCenter).Length();
                     Rigidbody.RefreshPlanetSurfaceMode(ref _surfaceMode, radial, crustR,
-                        planet.Config != null && planet.Config.CameraBelowCrust);
+                        ForceDensityFromCaveLod(planet, radial, crustR));
                     if (_surfaceMode)
                     {
                         float stand = crustR + capsuleH;
@@ -496,7 +496,7 @@ namespace Game_Engine.Core.Component
             float crustR = planet.SampleCollisionRadius(LocalUp);
             float dist = (pos - planetCenter).Length();
             Rigidbody.RefreshPlanetSurfaceMode(ref _surfaceMode, dist, crustR,
-                planet.Config != null && planet.Config.CameraBelowCrust);
+                ForceDensityFromCaveLod(planet, dist, crustR));
             if (_surfaceMode)
             {
                 float stand = crustR + capsuleH;
@@ -945,6 +945,18 @@ namespace Game_Engine.Core.Component
 
             tHit = bestT; nHit = bestN;
             return any;
+        }
+
+        /// <summary>
+        /// Cave LOD latch must not kick the body into density walking while feet
+        /// are still on the intact shell (same rule as RigidbodyPlayer).
+        /// </summary>
+        static bool ForceDensityFromCaveLod(PlanetTerrain planet, float dist, float crustR)
+        {
+            bool below = planet.Config != null && planet.Config.CameraBelowCrust;
+            if (below && dist >= crustR - Rigidbody.PlanetSurfaceEnterSlack)
+                below = false;
+            return below;
         }
     }
 }

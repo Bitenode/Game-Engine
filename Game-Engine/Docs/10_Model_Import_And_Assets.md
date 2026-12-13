@@ -56,6 +56,10 @@ ModelImporter
 Scene Graph (ready to use)
 ```
 
+### Runtime / gameplay import
+
+`ModelImporter.ImportModel(path)` runs the **full** Assimp pipeline (material sidecars, skeleton/animation extraction when present). It is safe to call from a **background thread** (`Task.Run`); the editor’s Hierarchy **Import Model** path already schedules heavy imports off the UI thread. Attach the returned `GameObject` to the scene from the game thread after import completes. For repeated draws of the same file, prefer `LoadModelMeshParts` / the `Library/Cache/Meshes/` cache described below.
+
 ### Assimp Post-Processing Flags
 | Flag | Purpose |
 |------|---------|

@@ -179,10 +179,51 @@ public sealed class DensityGenerator
             }
         });
 
+        // Dig strokes near this chunk, copied once. Sampling the store per voxel took
+        // its lock and walked every stroke on the planet 35k times per chunk, with the
+        // other mesh jobs' voxel loops contending for the same lock.
+        PlanetVoxelEditStore.RegionSnapshot? regionEdits = null;
+        if (sampler != null)
+        {
+            float halfLat = size * chunk.CellSize * 0.5f * 1.5f;
+            float halfRad = radialSpan * 0.5f;
+            float boundR = MathF.Sqrt(2f * halfLat * halfLat + halfRad * halfRad) + 2f;
+            regionEdits = sampler.SnapshotCaveEdits(centreDir * (radialBase + halfRad), boundR);
+        }
+
+        // Domain warp + cavern noise vary over hundreds of metres: sample them at a few
+        // radial levels per column and interpolate down the column instead of per voxel.
+        const int lowFreqLevels = 5;
+        int lowFreqStep = Math.Max(1, size / (lowFreqLevels - 1));
+        int lowFreqCount = size / lowFreqStep + 1;
+        CrustCaveSampler.LowFrequencyField[]? lowFreq = null;
+        if (columns != null)
+        {
+            lowFreq = new CrustCaveSampler.LowFrequencyField[n * n * lowFreqCount];
+            System.Threading.Tasks.Parallel.For(0, n, y =>
+            {
+                for (int x = 0; x < n; x++)
+                {
+                    ref readonly var column = ref columns[y * n + x];
+                    if (column.CaveDensity <= 0.01f)
+                        continue;
+                    int baseIdx = (y * n + x) * lowFreqCount;
+                    for (int k = 0; k < lowFreqCount; k++)
+                    {
+                        float rDist = radialBase + Math.Min(size, k * lowFreqStep) / (float)size * radialSpan;
+                        lowFreq[baseIdx + k] = sampler!.SampleCaveLowFrequency(column.Dir * rDist, in column);
+                    }
+                }
+            });
+        }
+
         System.Threading.Tasks.Parallel.For(0, n, z =>
         {
             float rT = (float)z / size;
             float rDist = radialBase + rT * radialSpan;
+            int k0 = Math.Min(lowFreqCount - 1, z / lowFreqStep);
+            int k1 = Math.Min(lowFreqCount - 1, k0 + 1);
+            float kt = (z - k0 * lowFreqStep) / (float)lowFreqStep;
 
             for (int y = 0; y < n; y++)
             {
@@ -192,9 +233,16 @@ public sealed class DensityGenerator
                     float u = u0 + x * uStep;
                     SN.Vector3 sphereDir = CubeSphereMath.FaceUVToDirection(face, u, v);
                     SN.Vector3 localPos = sphereDir * rDist;
-                    float density = sampler != null
-                        ? sampler.SampleDensity(localPos, in columns![y * n + x])
-                        : localPos.Length() - (radius + PlanetSurfaceUtility.SampleHeight(
+                    float density;
+                    if (sampler != null)
+                    {
+                        int baseIdx = (y * n + x) * lowFreqCount;
+                        var lf = CrustCaveSampler.LowFrequencyField.Lerp(
+                            in lowFreq![baseIdx + k0], in lowFreq[baseIdx + k1], kt);
+                        density = sampler.SampleDensity(localPos, in columns![y * n + x], regionEdits, in lf);
+                    }
+                    else
+                        density = localPos.Length() - (radius + PlanetSurfaceUtility.SampleHeight(
                             _config,
                             _biomeMap,
                             _noise.BiomeNoises,

@@ -1,6 +1,7 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Game_Engine.Core.Biome;
@@ -37,6 +38,7 @@ public sealed class PlanetChunkManager
     int _lastDirtyLeavesFromEdits;
     SN.Vector3 _lastLocalCamera = new(float.NaN);
     int _forceShellRebuildFrames = 4;
+    int _shellSealPass;
     readonly List<QuadNode> _leafScratch = new(256);
     readonly List<QuadNode> _coverageScratch = new(256);
     readonly List<QuadNode> _prefetchScratch = new(256);
@@ -45,6 +47,12 @@ public sealed class PlanetChunkManager
     readonly List<QuadNode> _refreshScratch = new(64);
     readonly HashSet<QuadNode> _mergedParents = new();
     bool _renderableDirty = true;
+
+    // Generation timing diagnostics (play mode): summarised every few seconds so
+    // slow refinement under the player can be attributed to gen cost vs scheduling.
+    long _genJobs, _genTotalMs, _genMaxMs, _genCacheHits;
+    int _genMaxLod, _genMaxSuffix;
+    double _genNextReport;
 
     public int ActiveJobs => Volatile.Read(ref _activeJobs);
     public int PendingCompletedJobs => _completed.Count;
@@ -395,7 +403,20 @@ public sealed class PlanetChunkManager
             Faces[f].UpdateTransitionMasks(Faces);
         ProcessEditCommands();
 
+        double applyStart = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
         ApplyCompletedMeshJobs();
+        double applyEnd = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+        _frameApplyMs += (applyEnd - applyStart) * 1000.0;
+        if (_frameLastUpdate > 0)
+        {
+            double frameMs = (applyStart - _frameLastUpdate) * 1000.0;
+            if (frameMs > _frameMaxMs) _frameMaxMs = frameMs;
+            // Play LOD runs every ~0.1 s; a gap well past that is a main-thread stall.
+            if (frameMs > 250.0) _frameHitches++;
+            _frameCount++;
+        }
+        _frameLastUpdate = applyEnd;
+        ReportGenerationStats(localCameraPos);
 
         // Prioritize nearest leaves first so chunks around the player refine first.
         CollectLeavesInto(_leafScratch);
@@ -404,20 +425,40 @@ public sealed class PlanetChunkManager
         if (_forceShellRebuildFrames > 0)
             _forceShellRebuildFrames--;
 
-        float worldRadius = Config.EffectiveWorldRadius;
-        if (Config.EnableCaves && Config.CameraBelowCrust)
+        // Skirts were off while caves were on, which left sky slits down the cliffs.
+        // Rebuild each leaf once so the sealed shell replaces those meshes.
+        if (_shellSealPass != 5)
         {
-            float maxCell = MathF.Max(8f, Config.VolumetricMaxCellSize);
+            _shellSealPass = 5;
+            _meshCache.Clear();
+            for (int i = 0; i < leaves.Count; i++)
+            {
+                if (!leaves[i].IsGenerating)
+                    leaves[i].NeedsMeshRebuild = true;
+            }
+        }
+
+        float worldRadius = Config.EffectiveWorldRadius;
+        // Leaves that already have a shell but no cave mesh must rebuild once the
+        // cell-size budget includes them. This used to run only under the crust, so
+        // Scene view from above never grew caves into the chunks on screen.
+        if (Config.EnableCaves)
+        {
+            float caveCell = PlanetMeshGenerator.CaveCellLimit(Config);
             int res = Math.Max(1, Config.ChunkSize);
             float planetR = Config.Radius;
             for (int i = 0; i < leaves.Count; i++)
             {
                 var leaf = leaves[i];
-                if (leaf.Chunk != null || leaf.IsGenerating)
+                if (leaf.IsGenerating)
                     continue;
-                if (leaf.GeneratedMesh != null && !leaf.NeedsMeshRebuild)
+                float leafCell = leaf.WorldSize(planetR) / res;
+                if (leafCell > caveCell)
                     continue;
-                if (leaf.WorldSize(planetR) / res > maxCell)
+                // Already attempted crust caves for this leaf (chunk filled even if empty mesh).
+                if (leaf.Chunk != null)
+                    continue;
+                if (leaf.GeneratedCaveMesh != null)
                     continue;
                 leaf.NeedsMeshRebuild = true;
             }
@@ -442,18 +483,36 @@ public sealed class PlanetChunkManager
                 Faces[f].CollectRenderableNodes(
                     _playRenderableScratch, localCameraPos, worldRPlay, FaceQuadtree.PlaySplitLockDistance);
             var renderable = _playRenderableScratch;
+            // Quadtree order put a dirty root ahead of the dug leaf under the player.
+            // Finest (and nearest) dirty shells first: that is what the body stands on.
+            _refreshScratch.Clear();
             for (int i = 0; i < renderable.Count; i++)
             {
                 var node = renderable[i];
-                if (!node.NeedsMeshRebuild || node.IsGenerating)
-                    continue;
+                if (node.NeedsMeshRebuild && !node.IsGenerating)
+                    _refreshScratch.Add(node);
+            }
+            if (_refreshScratch.Count > 1)
+            {
+                _refreshScratch.Sort((a, b) =>
+                {
+                    int lod = b.LodLevel.CompareTo(a.LodLevel);
+                    if (lod != 0) return lod;
+                    return a.CameraPriorityDistance(localCameraPos, worldRPlay)
+                        .CompareTo(b.CameraPriorityDistance(localCameraPos, worldRPlay));
+                });
+            }
+            for (int i = 0; i < _refreshScratch.Count; i++)
+            {
                 if (scheduled >= scheduleBudget || _activeJobs >= MaxConcurrentJobs)
                     break;
+                var node = _refreshScratch[i];
                 node.NeedsMeshRebuild = false;
                 node.IsGenerating = true;
                 ScheduleGeneration(node);
                 scheduled++;
             }
+            _refreshScratch.Clear();
         }
 
         bool TrySchedule(QuadNode node)
@@ -495,6 +554,22 @@ public sealed class PlanetChunkManager
         // otherwise a slope sits half-generated until the camera reaches that edge.
         if (SceneService.PlayMode)
         {
+            // Distance in patch sizes, then coarse first. The column under the player and
+            // the siblings each level needs to commit are all within one patch size at
+            // their own level, so they go first (coarse to fine); the ring of small
+            // patches around the player, metres away but several sizes out, follows.
+            // Plain distance put that ring ahead of the coarse siblings and stalled the
+            // commit chain; plain LOD order put every LOD4 ring patch ahead of LOD5 underfoot.
+            prefetch.Sort((a, b) =>
+            {
+                float da = a.CameraPriorityDistance(localCameraPos, worldRadius);
+                float db = b.CameraPriorityDistance(localCameraPos, worldRadius);
+                int ringA = da < a.WorldSize(worldRadius) ? 0 : 1;
+                int ringB = db < b.WorldSize(worldRadius) ? 0 : 1;
+                if (ringA != ringB) return ringA.CompareTo(ringB);
+                int lod = a.LodLevel.CompareTo(b.LodLevel);
+                return lod != 0 ? lod : da.CompareTo(db);
+            });
             for (int i = 0; i < prefetch.Count; i++)
             {
                 if (prefetch[i].CameraPriorityDistance(localCameraPos, worldRadius) > 220f)
@@ -554,6 +629,44 @@ public sealed class PlanetChunkManager
             _refreshScratch.Clear();
         }
     }
+
+    void ReportGenerationStats(SN.Vector3 localCameraPos)
+    {
+        if (!SceneService.PlayMode)
+            return;
+        double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+        if (now < _genNextReport)
+            return;
+        _genNextReport = now + 5.0;
+
+        long jobs = Interlocked.Exchange(ref _genJobs, 0);
+        long total = Interlocked.Exchange(ref _genTotalMs, 0);
+        long hits = Interlocked.Exchange(ref _genCacheHits, 0);
+        long max; int maxLod, maxCave;
+        lock (_completed)
+        {
+            max = _genMaxMs; maxLod = _genMaxLod; maxCave = _genMaxSuffix;
+            _genMaxMs = 0;
+        }
+        double frameMax = _frameMaxMs, applyMs = _frameApplyMs;
+        int hitches = _frameHitches, frames = _frameCount;
+        _frameMaxMs = 0; _frameApplyMs = 0; _frameHitches = 0; _frameCount = 0;
+        if (jobs == 0 && hits == 0 && hitches == 0)
+            return;
+
+        // LOD of the shell currently drawn under the camera.
+        int lodUnderCam = -1;
+        float camLen = localCameraPos.Length();
+        if (camLen > 1e-3f)
+        {
+            var node = FindRenderableAtDirection(localCameraPos / camLen);
+            if (node != null) lodUnderCam = node.LodLevel;
+        }
+        Log.Info($"[PlanetChunkManager] meshgen 5s: jobs={jobs} avg={(jobs > 0 ? total / jobs : 0)}ms max={max}ms(lod{maxLod}{(maxCave == 1 ? ",cave" : "")}) cacheHits={hits} active={ActiveJobs} queued={_completed.Count} leaves={_leafScratch.Count} lodUnderCam={lodUnderCam} frames={frames} frameMax={frameMax:0}ms hitches={hitches} apply={applyMs:0}ms phases[{PlanetMeshGenerator.TakePhaseSummary()}]");
+    }
+
+    double _frameLastUpdate, _frameMaxMs, _frameApplyMs;
+    int _frameHitches, _frameCount;
 
     public void UpdateNoLod(SN.Vector3 planetCenter)
     {
@@ -677,6 +790,14 @@ public sealed class PlanetChunkManager
                 continue;
             if (dirtied >= dirtyBudget)
                 return;
+            if (cur != node && SceneService.PlayMode)
+            {
+                // Fallback shells above the dug leaf: refresh when there is spare
+                // budget. A full root rebuild for a 4 m dig held a job slot for
+                // seconds while the leaf under the player waited.
+                cur.RefreshPending = true;
+                continue;
+            }
             cur.NeedsMeshRebuild = true;
             dirtied++;
         }
@@ -687,12 +808,111 @@ public sealed class PlanetChunkManager
     /// small budget. Coarse heightfield shells may get a one-frame in-place preview.
     /// </summary>
     public void ApplyPlayModeEditVisual(SN.Vector3 localCenter, float sphereRadius)
+        => ApplyPlayModeEditVisual(localCenter, sphereRadius, punchDigMouth: false);
+
+    /// <summary>
+    /// Move the shells on screen to the dig immediately. Does not scan every leaf
+    /// or queue a burst of remesh jobs — that hitch let the body fall through
+    /// before the hole existed.
+    /// </summary>
+    public void ApplyPlayDigPreview(SN.Vector3 localCenter, float sphereRadius)
+    {
+        long t0 = Stopwatch.GetTimestamp();
+        InvalidateGenerationsNear(localCenter, sphereRadius);
+        ApplyCompletedMeshJobs();
+        double tInv = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        if (TryPreviewDeformCoarseShells(localCenter, sphereRadius))
+            _renderableDirty = true;
+        double tDeform = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        RefreshStandGridsFromCubemap(localCenter, sphereRadius);
+        double tStand = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        // The cave mesh under this spot was built against the old, higher surface.
+        // Until the remesh lands its stale skin would poke up through the new floor.
+        DropCaveMeshesNear(localCenter, sphereRadius);
+        // Every overlapping leaf must remesh eventually, not just the nearest one:
+        // the preview deform leaves seams at neighbours that were never rebuilt.
+        DirtyOverlappingLeaves(localCenter, sphereRadius);
+        double tDirty = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        ScheduleRenderablesNearEdit(localCenter, sphereRadius, maxNodes: 2);
+        double tAll = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        LastPreviewTiming = $"inv={tInv:F1} deform={tDeform - tInv:F1} stand={tStand - tDeform:F1} dirty={tDirty - tStand:F1} sched={tAll - tDirty:F1}";
+    }
+
+    /// <summary>Breakdown (ms) of the last <see cref="ApplyPlayDigPreview"/> call. Diagnostic.</summary>
+    public string LastPreviewTiming { get; private set; } = "";
+
+    void DropCaveMeshesNear(SN.Vector3 localCenter, float sphereRadius)
+    {
+        DensityGenerator.ComputeCrustBounds(Config, _editStore, out _, out float radialSpan);
+        float crustPad = radialSpan * 0.35f;
+        var renderable = new List<QuadNode>(64);
+        for (int f = 0; f < 6; f++)
+            Faces[f].CollectRenderableNodes(renderable);
+        for (int i = 0; i < renderable.Count; i++)
+        {
+            var node = renderable[i];
+            if (node.GeneratedCaveMesh == null || !IntersectsLeaf(node, localCenter, sphereRadius, crustPad))
+                continue;
+            GpuMeshReleaseQueue.Enqueue(node.GeneratedCaveMesh);
+            node.GeneratedCaveMesh = null;
+            node.ShellCovered = null;
+            _renderableDirty = true;
+        }
+    }
+
+    /// <summary>
+    /// Rebuild the leaves under these directions first (dig sites loaded from disk).
+    /// A whole-planet refresh reaches them only after every closer undug chunk.
+    /// </summary>
+    public void DirtyLeavesAtDirections(IReadOnlyList<SN.Vector3> sphereDirs)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || sphereDirs.Count == 0)
+            return;
+        var seen = new HashSet<QuadNode>();
+        for (int i = 0; i < sphereDirs.Count; i++)
+        {
+            var leaf = FindLeafAtDirection(sphereDirs[i]);
+            if (leaf == null || !seen.Add(leaf))
+                continue;
+            for (var cur = leaf; cur != null; cur = cur.Parent)
+            {
+                cur.InvalidateGeneration();
+                cur.NeedsMeshRebuild = true;
+                cur.RefreshPending = false;
+            }
+        }
+        if (seen.Count > 0)
+            _renderableDirty = true;
+    }
+
+    /// <summary>
+    /// Open the wall in front of the pick and carve behind it. One remesh, no
+    /// heightfield drop, so the floor under the player stays put.
+    /// </summary>
+    public void ApplyPlayWallDig(SN.Vector3 mouthCenter, float mouthRadius, SN.Vector3 carveCenter, float carveRadius)
+    {
+        InvalidateGenerationsNear(carveCenter, carveRadius);
+        ApplyCompletedMeshJobs();
+        if (TryPunchDigMouths(mouthCenter, mouthRadius))
+            _renderableDirty = true;
+        DirtyOverlappingLeaves(carveCenter, carveRadius);
+        ScheduleRenderablesNearEdit(mouthCenter, MathF.Max(mouthRadius, carveRadius), maxNodes: 2);
+    }
+
+    /// <param name="punchDigMouth">
+    /// When true, open shell triangles at the dig sphere so occupancy tunnels are
+    /// enterable without heightfield trenches to the sky.
+    /// </param>
+    public void ApplyPlayModeEditVisual(SN.Vector3 localCenter, float sphereRadius, bool punchDigMouth)
     {
         // Kill stale remesh jobs first — they were the "crater then snap back to graph" bug.
         InvalidateGenerationsNear(localCenter, sphereRadius);
         ApplyCompletedMeshJobs();
 
-        // Height-cubemap digs do not require a voxel edit store — always preview + remesh.
+        if (punchDigMouth && TryPunchDigMouths(localCenter, sphereRadius))
+            _renderableDirty = true;
+        // Always deform shells from the live height cubemap — punching alone left
+        // surface digs looking like vegetation-only resets.
         if (TryPreviewDeformCoarseShells(localCenter, sphereRadius))
             _renderableDirty = true;
 
@@ -701,6 +921,33 @@ public sealed class PlanetChunkManager
 
         int playBudget = Math.Clamp(MaxConcurrentJobs, 4, 8);
         ScheduleRenderablesNearEdit(localCenter, sphereRadius, maxNodes: playBudget);
+    }
+
+    bool TryPunchDigMouths(SN.Vector3 localCenter, float sphereRadius)
+    {
+        DensityGenerator.ComputeCrustBounds(Config, _editStore, out _, out float radialSpan);
+        float crustPad = radialSpan * 0.35f;
+        var renderable = new List<QuadNode>(64);
+        for (int f = 0; f < 6; f++)
+            Faces[f].CollectRenderableNodes(renderable);
+
+        bool any = false;
+        int touched = 0;
+        for (int i = 0; i < renderable.Count && touched < 16; i++)
+        {
+            var node = renderable[i];
+            if (!IntersectsLeaf(node, localCenter, sphereRadius, crustPad))
+                continue;
+            var mesh = node.GeneratedMesh;
+            if (mesh == null) continue;
+            float spacing = PlanetShellDeformer.EstimateVertexSpacing(node, Config.Radius, Config.ChunkSize);
+            if (!PlanetShellDeformer.TryPunchDigMouth(mesh, localCenter, sphereRadius, spacing))
+                continue;
+            node.ShellCovered = null;
+            any = true;
+            touched++;
+        }
+        return any;
     }
 
     bool TryPreviewDeformCoarseShells(SN.Vector3 localCenter, float sphereRadius)
@@ -722,7 +969,7 @@ public sealed class PlanetChunkManager
         var sampler = _meshGen.Sampler;
         bool any = false;
         int touched = 0;
-        for (int i = 0; i < renderable.Count && touched < 12; i++)
+        for (int i = 0; i < renderable.Count && touched < 32; i++)
         {
             var node = renderable[i];
             if (!IntersectsLeaf(node, localCenter, sphereRadius, crustPad))
@@ -733,7 +980,9 @@ public sealed class PlanetChunkManager
                 continue;
 
             float spacing = PlanetShellDeformer.EstimateVertexSpacing(node, Config.Radius, Config.ChunkSize);
-            if (sampler != null && PlanetShellDeformer.TryDeformMesh(mesh, sampler, localCenter, sphereRadius, spacing))
+            if (sampler != null && PlanetShellDeformer.TryDeformMesh(
+                    mesh, sampler, localCenter, sphereRadius, spacing,
+                    Math.Max(2, Config.ChunkSize + 1), node.TransitionMask, node.TransitionStride))
             {
                 // Keep stand grid in sync with deformed verts so digs stay walkable.
                 if (mesh.Vertices != null && mesh.Vertices.Length > 0)
@@ -765,11 +1014,20 @@ public sealed class PlanetChunkManager
         for (int f = 0; f < 6; f++)
             Faces[f].CollectRenderableNodes(renderable);
 
+        var digDir = localCenter.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(localCenter) : SN.Vector3.UnitY;
+        float cubeR = sampler.SampleMeshSurfaceRadius(digDir);
         int touched = 0;
         for (int i = 0; i < renderable.Count && touched < 8; i++)
         {
             var node = renderable[i];
             if (!IntersectsLeaf(node, localCenter, sphereRadius, crustPad))
+                continue;
+            // A coarse shell drawn while the fine LOD is still building can sit tens of
+            // metres off the cubemap. Its stand grid must follow what is drawn (the dig
+            // preview already deformed both), not the cubemap: the sampler grid dropped the
+            // body through the shell into an invisible hole, head poking out of the ground.
+            if (node.TrySampleShellLocalRadius(digDir, Config.ChunkSize + 1, out float shellR)
+                && MathF.Abs(shellR - cubeR) > 4f)
                 continue;
             node.StandRadiusGrid = QuadNode.BuildStandRadiusGridFromSampler(
                 node.Face, node.U0, node.V0, node.U1, node.V1, sampler);
@@ -836,10 +1094,16 @@ public sealed class PlanetChunkManager
             if (!IntersectsLeaf(node, localCenter, sphereRadius, crustPad))
                 continue;
 
-            for (var cur = node; cur != null; cur = cur.Parent)
+            node.InvalidateGeneration();
+            node.NeedsMeshRebuild = true;
+            for (var cur = node.Parent; cur != null; cur = cur.Parent)
             {
                 cur.InvalidateGeneration();
-                cur.NeedsMeshRebuild = true;
+                // See MarkNodeAndAncestorsDirty: coarse fallback shells refresh later.
+                if (SceneService.PlayMode)
+                    cur.RefreshPending = true;
+                else
+                    cur.NeedsMeshRebuild = true;
             }
 
             if (_activeJobs >= MaxConcurrentJobs || node.IsGenerating)
@@ -902,7 +1166,7 @@ public sealed class PlanetChunkManager
         // In Play Mode leave most CPU cores free for the game loop, rendering, and audio so
         // background chunk builds cannot starve the main thread or trigger constant GC pauses.
         if (SceneService.PlayMode)
-            return Math.Clamp(Environment.ProcessorCount / 3, 2, 4);
+            return Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
         if (!Config.EnableAdaptiveScheduling)
             return BaselineConcurrentJobs;
         int scheduleCap = Math.Max(BaselineConcurrentJobs, Config.MaxGenerationSchedulesPerUpdate);
@@ -1084,10 +1348,15 @@ public sealed class PlanetChunkManager
         ulong editStamp = (ulong)(_editStore?.SphereEditCount ?? 0)
             + (ulong)(_editStore?.BakedCellCount ?? 0) * 1000003UL
             + (ulong)(_surfaceCubemap?.Version ?? 0) * 10000019UL;
-#if XBOX_UWP
+        // Below-crust raises VolumetricMaxCellSize and must not reuse orbit-time
+        // shell-only cache entries (those punched no mouths / built no cave walls).
         if (Config.CameraBelowCrust)
             editStamp += 7919UL;
-#endif
+        // Cave tunnels are ridged valleys (not a hollow crust).
+        // Cell-size budget is part of the key so a shell-only leaf is not reused
+        // after caves start generating on coarser chunks.
+        if (Config.EnableCaves)
+            editStamp += 1001303UL + (ulong)MathF.Round(PlanetMeshGenerator.CaveCellLimit(Config)) * 9176UL;
         var cacheKey = new PlanetChunkMeshCache.Key(
             face, lodLevel, u0, v0, u1, v1, Config.Seed, Config.RecipeHash, editStamp);
 
@@ -1104,6 +1373,7 @@ public sealed class PlanetChunkManager
                 StandGrid = payload.StandGrid,
             });
             Interlocked.Decrement(ref _activeJobs);
+            Interlocked.Increment(ref _genCacheHits);
             return;
         }
 
@@ -1113,8 +1383,16 @@ public sealed class PlanetChunkManager
             {
                 if (Volatile.Read(ref _disposed) != 0)
                     return;
+                long t0 = Stopwatch.GetTimestamp();
                 var result = _meshGen.Generate(face, u0, v0, u1, v1, resolution, transitionMask, lodLevel, transitionStride);
                 var standGrid = QuadNode.BuildStandRadiusGrid(face, u0, v0, u1, v1, result.Mesh.Positions);
+                long ms = (long)Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+                Interlocked.Increment(ref _genJobs);
+                Interlocked.Add(ref _genTotalMs, ms);
+                lock (_completed)
+                {
+                    if (ms > _genMaxMs) { _genMaxMs = ms; _genMaxLod = lodLevel; _genMaxSuffix = result.Cave != null && !result.Cave.IsEmpty ? 1 : 0; }
+                }
                 if (Volatile.Read(ref _disposed) != 0)
                     return;
                 _meshCache.Put(cacheKey, new CachedMeshPayload
@@ -1186,6 +1464,7 @@ public sealed class PlanetChunkManager
         GpuMeshReleaseQueue.Enqueue(node.GeneratedWaterMesh);
         GpuMeshReleaseQueue.Enqueue(node.GeneratedCaveMesh);
         node.GeneratedMesh = meshData.ToEngineMesh();
+        node.RebuildShellCoverage(Math.Max(2, Config.ChunkSize + 1));
         QuadNode.NoteVisibleChange(node);
         node.StandRadiusGrid = standGrid
             ?? QuadNode.BuildStandRadiusGrid(node.Face, node.U0, node.V0, node.U1, node.V1, meshData.Positions);
@@ -1198,6 +1477,8 @@ public sealed class PlanetChunkManager
             : null;
         if (chunk != null)
             node.Chunk = chunk;
+        // Do not re-punch every deep dig after remesh — that shredded the shell into
+        // floating backfaces. Live wall digs open a small mouth; remesh restores shell.
         _renderableDirty = true;
     }
 
@@ -1273,6 +1554,15 @@ public sealed class PlanetChunkManager
     /// Shell radius from a renderable node whose mesh is current (not dirty, not
     /// regenerating). False near pending digs / LOD swaps so callers keep the cubemap.
     /// </summary>
+    public bool TrySampleShellMissing(SN.Vector3 sphereDir, int gridN)
+    {
+        if (sphereDir.LengthSquared() < 1e-12f)
+            return false;
+        sphereDir = SN.Vector3.Normalize(sphereDir);
+        var node = FindRenderableAtDirectionExact(sphereDir);
+        return node != null && node.ShellCellMissing(sphereDir, gridN);
+    }
+
     public bool TrySampleFreshShellLocalRadius(SN.Vector3 sphereDir, out float localR)
     {
         localR = 0f;
@@ -1280,10 +1570,10 @@ public sealed class PlanetChunkManager
             return false;
         sphereDir = SN.Vector3.Normalize(sphereDir);
         var node = FindRenderableAtDirectionExact(sphereDir);
-        // Use the mesh on screen, including a stale one waiting on rebuild.
-        // Falling back to the flatter cubemap for those frames lifted the body
-        // off the hill and dropped it again when the shell returned.
-        if (node?.GeneratedMesh == null)
+        // Dig preview deforms GeneratedMesh in place while NeedsMeshRebuild is set.
+        // Rejecting dirty leaves forced stand onto the cubemap under an undug GPU
+        // mesh and dropped the body into the hollow shell.
+        if (node?.GeneratedMesh == null || node.IsGenerating)
             return false;
         return node.TrySampleShellLocalRadius(sphereDir, Config.ChunkSize + 1, out localR);
     }

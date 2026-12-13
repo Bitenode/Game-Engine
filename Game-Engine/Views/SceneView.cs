@@ -131,6 +131,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     private DispatcherTimer? _statsTimer;
     private readonly DispatcherTimer _playModePreviewTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private long _lastPlayPreviewTicks;
+    private double _lastPlayPreviewMs;
     private volatile bool _renderInFlight;
 
     private readonly struct CameraBookmark
@@ -1167,7 +1168,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     // ────────────── Planet LOD Update ──────────────
     static void UpdatePlanetLOD(SN.Vector3 camPos, bool force = false)
     {
-        // GameView owns planet LOD split/merge during play; SceneView only renders the current state.
+        // While Game View is actively Playing, it owns split/merge from the play camera.
+        // When Paused/Stopped, Scene View must drive LOD — otherwise flying under the
+        // crust in Scene never remeshes cave walls (hollow shell + punched mouths).
         if (GameView.IsAnyViewPlaying)
             return;
 
@@ -1679,8 +1682,12 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         {
             long now = Stopwatch.GetTimestamp();
             double since = (now - _lastPlayPreviewTicks) / (double)Stopwatch.Frequency;
-            // Keep Scene View alive as a low-rate overview while Game View owns the shared GL context.
-            if (since < 1.0)
+            // Keep Scene View alive as a low-rate overview while Game View owns the shared GL
+            // context. The preview shares the UI thread with the game frame, so a slow preview
+            // (whole planet from orbit, ~250 ms) is a visible hitch in Play: space them so the
+            // preview never takes more than ~5% of the thread.
+            double minInterval = Math.Clamp(_lastPlayPreviewMs * 0.02, 1.0, 6.0);
+            if (since < minInterval)
             {
                 _renderInFlight = false;
                 return;
@@ -1698,6 +1705,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             return;
         }
         _lastPlayPreviewTicks = Stopwatch.GetTimestamp();
+        Game_Engine.Core.Diagnostics.MainThreadWatch.Enter("scene render");
         try
         {
             // Play: Scene view is a preview. Don't pay a second planet + shadow pass.
@@ -2200,6 +2208,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         g.Flush();
 
         _lastFrameMs = _frameTimer.Elapsed.TotalMilliseconds;
+        if (GameView.IsAnyViewPlaying)
+            _lastPlayPreviewMs = _lastFrameMs;
         _lastSectionTimes = $"S:{_tSetup:F0} Sh:{_tShadow:F0} M:{_tScene:F0} G:{_tGizmo:F0}";
 
         // Restore GL state for Avalonia compositing
@@ -2221,6 +2231,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             SceneRenderer.SkipPlanetLeafShadows = false;
             SceneRenderer.EndViewRender();
             _renderInFlight = false;
+            Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
             // Async chunk meshes only apply inside Update/RefreshLod. Keep pumping Scene
             // frames until leaves have meshes (Game Play already loops continuously).
             if (!GameView.IsAnyViewPlaying && SceneNeedsPlanetWarmupFrames())

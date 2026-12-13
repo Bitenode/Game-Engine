@@ -95,16 +95,11 @@ public sealed class PlanetDensitySampler
     };
 
     PlanetClimateAtlas? _climateAtlas;
-    // Last carved height, per thread, reused only for the very same direction in the same
-    // frame. It was one slot shared by all mesh jobs and reused for anything within about
+    // Carved heights, per thread, keyed on the exact direction and input height. An older
+    // version was one slot shared by all mesh jobs and reused for anything within about
     // 20 m, so a fine chunk's water patch read one ground height for whole blocks of its
     // grid: water and lava were placed against ground that was not there.
-    [ThreadStatic] static PlanetDensitySampler? t_carveSampler;
-    [ThreadStatic] static PlanetSurfaceCubemap? t_carveCube;
-    [ThreadStatic] static int t_carveFrame;
-    [ThreadStatic] static int t_carveVersion;
-    [ThreadStatic] static SN.Vector3 t_carveDir;
-    [ThreadStatic] static float t_carveHeight;
+    [ThreadStatic] static ColumnSampleMemo<float>? t_carveMemo;
 
     public void SetClimateAtlas(PlanetClimateAtlas? atlas) => _climateAtlas = atlas;
 
@@ -225,34 +220,36 @@ public sealed class PlanetDensitySampler
     }
 
     float SampleCarvedHeight(SN.Vector3 sphereDir)
-    {
-        int frame = Time.frameCount;
-        var cube = _surfaceCubemap;
-        int version = cube?.Version ?? -1;
-        if (ReferenceEquals(t_carveSampler, this)
-            && ReferenceEquals(t_carveCube, cube)
-            && frame == t_carveFrame
-            && version == t_carveVersion
-            && sphereDir == t_carveDir)
-            return t_carveHeight;
+        => CarveHeight(sphereDir, SampleAuthoredHeight(sphereDir));
 
-        float height = SampleAuthoredHeight(sphereDir);
-        var carve = CreateCarveContext();
-        height = PlanetWaterSampler.ApplyWaterCarving(
+    /// <summary>
+    /// River / lava / pool carve applied to <paramref name="height"/> along <paramref name="sphereDir"/>.
+    /// The carve is a pure function of (direction, input height, recipe), so the answer is
+    /// memoised per thread: the shell, water patch, undug classification and cave columns all
+    /// ask for the same vertex, and an undug column with no dig delta is the very same question.
+    /// </summary>
+    float CarveHeight(SN.Vector3 sphereDir, float height)
+    {
+        var memo = t_carveMemo ??= new ColumnSampleMemo<float>(2048);
+        var atlas = _climateAtlas;
+        long tag = unchecked((long)_config.RecipeHash
+                             ^ ((long)_biomeMap.CacheVersion << 40)
+                             ^ (atlas != null ? (long)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(atlas) << 8 : 0L));
+        System.Threading.Interlocked.Increment(ref ColumnSampleStats.CarveCalls);
+        if (memo.TryGet(this, tag, sphereDir, height, out float carved))
+            return carved;
+        System.Threading.Interlocked.Increment(ref ColumnSampleStats.CarveEvals);
+
+        carved = PlanetWaterSampler.ApplyWaterCarving(
             height,
             sphereDir,
-            carve.Config,
+            _config,
             _biomeMap,
-            carve.RiverPrimary,
-            carve.RiverMeander,
-            carve.ClimateAtlas);
-        t_carveSampler = this;
-        t_carveCube = cube;
-        t_carveFrame = frame;
-        t_carveVersion = version;
-        t_carveDir = sphereDir;
-        t_carveHeight = height;
-        return height;
+            _riverPrimary,
+            _riverMeander,
+            atlas);
+        memo.Set(this, tag, sphereDir, height, carved);
+        return carved;
     }
 
     /// <summary>Procedural crust density only (no caves). Uses height cubemap when available.</summary>
@@ -295,18 +292,22 @@ public sealed class PlanetDensitySampler
     /// </summary>
     public readonly struct DensityColumn
     {
-        public DensityColumn(SN.Vector3 dir, float surfaceRadius, float caveSurfaceRadius, float caveDensity)
+        public DensityColumn(SN.Vector3 dir, float surfaceRadius, float caveSurfaceRadius, float caveDensity,
+            float[]? caveBiomeWeights = null)
         {
             Dir = dir;
             SurfaceRadius = surfaceRadius;
             CaveSurfaceRadius = caveSurfaceRadius;
             CaveDensity = caveDensity;
+            CaveBiomeWeights = caveBiomeWeights;
         }
 
         public SN.Vector3 Dir { get; }
         public float SurfaceRadius { get; }
         public float CaveSurfaceRadius { get; }
         public float CaveDensity { get; }
+        /// <summary>Per cave biome direction-only weight (see <see cref="CrustCaveSampler.SampleCaveBiomeColumnWeights"/>).</summary>
+        public float[]? CaveBiomeWeights { get; }
     }
 
     /// <summary>Column data for <see cref="SampleDensity(SN.Vector3, in DensityColumn)"/>. <paramref name="sphereDir"/> must be unit length.</summary>
@@ -319,26 +320,76 @@ public sealed class PlanetDensitySampler
         var caves = _crustCaves;
         if (caves == null)
             return new DensityColumn(sphereDir, surface, surface, 0f);
+        float caveDensity = caves.SampleColumnCaveDensity(sphereDir);
+        // Columns without caves never reach the biome modifiers; skip their masks.
+        var caveBiomeWeights = caveDensity > 0.01f ? caves.SampleCaveBiomeColumnWeights(sphereDir) : null;
         return new DensityColumn(
-            sphereDir, surface, caves.SampleSurfaceRadius(sphereDir), caves.SampleColumnCaveDensity(sphereDir));
+            sphereDir, surface, caves.SampleSurfaceRadius(sphereDir), caveDensity, caveBiomeWeights);
     }
 
     /// <summary><see cref="SampleDensity(SN.Vector3)"/> for one point of a column sampled with <see cref="SampleColumn"/>.</summary>
     public float SampleDensity(SN.Vector3 localPos, in DensityColumn column)
-        => SampleDensity(localPos, column.SurfaceRadius, hasColumn: true, column.Dir, column.CaveSurfaceRadius, column.CaveDensity);
+        => SampleDensity(localPos, column.SurfaceRadius, hasColumn: true, column.Dir, column.CaveSurfaceRadius, column.CaveDensity,
+            column.CaveBiomeWeights);
+
+    /// <summary>
+    /// <see cref="SampleDensity(SN.Vector3, in DensityColumn)"/> with the chunk's dig strokes
+    /// already snapshotted (<see cref="SnapshotCaveEdits"/>), so the voxel loop never locks the edit store.
+    /// </summary>
+    public float SampleDensity(SN.Vector3 localPos, in DensityColumn column, PlanetVoxelEditStore.RegionSnapshot? edits)
+        => SampleDensity(localPos, column.SurfaceRadius, hasColumn: true, column.Dir, column.CaveSurfaceRadius, column.CaveDensity,
+            column.CaveBiomeWeights, edits);
+
+    /// <summary>As above, with the carve's low-frequency terms interpolated by the caller.</summary>
+    public float SampleDensity(SN.Vector3 localPos, in DensityColumn column, PlanetVoxelEditStore.RegionSnapshot? edits,
+        in CrustCaveSampler.LowFrequencyField lowFreq)
+        => SampleDensity(localPos, column.SurfaceRadius, hasColumn: true, column.Dir, column.CaveSurfaceRadius, column.CaveDensity,
+            column.CaveBiomeWeights, edits, lowFreq);
+
+    /// <summary>Low-frequency carve terms for one point of a column; default when the column has no caves.</summary>
+    public CrustCaveSampler.LowFrequencyField SampleCaveLowFrequency(SN.Vector3 localPos, in DensityColumn column)
+    {
+        EnsureCrustCaves();
+        if (_crustCaves == null || column.CaveDensity <= 0.01f)
+            return default;
+        return _crustCaves.SampleLowFrequency(localPos, column.Dir, column.CaveSurfaceRadius, column.CaveBiomeWeights);
+    }
+
+    /// <summary>Strokes that can touch a planet-local sphere, copied once for a chunk build.</summary>
+    public PlanetVoxelEditStore.RegionSnapshot? SnapshotCaveEdits(SN.Vector3 localCenter, float radius)
+    {
+        EnsureCrustCaves();
+        return _crustCaves?.SnapshotEdits(localCenter, radius);
+    }
 
     float SampleDensity(
         SN.Vector3 localPos, float surfaceRadius,
-        bool hasColumn, SN.Vector3 columnDir, float caveSurfaceRadius, float caveDensity)
+        bool hasColumn, SN.Vector3 columnDir, float caveSurfaceRadius, float caveDensity,
+        float[]? caveBiomeWeights = null, PlanetVoxelEditStore.RegionSnapshot? edits = null,
+        CrustCaveSampler.LowFrequencyField lowFreq = default)
     {
         float len = localPos.Length();
         if (len < 1e-5f)
             return 1f;
         float density = len - surfaceRadius;
 
-        // Walking on / above the shell — no cave evaluation.
-        if (len >= surfaceRadius - 6f)
+        // Above the shell — air. Do NOT skip the top few metres under the surface:
+        // IsSurfaceMouth punches the shell where occupancy is air ~4 m down, and the
+        // cave Transvoxel must carve that same band or mouths open onto empty space
+        // (tall inward skirts / no cave walls).
+        if (len >= surfaceRadius)
+        {
+            // Dig air continues through the shell skin at tunnel mouths (see
+            // CrustCaveSampler.SampleOccupancy); otherwise the old wall reads as 0.
+            if (density < 2f)
+            {
+                if (edits != null)
+                    density += MathF.Max(0f, edits.Sample(localPos));
+                else if (_editStore != null)
+                    density += MathF.Max(0f, _editStore.SampleDensityDelta(localPos));
+            }
             return density;
+        }
 
         float caveDepth = MathF.Max(8f, DensityGenerator.MaxCaveDepth(_config));
         if (!_config.EnableCaves || len < surfaceRadius - caveDepth)
@@ -353,7 +404,7 @@ public sealed class PlanetDensitySampler
         if (_crustCaves != null)
         {
             return hasColumn
-                ? _crustCaves.SampleOccupancy(localPos, columnDir, caveSurfaceRadius, caveDensity)
+                ? _crustCaves.SampleOccupancy(localPos, columnDir, caveSurfaceRadius, caveDensity, caveBiomeWeights, edits, lowFreq)
                 : _crustCaves.SampleOccupancy(localPos);
         }
 
@@ -432,15 +483,7 @@ public sealed class PlanetDensitySampler
             ? cube.SampleAuthoredBaseHeight(dir, 0f)
             : SampleGraphAsBaked(dir);
 
-        var carve = CreateCarveContext();
-        height = PlanetWaterSampler.ApplyWaterCarving(
-            height,
-            dir,
-            carve.Config,
-            _biomeMap,
-            carve.RiverPrimary,
-            carve.RiverMeander,
-            carve.ClimateAtlas);
+        height = CarveHeight(dir, height);
         return MathF.Max(_config.Radius * 0.5f, _config.Radius + height);
     }
 
@@ -475,7 +518,7 @@ public sealed class PlanetDensitySampler
             return density;
 
         float surfaceRadiusEarly = len - density;
-        if (len >= surfaceRadiusEarly - 12f)
+        if (len >= surfaceRadiusEarly)
             return density;
 
         var sphereDir = localPos / len;
@@ -503,8 +546,11 @@ public sealed class PlanetDensitySampler
         // Leave a tiny solid core so cube-sphere samples never collapse at r=0.
         if (len < MathF.Max(16f, _config.Radius * 0.035f))
             return density;
+        // Solid lid — match CrustCaveSampler so crowns stay under the shell.
+        if (below < 6f)
+            return density;
 
-        float mouth = Smooth01(12f, 36f, below);
+        float mouth = Smooth01(8f, 22f, below);
         float depthFrac = Math.Clamp(below / MathF.Max(1f, surfaceRadius - 24f), 0f, 1f);
 
         CrustCaveSampler.SampleCaveBiomeModifiers(_config, _biomeMap, sphereDir, below,

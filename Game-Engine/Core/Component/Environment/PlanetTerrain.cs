@@ -356,6 +356,28 @@ public sealed class PlanetTerrain : Behavior
         FlushPendingVoxelMeshRefresh();
     }
 
+    /// <summary>Directions of dug height texels (one per texel, capped) for priority remesh.</summary>
+    static List<SN.Vector3> CollectDugDirections(PlanetSurfaceCubemap? cube, int cap)
+    {
+        var dirs = new List<SN.Vector3>();
+        if (cube == null)
+            return dirs;
+        int res = cube.Resolution;
+        float inv = 1f / MathF.Max(1, res - 1);
+        for (int f = 0; f < 6 && dirs.Count < cap; f++)
+        {
+            var d = cube.HeightDelta[f];
+            for (int i = 0; i < d.Length && dirs.Count < cap; i++)
+            {
+                if (MathF.Abs(d[i]) <= 1e-4f)
+                    continue;
+                int ix = i % res, iy = i / res;
+                dirs.Add(CubeSphereMath.CubemapTexelDirection(f, ix * inv, iy * inv));
+            }
+        }
+        return dirs;
+    }
+
     void FlushPendingVoxelMeshRefresh()
     {
         if (!_pendingVoxelMeshRefresh || _chunkManager == null || _voxelEditStore == null)
@@ -541,17 +563,64 @@ public sealed class PlanetTerrain : Behavior
         }
     }
 
+    string SurfaceBakeCachePath()
+        => PlanetBakeCacheIO.GetCachePath(gameObject?.Name ?? "Planet", _config!, ResolveSurfaceBakeResolution());
+
+    /// <summary>
+    /// Use the on-disk bake for this recipe when there is one. A fresh bake of a big
+    /// graph takes minutes, during which the player stands on live-graph shells and
+    /// digs into a surface the coarse LOD does not show.
+    /// </summary>
+    bool TryApplyCachedSurfaceBake()
+    {
+        if (_config == null)
+            return false;
+        string path = SurfaceBakeCachePath();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (!PlanetBakeCacheIO.TryLoad(path, _config, ResolveSurfaceBakeResolution(), out var cached, out var reason))
+        {
+            if (reason != "no cache file")
+                Log.Info($"[PlanetTerrain] Surface bake cache skipped ({reason}).");
+            return false;
+        }
+        // Scratch digs made before this point ride over via CopyHeightDeltasFrom in Apply.
+        ApplySurfaceBakeResult(cached, remesh: true);
+        Log.Info($"[PlanetTerrain] Surface cubemap loaded from cache in {sw.ElapsedMilliseconds} ms.");
+        return true;
+    }
+
+    void SaveSurfaceBakeToCache(PlanetCubemapBaker.BakeResult baked)
+    {
+        if (_config == null)
+            return;
+        string path = SurfaceBakeCachePath();
+        var config = _config;
+        int res = ResolveSurfaceBakeResolution();
+        // Writing ~25 MB is not for the UI thread; the arrays are not mutated after a bake
+        // (digs go to HeightDelta, which is not written).
+        _ = Task.Run(() =>
+        {
+            if (!PlanetBakeCacheIO.TrySave(path, config, res, baked, out var error))
+                Log.Warning($"[PlanetTerrain] Surface bake cache write failed: {error}");
+        });
+    }
+
     void BakeSurfaceCubemapSync()
     {
         if (_config == null || _biomeMap == null || _noiseCache == null)
             return;
+        if (TryApplyCachedSurfaceBake())
+            return;
         try
         {
+            // A bake must evaluate the live climate, not a previous bake of it.
+            _biomeMap.ClimateAtlas = null;
             var baked = PlanetCubemapBaker.Bake(
                 _config, _biomeMap, _noiseCache,
                 ResolveSurfaceBakeResolution(),
                 _surfaceCubemap);
             ApplySurfaceBakeResult(baked, remesh: true);
+            SaveSurfaceBakeToCache(baked);
         }
         catch (Exception ex)
         {
@@ -566,22 +635,32 @@ public sealed class PlanetTerrain : Behavior
     {
         if (_config == null || _biomeMap == null || _noiseCache == null)
             return;
+        // Reading the cache is a few hundred ms; the bake it replaces is minutes.
+        if (TryApplyCachedSurfaceBake())
+            return;
 
         int generation = Interlocked.Increment(ref _surfaceBakeGeneration);
         SurfaceBakePending = true;
         var config = _config;
         var biomeMap = _biomeMap;
+        // A bake must evaluate the live climate, not a previous bake of it.
+        biomeMap.ClimateAtlas = null;
         var noise = _noiseCache;
         var preserve = _surfaceCubemap;
         var self = new WeakReference<PlanetTerrain>(this);
+        var queued = System.Diagnostics.Stopwatch.StartNew();
+        long bakeMs = 0;
 
         PlanetCubemapBaker.BakeResult Bake(CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            return PlanetCubemapBaker.Bake(
+            long waited = queued.ElapsedMilliseconds;
+            var result = PlanetCubemapBaker.Bake(
                 config, biomeMap, noise,
                 ResolveSurfaceBakeResolution(),
                 preserve);
+            bakeMs = queued.ElapsedMilliseconds - waited;
+            return result;
         }
 
         void OnBakeDone(Task<PlanetCubemapBaker.BakeResult> t)
@@ -589,7 +668,12 @@ public sealed class PlanetTerrain : Behavior
             if (!self.TryGetTarget(out var terrain))
                 return;
             if (generation != Volatile.Read(ref terrain._surfaceBakeGeneration))
+            {
+                Log.Info($"[PlanetTerrain] Surface bake #{generation} discarded (superseded) after {queued.ElapsedMilliseconds} ms.");
                 return;
+            }
+            if (t.IsCompletedSuccessfully)
+                Log.Info($"[PlanetTerrain] Surface cubemap baked in {bakeMs} ms ({queued.ElapsedMilliseconds} ms after scheduling).");
 
             if (t.IsFaulted)
             {
@@ -610,6 +694,7 @@ public sealed class PlanetTerrain : Behavior
                 // Remesh after bake so mountain height lands in the shell. Splat
                 // uploads are staggered on Xbox, so this no longer freezes Dev Mode.
                 terrain.ApplySurfaceBakeResult(t.Result, remesh: true);
+                terrain.SaveSurfaceBakeToCache(t.Result);
             }
             catch (Exception ex)
             {
@@ -652,6 +737,9 @@ public sealed class PlanetTerrain : Behavior
         _densitySampler?.SetSurfaceCubemap(_surfaceCubemap);
         _chunkManager?.SetClimateAtlas(_climateAtlas);
         _chunkManager?.SetSurfaceCubemap(_surfaceCubemap);
+        // Chunk builds classify biomes from the baked climate from here on.
+        if (_biomeMap != null)
+            _biomeMap.ClimateAtlas = _climateAtlas;
 
         // .planetvox height digs often load before the cubemap exists — apply now
         // so holes persist across restart (before remesh).
@@ -677,6 +765,10 @@ public sealed class PlanetTerrain : Behavior
                 // shells in place, a few a frame. Throwing them all away here blanked the
                 // planet and queued every chunk at once.
                 _chunkManager?.RequestShellRefresh();
+                // Dug chunks first: the slow refresh walks out from the camera and the
+                // player is usually standing in yesterday's hole.
+                if (digsCarried && _chunkManager != null)
+                    _chunkManager.DirtyLeavesAtDirections(CollectDugDirections(_surfaceCubemap, 2048));
             }
             // Otherwise the chunks on screen are already what the baked map describes.
         }
@@ -1006,8 +1098,9 @@ public sealed class PlanetTerrain : Behavior
         crustWorldR = SampleStandWorldRadius(sphereDir);
         float seaR = GetOceanFillWorldRadius();
 
-        // Deep cave under the crust, not a seabed stand.
-        if (occupantRadius < crustWorldR - 8f)
+        // Below the floor is ground, not a water column. A dig that drops the body
+        // under the shell must not start swimming inside the planet.
+        if (occupantRadius < crustWorldR - 0.75f)
             return CacheWaterColumn(sphereDir, occupantRadius, false, 0f, crustWorldR, PlanetWaterSurfaceSample.Empty,
                 out waterWorldR, out crustWorldR, out sample);
 
@@ -1083,6 +1176,12 @@ public sealed class PlanetTerrain : Behavior
         => SampleStandWorldRadius(sphereDir);
 
     /// <summary>
+    /// Cave mouths no longer punch the heightfield shell. Dig tools open entrances;
+    /// until then the crust stand stays solid.
+    /// </summary>
+    public bool ColumnOpensIntoCave(SN.Vector3 sphereDir) => false;
+
+    /// <summary>
     /// True when <see cref="SampleStandWorldRadius"/> is a cheap cubemap bilerp. While false
     /// (bake pending / scratch map) every stand sample runs the live biome-graph noise and
     /// water carve, so per-tick callers should skip dense probing.
@@ -1104,21 +1203,116 @@ public sealed class PlanetTerrain : Behavior
         if (_surfaceCubemap != null && _surfaceCubemap.HasBaseHeights && _config != null)
         {
             float local = MathF.Max(1f, _surfaceCubemap.SampleEditedSurfaceRadius(_config.Radius, sphereDir));
-            // Stand on the visible leaf mesh. Cubemap bilerp is flatter than chunk
-            // verts on peaks, so a 2.5m cap left a drawn mountain with no collider.
             if (_chunkManager != null
                 && _chunkManager.TrySampleFreshShellLocalRadius(sphereDir, out float shellLocal)
                 && shellLocal > 1f)
             {
-                local = shellLocal;
+                // Stay on the visible shell. Dropping to a cubemap the mesh has not
+                // opened yet puts the body through a hole smaller than the player.
+                if (local < shellLocal - 0.3f)
+                    local = shellLocal - 0.3f;
+                else
+                    local = shellLocal;
             }
-            return local * worldScale;
+            return CaveFloorLocal(sphereDir, local) * worldScale;
         }
 
         float crustLocal = _config != null ? SampleLocalCrustRadius(sphereDir) : Radius;
         if (crustLocal < 1f)
             crustLocal = Radius;
-        return crustLocal * worldScale;
+        return CaveFloorLocal(sphereDir, crustLocal) * worldScale;
+    }
+
+    /// <summary>
+    /// One column of terrain state in world units: what the height cubemap says, what the
+    /// player collider uses and what the drawn shell mesh currently shows. Diagnostic only;
+    /// scripts and tests use it to prove a dig is visible/collidable without rendering.
+    /// </summary>
+    public readonly record struct SurfaceProbe(
+        float CubemapWorldR,
+        float StandWorldR,
+        bool HasShell,
+        float ShellWorldR,
+        bool ShellDirty,
+        bool ShellGenerating,
+        bool ShellRefreshPending,
+        bool ShellCellMissing,
+        bool BakePending,
+        bool HasBakedCubemap);
+
+    /// <summary>Millisecond breakdown of the last play-mode surface dig. Diagnostic.</summary>
+    public string LastDigTiming { get; private set; } = "";
+
+    /// <summary>
+    /// Snapshot the terrain column under <paramref name="worldPos"/>. False when the planet
+    /// has no config. While the height cubemap is not baked yet
+    /// (<see cref="SurfaceProbe.HasBakedCubemap"/> false) <see cref="SurfaceProbe.CubemapWorldR"/>
+    /// is the live crust radius. <see cref="SurfaceProbe.HasShell"/> is false while no
+    /// renderable mesh covers the column.
+    /// </summary>
+    public bool TryProbeSurface(SN.Vector3 worldPos, out SurfaceProbe probe)
+    {
+        probe = default;
+        if (_config == null)
+            return false;
+        var dir = worldPos - GetWorldCenter();
+        if (dir.LengthSquared() < 1e-12f)
+            return false;
+        dir = SN.Vector3.Normalize(dir);
+        float scale = GetWorldRadiusScale();
+        bool baked = _surfaceCubemap != null && _surfaceCubemap.HasBaseHeights;
+        float cube = (baked
+            ? _surfaceCubemap!.SampleEditedSurfaceRadius(_config.Radius, dir)
+            : SampleLocalCrustRadius(dir)) * scale;
+        float stand = SampleStandWorldRadius(dir);
+        bool hasShell = false, dirty = false, generating = false, refresh = false, missing = false;
+        float shellR = 0f;
+        if (_chunkManager != null)
+        {
+            var node = _chunkManager.FindRenderableAtDirection(dir);
+            if (node?.GeneratedMesh != null)
+            {
+                int gridN = Math.Max(2, _config.ChunkSize + 1);
+                hasShell = node.TrySampleShellLocalRadius(dir, gridN, out float shellLocal);
+                shellR = shellLocal * scale;
+                dirty = node.NeedsMeshRebuild;
+                generating = node.IsGenerating;
+                refresh = node.RefreshPending;
+                missing = node.ShellCellMissing(dir, gridN);
+            }
+        }
+        probe = new SurfaceProbe(cube, stand, hasShell, shellR, dirty, generating, refresh, missing, SurfaceBakePending, baked);
+        return true;
+    }
+
+    /// <summary>
+    /// Stand radius for a column. Where the visible shell cell has been punched out
+    /// (dig mouth over a cave) the stand drops to the first rock under the hole so the
+    /// body falls into the cave instead of standing on a removed triangle.
+    /// </summary>
+    float CaveFloorLocal(SN.Vector3 dir, float shellLocal)
+    {
+        if (_chunkManager == null || _config == null || !_config.EnableCaves)
+            return shellLocal;
+        int gridN = Math.Max(2, _config.ChunkSize + 1);
+        if (!_chunkManager.TrySampleShellMissing(dir, gridN))
+            return shellLocal;
+        var sampler = CreateDensitySampler();
+        if (sampler == null)
+            return shellLocal;
+
+        // Must be air right under the shell, otherwise the cell is just a seam.
+        float r = shellLocal - 0.4f;
+        if (sampler.SampleDensity(dir * r) <= 0.02f)
+            return shellLocal;
+        float caveDepth = MathF.Max(8f, DensityGenerator.MaxCaveDepth(_config));
+        float floor = MathF.Max(1f, shellLocal - caveDepth);
+        for (r -= 0.4f; r > floor; r -= 0.4f)
+        {
+            if (sampler.SampleDensity(dir * r) <= 0f)
+                return r;
+        }
+        return shellLocal;
     }
 
     /// <summary>
@@ -1238,10 +1432,14 @@ public sealed class PlanetTerrain : Behavior
         {
             float r = _chunkManager.SampleVisibleLocalRadius(sphereDir);
             if (r > 1e-3f)
-                return sphereDir * r;
+                return sphereDir * CaveFloorLocal(sphereDir, r);
         }
 
-        return SampleLocalCrustPoint(sphereDir);
+        var crust = SampleLocalCrustPoint(sphereDir);
+        float crustR = crust.Length();
+        if (crustR < 1f)
+            return crust;
+        return sphereDir * CaveFloorLocal(sphereDir, crustR);
     }
 
     /// <summary>
@@ -1646,18 +1844,24 @@ public sealed class PlanetTerrain : Behavior
         bool belowCrust = _cameraBelowCrustLatch;
         if (_config.EnableCaves && ShouldRecheckCaveLod(cameraPos))
         {
-            if (TrySampleWorldDensity(cameraPos, out float density))
-            {
-                if (density < -0.08f)
-                    belowCrust = true;
-                else if (density > -0.03f)
-                    belowCrust = false;
-            }
-            else
-            {
-                float coreR = _config.EffectiveWorldRadius * 0.82f;
-                belowCrust = (cameraPos - GetWorldCenter()).Length() < coreR;
-            }
+            // Density sign is wrong for this latch: cave air is positive, so flying
+            // through a chamber cleared CameraBelowCrust and dropped cave LOD/budgets.
+            // Use radial depth under the local crust instead (hysteresis keeps the latch).
+            float worldScale = MathF.Max(1e-4f, GetWorldRadiusScale());
+            float radial = (cameraPos - GetWorldCenter()).Length();
+            float surfaceWorld = _config.Radius * worldScale;
+            if (TryGetSphereDirectionAtWorldPos(cameraPos, out var dir))
+                surfaceWorld = SampleLocalCrustRadius(dir) * worldScale;
+
+            // Enter a few metres under the crust. Leave as soon as the eye is near
+            // the surface again — requiring "above + 8 m" kept the latch stuck while
+            // walking on the ground, so digs stayed on the density/tunnel path.
+            float enterMargin = MathF.Max(2.5f, 3f * worldScale);
+            float depthUnder = surfaceWorld - radial;
+            if (depthUnder > enterMargin)
+                belowCrust = true;
+            else if (depthUnder < 1.0f)
+                belowCrust = false;
         }
         else if (!_config.EnableCaves)
         {
@@ -1740,12 +1944,15 @@ public sealed class PlanetTerrain : Behavior
             _config.MaxMeshAppliesPerUpdate = 12;
         }
 
-        _config.VolumetricMaxCellSize = 3.5f;
-        if (cameraInside && play)
-            _config.VolumetricMaxCellSize = 11f;
+        // 3.5 m only meshed caves on the finest leaves under the camera, so a
+        // normal Scene view (and most of the crust) stayed a solid shell.
+        _config.VolumetricMaxCellSize = _config.EnableCaves ? 48f : 3.5f;
+        if (cameraInside && play && _config.EnableCaves)
+            _config.VolumetricMaxCellSize = 48f;
         if (cameraInside && !play)
         {
-            _config.VolumetricMaxCellSize = 11f;
+            if (_config.EnableCaves)
+                _config.VolumetricMaxCellSize = 64f;
             _config.MaxLodDepth = Math.Max(_config.MaxLodDepth, 6);
             _config.MaxActiveChunks = Math.Max(_config.MaxActiveChunks, 200);
             _config.MaxLeafNodes = Math.Max(_config.MaxLeafNodes, 200);
@@ -1844,24 +2051,139 @@ public sealed class PlanetTerrain : Behavior
     /// <summary>Same as heightfield pick, then density for caves.</summary>
     public bool Raycast(SN.Vector3 worldOrigin, SN.Vector3 worldDirection, float maxDistance, out PlanetDensityHit hit)
     {
-        if (RaycastHeightfield(worldOrigin, worldDirection, maxDistance, out hit))
+        if (RaycastHeightfield(worldOrigin, worldDirection, maxDistance, out hit)
+            && !ShellHitIsTunnelled(hit, worldDirection))
             return true;
         return RaycastDensity(worldOrigin, worldDirection, maxDistance, out hit);
+    }
+
+    /// <summary>
+    /// True when a height-cubemap hit lands on shell that a tunnel stroke has opened:
+    /// the point just behind the hit is dig air. The heightfield never carries tunnels,
+    /// so without this a pick looking into a bore would keep hitting the mouth.
+    /// </summary>
+    bool ShellHitIsTunnelled(in PlanetDensityHit hit, SN.Vector3 worldDirection)
+    {
+        if (_voxelEditStore == null)
+            return false;
+        float lenSq = worldDirection.LengthSquared();
+        if (lenSq < 1e-12f)
+            return false;
+        var behind = WorldToLocal(hit.Point + worldDirection / MathF.Sqrt(lenSq) * 0.6f);
+        if (!_voxelEditStore.OverlapsSphere(behind, 0.1f))
+            return false;
+        var sampler = CreateDensitySampler();
+        return sampler != null && sampler.SampleDensity(behind) > 0.05f;
     }
 
     /// <summary>
     /// Play-mode and editor pick against the visible height cubemap.
     /// </summary>
     public bool RaycastPaintSurface(SN.Vector3 worldOrigin, SN.Vector3 worldDirection, float maxDistance, out PlanetDensityHit hit)
+        => RaycastDigTarget(worldOrigin, worldDirection, maxDistance, out hit);
+
+    /// <summary>
+    /// Dig pick. Inside pits / under crust prefers density hits so wall digs land on
+    /// the rock face — crust projection would snap sideways looks onto the pit floor.
+    /// </summary>
+    public bool RaycastDigTarget(
+        SN.Vector3 worldOrigin,
+        SN.Vector3 worldDirection,
+        float maxDistance,
+        out PlanetDensityHit hit)
     {
+        hit = default;
+        bool inPit = false;
+        if (TryGetSphereDirectionAtWorldPos(worldOrigin, out var eyeDir))
+        {
+            float undug = SampleUndugLocalCrustRadius(eyeDir);
+            float eyeLocalR = WorldToLocal(worldOrigin).Length();
+            // Radial depth only — CameraBelowCrust lag must not force density picks
+            // while standing on the open crust (that made digs look like grass-only).
+            inPit = undug - eyeLocalR > 1.25f;
+        }
+
+        if (inPit)
+        {
+            if (RaycastDensityGameplay(worldOrigin, worldDirection, maxDistance, out hit))
+                return true;
+            if (SpherecastGameplay(worldOrigin, worldDirection, 0.2f, maxDistance, out hit))
+                return true;
+        }
+
         if (RaycastHeightfield(worldOrigin, worldDirection, maxDistance, out hit))
+        {
+            // Looking into a tunnel mouth: the shell there is gone, dig the bore end.
+            if (ShellHitIsTunnelled(hit, worldDirection))
+                return RaycastDensityGameplay(worldOrigin, worldDirection, maxDistance, out hit);
+            return true;
+        }
+
+        // Open surface only: projection helps grazing angles. Inside pits it forces dig-down.
+        if (!inPit && TryRaycastCrustProjection(worldOrigin, worldDirection, maxDistance, out hit))
             return true;
 
-        if (_config != null && _config.CameraBelowCrust)
+        if (inPit)
             return RaycastDensityGameplay(worldOrigin, worldDirection, maxDistance, out hit);
 
-        hit = default;
         return false;
+    }
+
+    /// <summary>
+    /// Short-range dig pick: project samples along the look ray onto the edited crust.
+    /// Handles walls and shallow grazing angles the radial heightfield march misses.
+    /// </summary>
+    public bool TryRaycastCrustProjection(
+        SN.Vector3 worldOrigin,
+        SN.Vector3 worldDirection,
+        float maxDistance,
+        out PlanetDensityHit hit)
+    {
+        hit = default;
+        float dirLenSq = worldDirection.LengthSquared();
+        if (dirLenSq < 1e-12f || _config == null)
+            return false;
+
+        var look = worldDirection / MathF.Sqrt(dirLenSq);
+        float maxDist = MathF.Max(0.5f, maxDistance);
+        var center = GetWorldCenter();
+        float bestScore = float.PositiveInfinity;
+        PlanetDensityHit best = default;
+
+        for (float t = 0.2f; t <= maxDist; t += 0.2f)
+        {
+            var probe = worldOrigin + look * t;
+            var off = probe - center;
+            float len = off.Length();
+            if (len < 1e-4f) continue;
+            var dir = off / len;
+            float crustLocal = SampleLocalCrustRadius(dir);
+            var crustPt = LocalToWorld(dir * crustLocal);
+            var toHit = crustPt - worldOrigin;
+            float dist = toHit.Length();
+            if (dist < 0.15f || dist > maxDist + 1.25f) continue;
+            var toDir = toHit / dist;
+            float aim = SN.Vector3.Dot(toDir, look);
+            if (aim < 0.2f) continue;
+            float lateral = (crustPt - probe).Length();
+            if (lateral > MathF.Max(3.5f, t * 0.85f)) continue;
+            // Prefer hits close to the look ray and near the player.
+            float score = dist * 0.65f + lateral * 1.1f + (1f - aim) * 3f;
+            if (score >= bestScore) continue;
+            bestScore = score;
+            best = new PlanetDensityHit
+            {
+                Point = crustPt,
+                Normal = dir,
+                Distance = dist,
+                StartedInside = false
+            };
+        }
+
+        if (bestScore >= float.PositiveInfinity)
+            return false;
+        hit = best;
+        return true;
     }
 
     /// <summary>
@@ -2167,6 +2489,25 @@ public sealed class PlanetTerrain : Behavior
             if (asset.HeightDeltaSparse.Length > 0)
                 asset.MaxRadius = MathF.Max(asset.MaxRadius, _surfaceCubemap.TexelMeters(_config?.Radius ?? Radius) * 3f);
         }
+        if (SceneService.PlayMode)
+        {
+            // Mining saves at the end of every stroke; the file write (50–90 ms) was a
+            // visible hitch. The asset is already a snapshot, so write it off-thread,
+            // one at a time, latest wins.
+            string path = PlanetAssetPath;
+            string rel = sidecarRel;
+            _ = Task.Run(() =>
+            {
+                lock (s_voxelSaveGate)
+                {
+                    if (!PlanetAssetIO.TrySaveVoxelEdits(path, asset, out var err, rel)
+                        && !string.IsNullOrWhiteSpace(err))
+                        Log.Info($"[PlanetTerrain] {err}");
+                }
+            });
+            return true;
+        }
+
         if (!PlanetAssetIO.TrySaveVoxelEdits(PlanetAssetPath, asset, out var error, sidecarRel))
         {
             if (!string.IsNullOrWhiteSpace(error))
@@ -2176,6 +2517,8 @@ public sealed class PlanetTerrain : Behavior
 
         return true;
     }
+
+    static readonly object s_voxelSaveGate = new();
 
     /// <summary>Replaces the live edit store from the sidecar next to the <c>.planet</c> (or <paramref name="voxelEditsPath"/>).</summary>
     public bool LoadVoxelEdits(string? voxelEditsPath = null)
@@ -2230,6 +2573,11 @@ public sealed class PlanetTerrain : Behavior
                     : PlanetSurfaceCubemap.DefaultResolution;
                 _surfaceCubemap = new PlanetSurfaceCubemap(res, _config.RecipeHash);
                 ApplyHeightDeltasOntoCubemap(asset, _surfaceCubemap);
+                // The collider reads this scratch through CreateDensitySampler at once;
+                // the mesh generator must see the same digs or the first shells are
+                // undug while the body already stands in the hole.
+                _densitySampler?.SetSurfaceCubemap(_surfaceCubemap);
+                _chunkManager?.SetSurfaceCubemap(_surfaceCubemap);
             }
             return;
         }
@@ -3306,32 +3654,68 @@ public sealed class PlanetTerrain : Behavior
     }
 
     public void DigSphere(SN.Vector3 worldCenter, float radius, float strength = 0f, float falloff = -1f)
+        => DigSphere(worldCenter, radius, strength, falloff, digDirection: default, surfaceNormal: default);
+
+    /// <param name="digDirection">
+    /// World-space dig look direction. Sideways digs (nearly tangent to the crust)
+    /// carve occupancy instead of lowering height columns — height digs only go "down"
+    /// and taper shafts.
+    /// </param>
+    public void DigSphere(
+        SN.Vector3 worldCenter,
+        float radius,
+        float strength,
+        float falloff,
+        SN.Vector3 digDirection)
+        => DigSphere(worldCenter, radius, strength, falloff, digDirection, surfaceNormal: default);
+
+    /// <param name="surfaceNormal">
+    /// Hit normal in planet-local space (<see cref="PlanetDensityHit.Normal"/>).
+    /// Wall faces (normal not radial) dig occupancy tunnels even when the look ray
+    /// still aims somewhat into the planet.
+    /// </param>
+    public void DigSphere(
+        SN.Vector3 worldCenter,
+        float radius,
+        float strength,
+        float falloff,
+        SN.Vector3 digDirection,
+        SN.Vector3 surfaceNormal)
     {
+        float delta = HeightStep(strength);
         if (SceneService.PlayMode)
-            ApplyRoutedSphereEdit(worldCenter, radius, HeightStep(strength), ResolveFalloff(falloff), playMode: true);
+            ApplyRoutedSphereEdit(worldCenter, radius, delta, ResolveFalloff(falloff), playMode: true, digDirection, surfaceNormal);
         else
-            ApplyRoutedSphereEdit(worldCenter, radius, HeightStep(strength), ResolveFalloff(falloff), playMode: false);
+            ApplyRoutedSphereEdit(worldCenter, radius, delta, ResolveFalloff(falloff), playMode: false, digDirection, surfaceNormal);
     }
 
     public void BuildSphere(SN.Vector3 worldCenter, float radius, float strength = 0f, float falloff = -1f)
     {
         if (SceneService.PlayMode)
-            ApplyRoutedSphereEdit(worldCenter, radius, -HeightStep(strength), ResolveFalloff(falloff), playMode: true);
+            ApplyRoutedSphereEdit(worldCenter, radius, -HeightStep(strength), ResolveFalloff(falloff), playMode: true, default, default);
         else
-            ApplyRoutedSphereEdit(worldCenter, radius, -HeightStep(strength), ResolveFalloff(falloff), playMode: false);
+            ApplyRoutedSphereEdit(worldCenter, radius, -HeightStep(strength), ResolveFalloff(falloff), playMode: false, default, default);
     }
 
     /// <summary>
-    /// Surface brushes edit the height cubemap; underground brushes edit crust-band occupancy.
+    /// Play/editor sculpt. Near-surface digs always lower the height cubemap (what the
+    /// player sees). Only clear sideways wall strokes inside a pit go occupancy-only.
     /// </summary>
-    void ApplyRoutedSphereEdit(SN.Vector3 worldCenter, float radius, float densityDelta, float falloff, bool playMode)
+    void ApplyRoutedSphereEdit(
+        SN.Vector3 worldCenter,
+        float radius,
+        float densityDelta,
+        float falloff,
+        bool playMode,
+        SN.Vector3 digDirection,
+        SN.Vector3 surfaceNormal = default)
     {
         if (_chunkManager == null)
             return;
 
         EnsureSurfaceCubemap();
 
-        float r = playMode ? Math.Clamp(radius, 0.2f, 2.5f) : Math.Max(0.05f, radius);
+        float r = playMode ? Math.Clamp(radius, 0.5f, 6f) : Math.Max(0.05f, radius);
         if (NetworkManager.IsActive && NetworkManager.IsClient && StreamSurfaceFromServerWhenClient)
         {
             SendPlanetVoxelEditToServer(worldCenter, r, densityDelta, falloff);
@@ -3341,64 +3725,322 @@ public sealed class PlanetTerrain : Behavior
         var localCenter = WorldToLocal(worldCenter);
         float localRadius = WorldToLocalLength(r);
         float cap = playMode
-            ? MathF.Min(1.5f, MathF.Max(0.35f, localRadius * 0.65f))
+            ? MathF.Min(2.75f, MathF.Max(1.1f, localRadius * 1.6f))
             : MathF.Min(10f, MathF.Max(2.5f, localRadius * 0.45f));
         densityDelta = Math.Clamp(densityDelta, -cap, cap);
         falloff = ResolveFalloff(falloff);
 
         float len = localCenter.Length();
-        var dir = len > 1e-5f ? localCenter / len : SN.Vector3.UnitY;
-        float surfaceR = CreateDensitySampler()?.SampleEditedSurfaceRadius(dir)
-            ?? (_config?.Radius ?? Radius);
-        float caveDepth = MathF.Max(8f, _config != null ? DensityGenerator.MaxCaveDepth(_config) : 280f);
-        // Prefer height-cubemap digs for anything near the outer crust. Cave occupancy
-        // only when clearly below the surface (avoids empty .planetvox from mis-routed hits).
-        float surfaceBand = MathF.Max(MathF.Max(12f, localRadius * 2f), caveDepth * 0.25f);
-        bool deepUnderground = len < surfaceR - surfaceBand;
-
-        if (!deepUnderground && _surfaceCubemap != null)
+        var radial = len > 1e-5f ? localCenter / len : SN.Vector3.UnitY;
+        var sampler = CreateDensitySampler();
+        float surfaceR = sampler?.SampleEditedSurfaceRadius(radial) ?? (_config?.Radius ?? Radius);
+        float digDirLenSq = digDirection.LengthSquared();
+        float radialAim = 1f;
+        SN.Vector3 localLook = default;
+        if (digDirLenSq > 1e-8f)
         {
+            var digDirN = digDirection / MathF.Sqrt(digDirLenSq);
+            localLook = WorldToLocal(worldCenter + digDirN) - localCenter;
+            float ld = localLook.Length();
+            if (ld > 1e-6f)
+            {
+                localLook /= ld;
+                radialAim = MathF.Abs(SN.Vector3.Dot(localLook, radial));
+            }
+        }
+
+        float normalRadial = 1f;
+        float normalLenSq = surfaceNormal.LengthSquared();
+        if (normalLenSq > 1e-8f)
+        {
+            var localN = surfaceNormal / MathF.Sqrt(normalLenSq);
+            normalRadial = MathF.Abs(SN.Vector3.Dot(localN, radial));
+        }
+
+        // The visible shell often sits a few metres under the cubemap radius.
+        // A hit on flat ground is still the top layer, not an underground tunnel.
+        bool nearTop = len >= surfaceR - 8f;
+        bool aimingDown = radialAim >= 0.48f;
+        bool wallNormal = normalLenSq > 1e-8f && normalRadial < 0.7f;
+        bool wallGrad = false;
+        if (!aimingDown && nearTop && sampler != null && digDirLenSq > 1e-8f)
+        {
+            var probe = localCenter + localLook * 0.55f;
+            var grad = sampler.SampleDensityGradient(probe);
+            if (grad.LengthSquared() > 1e-8f && MathF.Abs(SN.Vector3.Dot(grad, radial)) < 0.7f)
+                wallGrad = true;
+        }
+        // Looking down on the ground lowers the surface. A real wall normal, or a
+        // sideways look, still carves into the face.
+        bool wallDig = densityDelta > 0f && !aimingDown && (wallNormal || wallGrad || !nearTop);
+        if (wallNormal && radialAim < 0.8f && densityDelta > 0f)
+            wallDig = true;
+        bool heightDig = !wallDig && nearTop && _surfaceCubemap != null;
+
+        if (_surfaceCubemap == null && _config != null)
+        {
+            _surfaceCubemap = new PlanetSurfaceCubemap(
+                PlanetSurfaceCubemap.DefaultResolution, _config.RecipeHash);
+            _densitySampler?.SetSurfaceCubemap(_surfaceCubemap);
+            _chunkManager.SetSurfaceCubemap(_surfaceCubemap);
+            heightDig = !wallDig && nearTop;
+        }
+
+        _voxelEditStore ??= new PlanetVoxelEditStore();
+
+        if (heightDig && _surfaceCubemap != null)
+        {
+            // Working dig-down / surface path — always lower the heightfield.
             float texel = _surfaceCubemap.TexelMeters(surfaceR);
-            // Play strokes stay close to the requested brush; editor keeps a stronger floor
-            // so scene-view sculpt still reads on large planets.
-            float brushR = MathF.Max(localRadius, texel * (playMode ? 1.25f : 5.5f));
+            // Wide enough that the player fits in the bowl before the floor drops.
+            float brushR = MathF.Max(localRadius, texel * (playMode ? 1.5f : 5.5f));
+            if (playMode)
+                brushR = MathF.Max(brushR, 3.6f);
             float minVisible = playMode
-                ? Math.Clamp(localRadius * 0.45f, 0.12f, 0.45f)
+                ? 1.15f
                 : MathF.Max(5f, texel * 1.5f);
-            float stepMag = playMode
-                ? Math.Clamp(MathF.Abs(densityDelta), 0.08f, MathF.Max(minVisible, MathF.Abs(densityDelta)))
-                : MathF.Max(MathF.Abs(densityDelta), minVisible);
+            float stepMag = MathF.Max(MathF.Abs(densityDelta), minVisible);
+            if (playMode)
+                stepMag = MathF.Min(1.6f, stepMag);
             float step = stepMag * MathF.Sign(densityDelta == 0f ? 1f : densityDelta);
 
-            _surfaceCubemap.ApplyHeightBrush(localCenter, brushR, step, falloff);
-            // Keep mesher/sampler on the same cubemap instance as digs just wrote.
+            // Edit the top of the column. A hit that landed under the shell was
+            // carving a pocket and leaving the surface in place.
+            var topCenter = radial * surfaceR;
+            // Looking sideways at a slope: only lower the ground in front of the
+            // pick, so the pit grows toward the crosshair and the floor behind
+            // the player stays put.
+            var aheadTangent = SN.Vector3.Zero;
+            if (playMode && !aimingDown && localLook.LengthSquared() > 0.5f)
+            {
+                var t = localLook - radial * SN.Vector3.Dot(localLook, radial);
+                float tl = t.Length();
+                if (tl > 1e-4f)
+                    aheadTangent = t / tl;
+            }
+            long tDig0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            _surfaceCubemap.ApplyHeightBrush(topCenter, brushR, step, falloff, aheadTangent);
             _chunkManager.SetSurfaceCubemap(_surfaceCubemap);
-            float invalidateR = brushR + MathF.Max(2f, MathF.Abs(step));
-            // Do not ClearMeshCache() per stroke — that rebuilt the whole planet and
-            // was the PlanetTool spike. Dirty + remesh only overlapping leaves.
-            _chunkManager.ApplyPlayModeEditVisual(localCenter, invalidateR);
+            double tBrush = System.Diagnostics.Stopwatch.GetElapsedTime(tDig0).TotalMilliseconds;
+
+            // Height digs stay on the cubemap. An air sphere here sat under the new
+            // floor and dropped the body into the tunnel/swim path.
+            // Cover the whole texel footprint: a preview narrower than the brush left
+            // the rim verts up while the collider dropped (head through the ground).
+            float invalidateR = _surfaceCubemap.EffectiveBrushRadius(brushR, surfaceR) + MathF.Max(2f, MathF.Abs(step));
+            if (playMode)
+                _chunkManager.ApplyPlayDigPreview(topCenter, invalidateR);
+            else
+                _chunkManager.DirtyLeavesNear(topCenter, invalidateR);
+            double tPreview = System.Diagnostics.Stopwatch.GetElapsedTime(tDig0).TotalMilliseconds;
             NotifyVegetationSurfaceEdit(worldCenter, LocalToWorldLength(invalidateR));
+            double tVeg = System.Diagnostics.Stopwatch.GetElapsedTime(tDig0).TotalMilliseconds;
+            LastDigTiming = $"brush={tBrush:F1} preview={tPreview - tBrush:F1} [{_chunkManager.LastPreviewTiming}] veg={tVeg - tPreview:F1}";
+
+            // Digging down onto a natural cave: once the new floor sits on cave air,
+            // open the shell there so the body drops into the cave instead of
+            // standing on a thin heightfield skin over a void.
+            if (step > 0f && sampler != null && _config != null && _config.EnableCaves)
+            {
+                float floorR = sampler.SampleEditedSurfaceRadius(radial);
+                var probe = radial * (floorR - 1.6f);
+                // Natural cave air only. Counting dig air here let every stroke
+                // near an earlier tunnel add another pocket under the floor, so
+                // digging down turned into hollowing out the ground.
+                float natural = sampler.SampleDensity(probe) - _voxelEditStore.SampleDensityDelta(probe);
+                var mouth = radial * (floorR - 0.6f);
+                if (natural > 0.15f && !_voxelEditStore.OverlapsShellMouth(mouth, 0.5f))
+                {
+                    float holeR = MathF.Max(1.8f, MathF.Min(localRadius, 2.6f));
+                    _voxelEditStore.AddSphere(mouth, holeR, cap, falloff, opensShell: true);
+                    float holeInvalidate = holeR * 2f + 1.5f;
+                    if (playMode)
+                        _chunkManager.ApplyPlayWallDig(mouth, 1.65f, mouth, holeInvalidate);
+                    else
+                        _chunkManager.DirtyLeavesNear(mouth, holeInvalidate);
+                }
+                LastDigTiming += $" cave={System.Diagnostics.Stopwatch.GetElapsedTime(tDig0).TotalMilliseconds - tVeg:F1}";
+            }
+        }
+        else if (densityDelta > 0f)
+        {
+            // Wall / underground: air along the look direction. Do not lower height
+            // (that trenches the column open to the sky).
+            float deepR = playMode
+                ? MathF.Max(MathF.Max(localRadius * 1.35f, 2.2f), MathF.Abs(densityDelta) + 1.2f)
+                : MathF.Max(localRadius, MathF.Abs(densityDelta) + 0.5f);
+            var look = SN.Vector3.Zero;
+            if (digDirLenSq > 1e-8f)
+            {
+                var digDirN = digDirection / MathF.Sqrt(digDirLenSq);
+                var localDig = WorldToLocal(worldCenter + digDirN) - localCenter;
+                float ld = localDig.Length();
+                if (ld > 1e-6f)
+                    look = localDig / ld;
+            }
+
+            // A shallow wall (pit side, hill slope) is pushed back by lowering the
+            // columns in front of the pick down to the pick height. Carving air
+            // behind it left the wall standing with a hidden pocket inside. Only a
+            // tall rock face, where the roof would survive, becomes a tunnel.
+            if (_surfaceCubemap != null && sampler != null && look.LengthSquared() > 0.5f)
+            {
+                var ahead = look - radial * SN.Vector3.Dot(look, radial);
+                float al = ahead.Length();
+                if (al > 1e-4f)
+                {
+                    ahead /= al;
+                    float texel = _surfaceCubemap.TexelMeters(surfaceR);
+                    float pushR = MathF.Max(localRadius, texel * 3f);
+                    // Rock above the pick a couple of metres into the wall. A pit side
+                    // or hillside is terraced back at the crosshair; only a face with
+                    // a real roof's worth of rock above it becomes a tunnel.
+                    var aheadDir = SN.Vector3.Normalize(localCenter + ahead * 2.5f);
+                    float aheadSurface = sampler.SampleEditedSurfaceRadius(aheadDir);
+                    float roofAbove = aheadSurface - len;
+                    float tallWall = playMode ? 9f : MathF.Max(6f, texel * 2f);
+                    // Ground ahead lower than the pick (aiming at your own pit's near
+                    // slope from the rim) is not a wall either — still a surface dig.
+                    if (roofAbove < tallWall)
+                    {
+                        // Cut the wall ahead down to the floor behind the pick (where the
+                        // player stands). A fixed 2 m skim moved a steep pit side back by
+                        // only ~0.3 m per stroke, so sideways digging barely did anything.
+                        var behindDir = SN.Vector3.Normalize(localCenter - ahead * 2.5f);
+                        float floorR = sampler.SampleEditedSurfaceRadius(behindDir);
+                        float wallAboveFloor = aheadSurface - floorR;
+                        float stepMag = Math.Clamp(MathF.Max(roofAbove + 0.4f, wallAboveFloor), 1f, playMode ? 8f : cap);
+                        // Centred on the pick column, applied only in front of it.
+                        var pushCenter = radial * surfaceR;
+                        _surfaceCubemap.ApplyHeightBrush(pushCenter, pushR, stepMag, falloff, ahead);
+                        _chunkManager.SetSurfaceCubemap(_surfaceCubemap);
+                        float pushInvalidate = _surfaceCubemap.EffectiveBrushRadius(pushR, surfaceR) + MathF.Max(2f, stepMag);
+                        if (playMode)
+                            _chunkManager.ApplyPlayDigPreview(pushCenter, pushInvalidate);
+                        else
+                            _chunkManager.DirtyLeavesNear(pushCenter, pushInvalidate);
+                        NotifyVegetationSurfaceEdit(worldCenter, LocalToWorldLength(pushInvalidate));
+                        LastDigTiming = $"wall=terrace roofAbove={roofAbove:F1} wallAboveFloor={wallAboveFloor:F1} step={stepMag:F1} pushR={pushR:F1}";
+                        goto Broadcast;
+                    }
+                }
+            }
+
+            // Two bites into the face. Only the one on the wall opens the shell,
+            // so the roof of the tunnel stays closed and you don't fall through.
+            var carveCenter = localCenter;
+            var probeIn = look.LengthSquared() > 0.5f ? localCenter + look * 1.5f : localCenter;
+            float densBefore = sampler?.SampleDensity(probeIn) ?? float.NaN;
+            int stamps = playMode ? 2 : 1;
+            // Occupancy density is metres below the local surface, and edits add to it.
+            // A stroke-sized delta (~2) cannot open rock that sits 5–10 m under the
+            // roof, so each bore stamp is sized from the rock depth at its centre and
+            // uses a flat weight: everything inside the bore becomes air, the roof
+            // (outside the bore) stays solid.
+            float boreR = deepR;
+            var boreCenter = localCenter;
+            float boreDelta = densityDelta;
+            float boreFalloff = falloff;
+            for (int s = 0; s < stamps; s++)
+            {
+                var stamp = look.LengthSquared() > 0.5f
+                    ? boreCenter + look * (boreR * (0.3f + s * 0.75f))
+                    : boreCenter;
+                float stampDelta = densityDelta;
+                float stampFalloff = falloff;
+                if (sampler != null)
+                {
+                    float stampLen = stamp.Length();
+                    float localSurface = sampler.SampleEditedSurfaceRadius(stamp / MathF.Max(1e-5f, stampLen));
+                    float rockDepth = MathF.Max(0f, localSurface - stampLen);
+                    stampDelta = MathF.Max(densityDelta, rockDepth + boreR + 1.5f);
+                    stampFalloff = 0f;
+                }
+                _voxelEditStore.AddSphere(stamp, boreR, stampDelta, stampFalloff, opensShell: s == 0);
+                carveCenter = stamp;
+                boreDelta = stampDelta;
+                boreFalloff = stampFalloff;
+            }
+            float invalidateR = boreR * 2f + 1.5f;
+            if (playMode)
+                _chunkManager.ApplyPlayWallDig(localCenter, MathF.Max(1.6f, boreR * 0.8f), carveCenter, invalidateR);
+            else
+                _chunkManager.DirtyLeavesNear(carveCenter, invalidateR);
+            NotifyVegetationSurfaceEdit(worldCenter, LocalToWorldLength(invalidateR));
+            float densAfter = sampler?.SampleDensity(probeIn) ?? float.NaN;
+            LastDigTiming = $"wall=tunnel boreR={boreR:F2} delta={boreDelta:F2} falloff={boreFalloff:F2} stamps={stamps} density@1.5m {densBefore:F2}->{densAfter:F2}";
         }
         else
         {
-            // Cave digs: apply to the edit store immediately (do not leave strokes stuck in a queue).
-            _voxelEditStore ??= new PlanetVoxelEditStore();
             _voxelEditStore.AddSphere(localCenter, localRadius, densityDelta, falloff);
             float invalidateR = localRadius + MathF.Max(0.75f, MathF.Abs(densityDelta));
             if (playMode)
                 _chunkManager.ApplyPlayModeEditVisual(localCenter, invalidateR);
             else
                 _chunkManager.DirtyLeavesNear(localCenter, invalidateR);
-            // Near-surface cave punches can leave floating grass — clear the cone.
-            if (!deepUnderground)
-                NotifyVegetationSurfaceEdit(worldCenter, LocalToWorldLength(invalidateR));
+            NotifyVegetationSurfaceEdit(worldCenter, LocalToWorldLength(invalidateR));
         }
 
+    Broadcast:
         if (NetworkManager.IsActive && NetworkManager.IsServer)
         {
-            float invalidateR = r + MathF.Max(0.5f, MathF.Abs(densityDelta));
-            BroadcastPlanetInvalidateClients(GetPlanetNetworkId(), worldCenter, invalidateR);
+            float netInvalidateR = r + MathF.Max(0.5f, MathF.Abs(densityDelta));
+            BroadcastPlanetInvalidateClients(GetPlanetNetworkId(), worldCenter, netInvalidateR);
         }
+    }
+
+    /// <summary>Tunnel mouth overlaps this planet-local sphere. Used to draw cave meshes at the entrance.</summary>
+    public bool ShellMouthOverlapsLocal(SN.Vector3 localCenter, float localRadius)
+        => _voxelEditStore != null && _voxelEditStore.OverlapsShellMouth(localCenter, localRadius);
+
+    /// <summary>True when <paramref name="worldPos"/> is inside a dug tunnel mouth, under the roof.</summary>
+    public bool ContainsTunnelAir(SN.Vector3 worldPos)
+    {
+        if (_voxelEditStore == null)
+            return false;
+        var local = WorldToLocal(worldPos);
+        float len = local.Length();
+        if (len < 1f)
+            return false;
+        var sampler = CreateDensitySampler();
+        if (sampler == null)
+            return false;
+        var dir = local / len;
+        float surface = sampler.SampleEditedSurfaceRadius(dir);
+        // At a tunnel mouth the body is just under the roof. Away from any mouth it
+        // must be clearly under the shell (fell into a cave); a body standing on
+        // the shell over a cave is never "in" it. Open pits are height digs and sit
+        // above this surface, so they never count.
+        bool nearMouth = _voxelEditStore.OverlapsShellMouth(local, 0.45f);
+        float margin = nearMouth ? 0.35f : 2f;
+        if (len > surface - margin)
+            return false;
+        return sampler.SampleDensity(local) > 0.08f;
+    }
+
+    /// <summary>True when <paramref name="worldPos"/> is at least <paramref name="margin"/> under the edited shell.</summary>
+    public bool IsUnderShell(SN.Vector3 worldPos, float margin)
+    {
+        var local = WorldToLocal(worldPos);
+        float len = local.Length();
+        if (len < 1f)
+            return false;
+        var sampler = CreateDensitySampler();
+        if (sampler == null)
+            return false;
+        float surface = sampler.SampleEditedSurfaceRadius(local / len);
+        return len < surface - MathF.Max(0f, margin);
+    }
+
+    /// <summary>A walk step that would enter dug air under the roof.</summary>
+    public bool StepEntersTunnel(SN.Vector3 fromWorld, SN.Vector3 toWorld)
+    {
+        if (ContainsTunnelAir(toWorld))
+            return true;
+        // Along the step only. A probe toward the planet center falls through the
+        // roof of any cave you walk over.
+        var mid = (fromWorld + toWorld) * 0.5f;
+        return ContainsTunnelAir(mid);
     }
 
     void NotifyVegetationSurfaceEdit(SN.Vector3 worldCenter, float worldRadius)
@@ -3414,7 +4056,9 @@ public sealed class PlanetTerrain : Behavior
     /// <summary>Bake height+splat cubemap on demand so digs never no-op when bake was skipped.</summary>
     void EnsureSurfaceCubemap()
     {
-        if (_surfaceCubemap != null || _config == null || _biomeMap == null)
+        if (_config == null || _biomeMap == null)
+            return;
+        if (_surfaceCubemap != null)
             return;
 
         // Bake still running — keep a scratch for HeightDelta only. HasBaseHeights
@@ -3430,8 +4074,16 @@ public sealed class PlanetTerrain : Behavior
 
         if (_noiseCache == null)
             RebuildPhysicsNoise();
-        if (_surfaceCubemap != null || _noiseCache == null || SurfaceBakePending)
+        if (_surfaceCubemap != null || SurfaceBakePending)
             return;
+        if (_noiseCache == null)
+        {
+            _surfaceCubemap = new PlanetSurfaceCubemap(
+                PlanetSurfaceCubemap.DefaultResolution, _config.RecipeHash);
+            _densitySampler?.SetSurfaceCubemap(_surfaceCubemap);
+            _chunkManager?.SetSurfaceCubemap(_surfaceCubemap);
+            return;
+        }
         BakeSurfaceCubemapSync();
     }
 
@@ -3439,7 +4091,7 @@ public sealed class PlanetTerrain : Behavior
     /// Play-mode sculpting: store stroke and queue async remesh (never block the UI thread).
     /// </summary>
     void ApplyPlayModeSphereEdit(SN.Vector3 worldCenter, float radius, float densityDelta, float falloff)
-        => ApplyRoutedSphereEdit(worldCenter, radius, densityDelta, falloff, playMode: true);
+        => ApplyRoutedSphereEdit(worldCenter, radius, densityDelta, falloff, playMode: true, default);
 
     /// <summary>Pull the crust toward the average nearby surface radius.</summary>
     public void SmoothSphere(SN.Vector3 worldCenter, float radius, float strength = 0f, float falloff = -1f)
@@ -3479,7 +4131,7 @@ public sealed class PlanetTerrain : Behavior
     float HeightStep(float strength)
     {
         float s = strength <= 0f ? DefaultManipulationStrength : MathF.Abs(strength);
-        return Math.Clamp(s, 0.25f, 10f);
+        return Math.Clamp(s, 0.5f, 10f);
     }
 
     static float SampleNeighborhoodRadius(PlanetDensitySampler sampler, SN.Vector3 localCenter, float localRadius)
@@ -3547,7 +4199,7 @@ public sealed class PlanetTerrain : Behavior
     }
 
     void QueueSphereEdit(SN.Vector3 worldCenter, float radius, float densityDelta, float falloff)
-        => ApplyRoutedSphereEdit(worldCenter, radius, densityDelta, falloff, playMode: false);
+        => ApplyRoutedSphereEdit(worldCenter, radius, densityDelta, falloff, playMode: false, default);
 
     void SendPlanetVoxelEditToServer(SN.Vector3 worldCenter, float radius, float densityDelta, float falloff)
     {

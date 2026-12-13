@@ -355,12 +355,28 @@ namespace Game_Engine.Core.Component
 
         void UpdateSurfaceMode(PlanetTerrain planet, SN.Vector3 pos, float crustR)
         {
-            float dist = (pos - _planetCenter).Length();
+            // Only the body itself, not a probe through the roof. Probing downward
+            // dropped you into a cave you were standing on and stuck the collider.
+            if (planet.ContainsTunnelAir(pos))
+            {
+                _surfaceMode = false;
+                return;
+            }
+            // Already walking a cave under the roof: do not snap back to the shell
+            // just because the cave floor is within the surface-enter slack.
+            if (!_surfaceMode && planet.IsUnderShell(pos, 1f))
+                return;
+
+            var radial = pos - _planetCenter;
+            float dist = radial.Length();
             bool belowCrust = planet.Config != null && planet.Config.CameraBelowCrust;
             // Cave-LOD latch must not force density walking while the body is on the shell.
             if (belowCrust && dist >= crustR - Rigidbody.PlanetSurfaceEnterSlack)
                 belowCrust = false;
             Rigidbody.RefreshPlanetSurfaceMode(ref _surfaceMode, dist, crustR, belowCrust);
+            // Stay in surface mode. The stand radius itself is the cave floor when
+            // this column is a shaft, so the body is placed on that floor. Leaving
+            // surface mode here made the density ray hit the solid lid and stop the drop.
         }
 
         float GetNeighborhoodRadius(PlanetTerrain planet, SN.Vector3 sphereDir)
@@ -467,12 +483,26 @@ namespace Game_Engine.Core.Component
             {
                 wish = SN.Vector3.Normalize(wish);
                 float altBefore = (pos - center).Length();
-                pos += wish * speed * dt;
-                var toNew = pos - center;
-                float newDist = toNew.Length();
-                if (newDist > 1e-6f)
-                    pos = center + (toNew / newDist) * altBefore;
-                up = SN.Vector3.Normalize(pos - center);
+                var stepped = pos + wish * speed * dt;
+                // Shell walking is glued to one radius. A step into dug air keeps
+                // the real move so the body can enter a side tunnel.
+                bool intoTunnel = _surfaceMode && planet.StepEntersTunnel(pos, stepped);
+                if (_surfaceMode && !intoTunnel)
+                {
+                    var toNew = stepped - center;
+                    float newDist = toNew.Length();
+                    if (newDist > 1e-6f)
+                        pos = center + (toNew / newDist) * altBefore;
+                }
+                else
+                {
+                    pos = stepped;
+                    if (intoTunnel)
+                        _surfaceMode = false;
+                }
+                var radialUp = pos - center;
+                if (radialUp.LengthSquared() > 1e-8f)
+                    up = SN.Vector3.Normalize(radialUp);
             }
 
             float crustR = SampleCollisionRadiusCached(planet, up);
@@ -481,6 +511,15 @@ namespace Game_Engine.Core.Component
             bool densityHit = false;
             bool onContact = false;
             var standNormal = up;
+
+            // The stand under the body fell away by more than a step (dig mouth opened
+            // onto a cave): drop instead of teleporting onto the cave floor.
+            if (_surfaceMode && !_airborne
+                && (pos - center).Length() - (crustR + capsuleH) > 2.5f)
+            {
+                _airborne = true;
+                _verticalVel = 0f;
+            }
 
             if (_surfaceMode && !_airborne)
             {
@@ -606,7 +645,13 @@ namespace Game_Engine.Core.Component
             }
 
             if (_surfaceMode && !_airborne && onContact)
+            {
+                // A cave mouth is a real drop, not a mesh seam. The 2 m ease cap
+                // was holding the body on the deleted roof.
+                if (_easeValid && crustR < _easeCrustR - 3f)
+                    ResetStandEase();
                 EaseStandHeight(planet, ref pos, up, crustR, dt);
+            }
             else
                 ResetStandEase();
 

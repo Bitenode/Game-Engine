@@ -16,6 +16,7 @@ Core goals:
 - Stream chunks around the camera with bounded runtime cost and parent-hold LOD
 - Author biome rules visually with the Biome Graph editor
 - Query **heightfield + crust-band occupancy** for meshing, picking, and cave-aware contact
+- **Play digs** route to height lowerings, pit **terraces**, or roofed **tunnels** with same-frame shell preview and `.planetvox` persistence
 - Keep movement and camera behavior stable on curved surfaces (gravity still radial)
 
 ---
@@ -74,6 +75,7 @@ Core goals:
 - On **scene load**, surface cubemap bake runs **async** on a background thread (`ScheduleSurfaceBakeAsync` via `EditorJobs`) so the UI stays responsive; `SurfaceBakePending` is true until the bake finishes and remeshes apply. Until then, chunk shells and brushes use **live graph heights** (`PlanetSurfaceUtility.SampleHeight`) — not zero-height placeholder data
 - If you sculpt while the bake is still pending, a **scratch** `PlanetSurfaceCubemap` may be created with `HasBaseHeights = false`. It stores **HeightDelta only**; meshing and shading keep using live graph heights plus those deltas until the real bake lands
 - When the async bake completes, `ApplySurfaceBakeResult` copies **current** dig deltas from the live/scratch cubemap into the baked result before swapping, then invalidates stale remesh jobs and requests a full shell rebuild
+- **Bake cache:** completed cubemap + climate atlas bakes can be loaded from `Library/Cache/PlanetBake/*.surfbake` (`PlanetBakeCacheIO`, keyed by recipe hash / seed / radius / resolution). Dig overlays are **not** in the cache — they still load from `.planetvox`
 - Scene load sets `SceneService.DeferPlanetVegetationImport` so heavy vegetation import waits until after the scene replace
 - Updates chunk streaming on interval and movement threshold (not every frame)
 - Tracks effective world radius from transform scale so LOD, water, and physics stay in sync on scaled planets
@@ -86,25 +88,55 @@ Core goals:
 | `SampleSurfaceRadius(dir)` | Edited height cubemap (+ water carve) × world scale — **no density iso march** |
 | `SampleHeightfieldRadius(dir)` | Same as `SampleSurfaceRadius` |
 | `SampleCollisionRadius(dir)` | Prefer StandRadiusGrid on the visible shell; fallback to heightfield |
-| `RaycastDensity(...)` / `Spherecast(...)` | Height-cubemap march first (`RaycastHeightfield`); density/cave march only when clearly underground |
-| `Raycast(...)` / `RaycastPaintSurface(...)` | Same heightfield-first pick used by Scene View brushes and **PlanetTool** (Game View screen ray) |
-| `DigSphere` / `BuildSphere` | Near surface → height deltas; underground → cave-band occupancy edits |
+| `RaycastDensity(...)` / `Spherecast(...)` | Marches the volumetric field (crust-band occupancy + edits). **Gameplay** quality: 32 steps / 4 refine |
+| `RaycastHeightfield(...)` | Radial march against edited height cubemap — fast outer-crust pick |
+| `RaycastDigTarget(...)` / `RaycastPaintSurface(...)` | **Play dig pick:** in pits uses density gameplay first (pit walls); elsewhere heightfield first, then crust projection. Heightfield hits on **tunnel mouths** are skipped when dig air sits just behind the hit (`ShellHitIsTunnelled`) |
+| `Raycast(...)` | Heightfield first unless the hit is a tunnelled mouth; then density |
+| `DigSphere` / `BuildSphere` | Routed in `ApplyRoutedSphereEdit`: dig **down** / top crust → height deltas; shallow **pit walls** → terrace height brush; tall faces → occupancy **tunnels**; deep build → occupancy (see **Dig edits**) |
+| `LastDigTiming` | Read-only diagnostic string from the last play stroke (brush / terrace / tunnel timings) |
 | `SampleStandWorldRadius` / fast player stand | Height cubemap + dig deltas; when a leaf shell mesh exists (including stale meshes waiting on rebuild), prefers that visible radius so drawn peaks have matching stand contact and LOD swaps do not lift the body off hills |
 | `HasWaterMeshAt(dir)` | True when the visible chunk under `dir` generated a water patch (unknown = wet) |
 | `TrySampleBiomeBlend(dir)` | Biome indices/weights from the visible chunk shell vertex nearest `dir` |
 
 ### Dig edits and `.planetvox`
 
-- **Surface mode** (brush center within ~surface − ε): writes into `PlanetSurfaceCubemap.HeightDelta`
-- **Cave mode** (deeper in the crust band): `PlanetVoxelEditStore` sphere strokes (same density convention: + dig / − build)
-- `SaveVoxelEdits()` / `LoadVoxelEdits()` persist sidecar version **3**: preferred **`HeightDeltaSparse`** texel list; optional legacy `HeightDeltaFaces[6]`; cave strokes / baked cells unchanged. v2 dig sign is inverted on load (`Version < 3`)
-- `LoadVoxelEdits()` before the surface cubemap exists: height deltas are parked on a scratch cubemap and reapplied in `ApplySurfaceBakeResult` when the bake completes
-- Legacy v1 sidecars (strokes only): near-surface strokes project onto height deltas; deep interior strokes outside `CaveDepth` are dropped
-- Clients skip persist; the server writes when it owns the asset
+**Density convention:** negative = rock/solid, positive = air. Edits **add** into the sampled field (`PlanetVoxelEditStore` spheres; height brush lowers/raises the cubemap).
+
+**Persistence**
+
+- Sidecar **version 3**: preferred sparse **`HeightDeltaSparse`** texel list for surface sculpt; optional legacy `HeightDeltaFaces[6]`; cave **strokes** and baked cells unchanged
+- v2 dig sign is inverted on load (`Version < 3`)
+- `SaveVoxelEdits()` / `LoadVoxelEdits()` use atomic writes with a rotated **`.bak`** fallback (`AtomicFile`; loader reads main or `.bak` if the primary file is missing)
+- `LoadVoxelEdits()` before the surface cubemap exists: height deltas park on a scratch cubemap and reapply in `ApplySurfaceBakeResult`
+- Legacy v1 sidecars (strokes only): near-surface strokes project onto height deltas; deep strokes outside `CaveDepth` are dropped
+- Network clients skip persist when the server owns the asset
 
 `PlanetDensityHit` fields: `Point`, `Normal`, `Distance`, `StartedInside`.
 
 `ClearVoxelEdits(rebuildNow)` clears cave strokes and height dig deltas; the sidecar updates on the next save.
+
+#### Play-mode dig routing (`ApplyRoutedSphereEdit`)
+
+`DigSphere(worldCenter, radius, strength, falloff, digDirection, surfaceNormal)` and **PlanetTool** pass the **camera look** and **hit normal** so sideways strokes route correctly.
+
+| Route | When | What happens |
+|-------|------|----------------|
+| **Height dig** | Dig air (`densityDelta > 0`), looking **down** or on the top crust (`nearTop`), not classified as a wall | `PlanetSurfaceCubemap.ApplyHeightBrush` on the column top (play step capped ~**1.6 m**/stroke, wide brush ~**3.6 m+**). `ApplyPlayDigPreview` deforms visible shell + stand grid immediately — no underground air sphere (that dropped the body through the floor). Optional **cave mouth** stroke if the new floor sits on **natural** cave air |
+| **Terrace** | Wall dig, rock **roof &lt; ~9 m** above the pick (pit side / hillside) | Height brush **ahead** of the pick, stepped down to the floor behind the player (widens the pit, does not trench to the sky) |
+| **Tunnel** | Wall dig, **≥ ~9 m** roof above the pick | Two occupancy **bore** stamps along `digDirection` with radius ~**2.2–5 m** (play). Stamp delta is sized from local **rock depth** with **flat falloff** so the full bore becomes air while rock outside the sphere stays solid. First stamp may set `opensShell: true` (shell quad drop + live mouth punch up to ~**4 m**) |
+| **Build / fill** | `densityDelta ≤ 0` | Single occupancy sphere + `ApplyPlayModeEditVisual` |
+
+**Wall vs surface:** a stroke is a **wall dig** when digging air, not aiming down, and the hit normal is tangent-ish (`normalRadial < 0.7`) or a density gradient ahead is wall-like — otherwise a shallow pit rim still lowers height instead of carving a pocket behind the wall.
+
+**Tunnel entrance density:** samples within ~**2 m** above the edited shell add positive dig delta so the old wall skin (which would otherwise read density **0**) counts as air for spherecasts, capsule grounding, and gameplay picks.
+
+**Tools should call** `NotifyEdited(eye)` and `RigidbodyPlayer.InvalidateCollisionCache()` after strokes so stand radius and collision caches refresh (**PlanetTool** does both). Custom pickaxes should use `RaycastDigTarget` (not bare `RaycastHeightfield`) inside pits.
+
+#### Visual feedback (play)
+
+- **Down / terrace:** `ApplyPlayDigPreview` — invalidate stale jobs, optional shell deform from cubemap, refresh stand grids, schedule nearby remesh
+- **Tunnel:** `ApplyPlayWallDig` — mouth punch on coarse shell triangles + leaf dirty/remesh around the bore
+- Remesh keys include **height-delta version** + cave edit stamp; per-stroke full mesh-cache clears are avoided
 
 ---
 
@@ -372,7 +404,7 @@ Surface brushes write `PlanetSurfaceCubemap.HeightDelta` and call `ApplyPlayMode
 2. **Preview** — `PlanetShellDeformer` may deform visible shell verts in place for one frame (`SampleMeshSurfaceRadius`: cubemap + digs, no live river carve)
 3. **Remesh** — dirty overlapping leaves and schedule async generation with a play budget (**4–8** nodes)
 
-Underground brushes edit cave-band occupancy via `PlanetVoxelEditStore` instead.
+Sideways play digs on **shallow** walls use the **terrace** height path; **tall** faces use occupancy **tunnels** (`PlanetVoxelEditStore`) with shell mouth punching. Editor underground brushes still use occupancy spheres directly.
 
 After each edit, `NotifyVegetationSurfaceEdit` forwards to `PlanetVegetationSystem.NotifySurfaceEdit` so grass/trees in the brush cone are removed (streaming refills dry land later).
 
@@ -536,7 +568,9 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 | `DensityGenerator.cs` | Crust-band `VoxelChunk` fill; `ComputeInteriorBounds` (CaveDepth) |
 | `PlanetSurfaceCubemap.cs` | Height / HeightDelta / splat faces + sample APIs |
 | `PlanetCubemapBaker.cs` | Bake cubemap + climate atlas from biome graph |
-| `CrustCaveSampler.cs` | Crust-band cave occupancy |
+| `CrustCaveSampler.cs` | Crust-band cave occupancy; dig air through shell skin at tunnel mouths |
+| `PlanetBakeCacheIO.cs` | On-disk surface/climate bake cache (`Library/Cache/PlanetBake`) |
+| `PlanetShellDeformer.cs` | In-place shell preview deform + dig mouth triangle punch |
 | `PlanetMeshGenerator.cs` | Height cubemap shell + optional crust-cave Transvoxel |
 | `PlanetClimateAtlas.cs` | Companion climate LUTs; optional flow-accumulation river bake |
 | `PlanetDensitySampler.cs` | Heightfield + crust-band caves + cave dig overlay |
@@ -548,7 +582,7 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 | `PlanetWater.cs` | Orbit-only uniform sea-level shell (atmosphere proxy mesh) |
 | `PlanetWaterTypes.cs` | `PlanetWaterBody` / `PlanetWaterPath` / `PlanetWaterSurfaceSample` (`Lava = 5`) |
 | `PlanetWaterSampler.cs` | Water table, river/flow carve, dry-only shore sand, ocean/continent/lava rules |
-| `PlanetAssetIO.cs` | `.planet` DTO + `.planetvox` sidecar + path normalization |
+| `PlanetAssetIO.cs` | `.planet` DTO + `.planetvox` sidecar (atomic save, `.bak` load fallback) + path normalization |
 | `PlanetWaterSimulation.cs` | Runtime water simulation state for planet rendering integration |
 | `PlanetWaterVoxelGenerator.cs` | Water-related voxel contribution utilities |
 
@@ -688,7 +722,7 @@ Recommended setup:
 - Tools: **Dig**, **Build**, **Smooth**, **Flatten**, plus **Radius** / **Strength** / **Falloff** sliders
 - Hover shows a ring gizmo on the density surface
 - Left-drag paints; right-drag or **Shift** inverts Dig/Build
-- Picking: camera ray → `PlanetTerrain.Raycast` (height-cubemap march first; cave density only when underground). Hits the visible crust you clicked — not an XZ heightmap and not player-underfoot radial projection
+- Picking: camera ray → `PlanetTerrain.Raycast` (height-cubemap march first unless the hit is a **tunnel mouth**; then density). In Play, **PlanetTool** uses `RaycastDigTarget` (density-first **inside pits** so wall faces are hittable)
 - Dig/Build call `DigSphere` / `BuildSphere`; Smooth/Flatten call `SmoothSphere` / `FlattenSphere`
 - Mouse-up runs `SaveVoxelEdits()` to the `.planetvox` sidecar
 

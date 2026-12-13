@@ -85,24 +85,37 @@ public sealed class PlanetMeshGenerator
         int lodLevel = 0,
         int transitionStride = 0)
     {
+        long tp0 = System.Diagnostics.Stopwatch.GetTimestamp();
         var water = GenerateWaterPatch(face, u0, v0, u1, v1, resolution, transitionMask, transitionStride);
+        long tp1 = System.Diagnostics.Stopwatch.GetTimestamp();
         var shell = GenerateShell(face, u0, v0, u1, v1, resolution, transitionMask, transitionStride);
+        long tp2 = System.Diagnostics.Stopwatch.GetTimestamp();
+        System.Threading.Interlocked.Add(ref PhaseWaterMs, (long)System.Diagnostics.Stopwatch.GetElapsedTime(tp0, tp1).TotalMilliseconds);
+        System.Threading.Interlocked.Add(ref PhaseShellMs, (long)System.Diagnostics.Stopwatch.GetElapsedTime(tp1, tp2).TotalMilliseconds);
 
         TransvoxelMeshData? cave = null;
         VoxelChunk? caveChunk = null;
 #if XBOX_UWP
-        // Surface chunks stay a solid shell. Cave voxels on the crust were the
-        // blocky white patches, and punching the shell there is the walk-through.
-        if (_config.CameraBelowCrust && ShouldGenerateCrustCaves(face, u0, v0, u1, v1, resolution))
+        // Surface chunks stay a solid shell unless a dig opened a tunnel mouth.
+        // Cave voxels on the intact crust were the blocky white patches.
+        bool digMouth = false;
+        if (_editStore != null)
+        {
+            var mid = CubeSphereMath.FaceUVToDirection(face, (u0 + u1) * 0.5f, (v0 + v1) * 0.5f);
+            float leafR = MathF.Max(EstimateCell(face, u0, v0, u1, v1, 1), _config.Radius * 0.01f);
+            digMouth = _editStore.OverlapsShellMouth(mid * _config.Radius, leafR);
+        }
+        if ((_config.CameraBelowCrust || digMouth) && ShouldGenerateCrustCaves(face, u0, v0, u1, v1, resolution))
 #else
         if (ShouldGenerateCrustCaves(face, u0, v0, u1, v1, resolution))
 #endif
         {
+            // Caves live under an intact shell. ShouldGenerateCrustCaves already
+            // gates on VolumetricMaxCellSize — do not also require an 8 m leaf or
+            // CameraBelowCrust, or surface play never builds chamber meshes.
             var built = GenerateCrustCave(face, u0, v0, u1, v1, lodLevel, transitionMask);
             cave = built.Mesh;
             caveChunk = built.Chunk;
-            if (cave != null && cave.Indices.Count >= 3)
-                PunchShellMouths(shell, face, u0, v0, u1, v1, resolution);
         }
 
         return new PlanetChunkBuildResult(shell, caveChunk, water, cave);
@@ -408,6 +421,117 @@ public sealed class PlanetMeshGenerator
                 break;
         }
 
+        // Lava rivers plastered on cliffs / hanging over the sea: keep caldera lakes only.
+        // Fine LOD used to require absurd slopes (Max(0.72, 14/spacing)), so orange
+        // flecks survived on cliff faces above water — strip those aggressively.
+        const float lavaCliffSlope = 0.52f; // rise/run ≈ 27°
+        float lavaCoastClear = MathF.Max(6f, vertexSpacing * 1.25f);
+        float cellStep = MathF.Max(1f, vertexSpacing);
+
+        void ClearOrOceanizeLava(int idx)
+        {
+            var dir = terrainPos[idx].LengthSquared() > 1e-8f
+                ? SN.Vector3.Normalize(terrainPos[idx])
+                : SN.Vector3.UnitY;
+            if (undugRAt[idx] < oceanFillR - 0.02f
+                && terrainRAt[idx] < oceanFillR - 0.05f
+                && PlanetSurfaceUtility.SampleMagmaBowl(_config, dir) <= 0.18f)
+            {
+                int shoreIdx = ResolveBiomeIndex("Beach");
+                positions[idx] = dir * oceanFillR;
+                waterRAt[idx] = oceanFillR;
+                uvs[idx] = new SN.Vector2(Math.Clamp(shoreIdx, 0, 7), 0.85f);
+                wet[idx] = true;
+            }
+            else
+            {
+                positions[idx] = terrainPos[idx];
+                waterRAt[idx] = 0f;
+                uvs[idx] = SN.Vector2.Zero;
+                wet[idx] = false;
+            }
+        }
+
+        for (int iy = 0; iy < n; iy++)
+        {
+            for (int ix = 0; ix < n; ix++)
+            {
+                int idx = iy * n + ix;
+                if (!wet[idx] || (int)(uvs[idx].X / 8f) != 6)
+                    continue;
+
+                var dir = terrainPos[idx].LengthSquared() > 1e-8f
+                    ? SN.Vector3.Normalize(terrainPos[idx])
+                    : SN.Vector3.UnitY;
+                if (PlanetSurfaceUtility.SampleMagmaBowl(_config, dir) >= 0.04f)
+                    continue;
+
+                bool drop = terrainRAt[idx] <= oceanFillR + lavaCoastClear;
+                float maxDh = 0f;
+                int lavaN = 0;
+                for (int dy = -1; dy <= 1 && !drop; dy++)
+                {
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (dx == 0 && dy == 0) continue;
+                        int nx = ix + dx, ny = iy + dy;
+                        if ((uint)nx >= (uint)n || (uint)ny >= (uint)n) continue;
+                        int nidx = ny * n + nx;
+                        maxDh = MathF.Max(maxDh, MathF.Abs(terrainRAt[nidx] - terrainRAt[idx]));
+                        // Cliff above a coastal shelf / sea — even if THIS cell is high.
+                        if (terrainRAt[nidx] <= oceanFillR + lavaCoastClear)
+                            drop = true;
+                        if (!wet[nidx] || waterRAt[nidx] <= 1e-4f) continue;
+                        int npid = (int)(uvs[nidx].X / 8f);
+                        if (npid == 6) lavaN++;
+                        else
+                            drop = true; // shares a cell edge/corner with ocean/river
+                    }
+                }
+                if (!drop && maxDh / cellStep > lavaCliffSlope)
+                    drop = true;
+                // Completely isolated lava samples → tiny orange cliff triangles.
+                // (Require zero lava neighbors so chunk borders don't chew real rivers.)
+                if (!drop && lavaN == 0)
+                    drop = true;
+
+                if (drop)
+                    ClearOrOceanizeLava(idx);
+            }
+        }
+
+        // Second pass: stripping neighbors creates new orphans — sweep again.
+        for (int iy = 0; iy < n; iy++)
+        {
+            for (int ix = 0; ix < n; ix++)
+            {
+                int idx = iy * n + ix;
+                if (!wet[idx] || (int)(uvs[idx].X / 8f) != 6)
+                    continue;
+                var dir = terrainPos[idx].LengthSquared() > 1e-8f
+                    ? SN.Vector3.Normalize(terrainPos[idx])
+                    : SN.Vector3.UnitY;
+                if (PlanetSurfaceUtility.SampleMagmaBowl(_config, dir) >= 0.04f)
+                    continue;
+
+                int lavaN = 0;
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (dx == 0 && dy == 0) continue;
+                        int nx = ix + dx, ny = iy + dy;
+                        if ((uint)nx >= (uint)n || (uint)ny >= (uint)n) continue;
+                        int nidx = ny * n + nx;
+                        if (wet[nidx] && (int)(uvs[nidx].X / 8f) == 6)
+                            lavaN++;
+                    }
+                }
+                if (lavaN == 0)
+                    ClearOrOceanizeLava(idx);
+            }
+        }
+
         var data = new TransvoxelMeshData();
 
         int AddVert(SN.Vector3 pos, SN.Vector2 uv)
@@ -503,12 +627,35 @@ public sealed class PlanetMeshGenerator
         void AddTriIds(int ia, int ib, int ic)
         {
             if (ia < 0 || ib < 0 || ic < 0) return;
+            // Never bridge lava into ocean/river — that yields the orange/blue cliff wedges.
+            int ka = (int)(data.UVs[ia].X / 8f);
+            int kb = (int)(data.UVs[ib].X / 8f);
+            int kc = (int)(data.UVs[ic].X / 8f);
+            bool lavaA = ka == 6, lavaB = kb == 6, lavaC = kc == 6;
+            if (lavaA != lavaB || lavaA != lavaC)
+                return;
+
             var pa = data.Positions[ia];
             var pb = data.Positions[ib];
             var pc = data.Positions[ic];
             float ra = pa.Length(), rb = pb.Length(), rc = pc.Length();
             float span = MathF.Max(ra, MathF.Max(rb, rc)) - MathF.Min(ra, MathF.Min(rb, rc));
-            if (span > maxSpan) return;
+            // Lava sheets on coarse LOD used the river-friendly maxSpan and survived as
+            // vertical triangles down cliffs. Keep lava faces nearly flat in radius.
+            float faceMax = lavaA
+                ? MathF.Max(10f, vertexSpacing * 2.5f)
+                : maxSpan;
+            if (span > faceMax) return;
+            // Cull near-vertical lava faces only (ocean/river still need steep coastal ramps).
+            if (lavaA)
+            {
+                float ab = (pb - pa).Length();
+                float ac = (pc - pa).Length();
+                float bc = (pc - pb).Length();
+                float footprint = MathF.Max(ab, MathF.Max(ac, bc));
+                if (span > MathF.Max(faceMax * 0.35f, footprint * 0.9f))
+                    return;
+            }
             var nrm = SN.Vector3.Cross(pb - pa, pc - pa);
             if (SN.Vector3.Dot(nrm, pa) < 0f)
                 (ib, ic) = (ic, ib);
@@ -543,6 +690,7 @@ public sealed class PlanetMeshGenerator
                 // mesh at the exact cliff/crater-wall intersection.
                 bool hasRiver = false;
                 bool hasLava = false;
+                bool hasOtherWater = false;
                 float wrSum = 0f;
                 int wetCount = 0;
                 SN.Vector2 wetUv = default;
@@ -553,6 +701,7 @@ public sealed class PlanetMeshGenerator
                     int pid = (int)(uvs[idx].X / 8f);
                     if (pid == 7) hasRiver = true;
                     else if (pid == 6) hasLava = true;
+                    else hasOtherWater = true;
                     wrSum += waterRAt[idx] > 1e-4f ? waterRAt[idx] : oceanFillR;
                     if (wetCount == 0) wetUv = uvs[idx];
                     wetCount++;
@@ -563,7 +712,9 @@ public sealed class PlanetMeshGenerator
                 InspectWetCorner(c);
                 InspectWetCorner(d);
 
-                if (wetCount > 0)
+                // Mixed lava + ocean/river in one cell: never average radii into one quad.
+                // Fall through to marching squares; AddTriIds drops cross-kind faces.
+                if (wetCount > 0 && !(hasLava && (hasOtherWater || hasRiver)))
                 {
                     float cellWr = wrSum / wetCount;
                     bool DryCornerSafe(int idx)
@@ -628,40 +779,145 @@ public sealed class PlanetMeshGenerator
         return mesh;
     }
 
+    /// <summary>
+    /// Drop vertices no triangle references (after <see cref="StripShellSkin"/>) and
+    /// remap the index list. Keeps per-vertex work proportional to what is drawn.
+    /// </summary>
+    static void CompactUnreferencedVertices(TransvoxelMeshData mesh)
+    {
+        int vertCount = mesh.Positions.Count;
+        if (vertCount == 0)
+            return;
+        if (mesh.Indices.Count == 0)
+        {
+            mesh.Positions.Clear();
+            mesh.Normals.Clear();
+            mesh.UVs.Clear();
+            mesh.BlendIndices.Clear();
+            mesh.BlendWeights.Clear();
+            return;
+        }
+
+        var remap = new int[vertCount];
+        Array.Fill(remap, -1);
+        int kept = 0;
+        var idx = mesh.Indices;
+        for (int i = 0; i < idx.Count; i++)
+        {
+            int v = idx[i];
+            if ((uint)v >= (uint)vertCount)
+                continue;
+            if (remap[v] < 0)
+                remap[v] = kept++;
+        }
+        if (kept == vertCount)
+            return;
+
+        var pos = new List<SN.Vector3>(kept);
+        var nrm = new List<SN.Vector3>(kept);
+        var uv = new List<SN.Vector2>(kept);
+        var bi = new List<SN.Vector4>(kept);
+        var bw = new List<SN.Vector4>(kept);
+        for (int i = 0; i < kept; i++)
+        {
+            pos.Add(default); nrm.Add(default); uv.Add(default); bi.Add(default); bw.Add(default);
+        }
+        bool hasN = mesh.Normals.Count == vertCount;
+        bool hasUv = mesh.UVs.Count == vertCount;
+        bool hasBi = mesh.BlendIndices.Count == vertCount;
+        bool hasBw = mesh.BlendWeights.Count == vertCount;
+        for (int v = 0; v < vertCount; v++)
+        {
+            int to = remap[v];
+            if (to < 0) continue;
+            pos[to] = mesh.Positions[v];
+            if (hasN) nrm[to] = mesh.Normals[v];
+            if (hasUv) uv[to] = mesh.UVs[v];
+            if (hasBi) bi[to] = mesh.BlendIndices[v];
+            if (hasBw) bw[to] = mesh.BlendWeights[v];
+        }
+        for (int i = 0; i < idx.Count; i++)
+        {
+            int v = idx[i];
+            idx[i] = (uint)v < (uint)vertCount ? remap[v] : 0;
+        }
+        mesh.Positions = pos;
+        mesh.Normals = hasN ? nrm : new List<SN.Vector3>();
+        mesh.UVs = hasUv ? uv : new List<SN.Vector2>();
+        mesh.BlendIndices = hasBi ? bi : new List<SN.Vector4>();
+        mesh.BlendWeights = hasBw ? bw : new List<SN.Vector4>();
+    }
+
     void ApplyBiomeBlends(TransvoxelMeshData data)
     {
+        if (data.Positions.Count == 0)
+            return;
+        // Cave walls share columns: neighbouring verts (within ~1.5 m of arc) get
+        // the same biome lookup instead of a full classifier call each.
+        float cellArc = 1.5f / MathF.Max(1f, _config.Radius);
+        var cache = new Dictionary<(int, int, int, int), (SN.Vector4 idx, SN.Vector4 wt)>(256);
         for (int i = 0; i < data.Positions.Count; i++)
         {
             var p = data.Positions[i];
             float len = p.Length();
             var dir = len > 1e-8f ? p / len : SN.Vector3.UnitY;
             float alt = _biomeMap.NormalizeAltitude(len - _config.Radius);
-            var blends = _biomeMap.GetBiomes(dir, alt);
-            var blendIdx = SN.Vector4.Zero;
-            var blendWt = SN.Vector4.Zero;
-            for (int b = 0; b < blends.Length && b < 4; b++)
+            var key = ((int)MathF.Floor(dir.X / cellArc), (int)MathF.Floor(dir.Y / cellArc),
+                       (int)MathF.Floor(dir.Z / cellArc), (int)MathF.Floor(alt * 32f));
+            if (!cache.TryGetValue(key, out var cached))
             {
-                float idx = blends[b].Biome.BiomeIndex;
-                float w = blends[b].Weight;
-                switch (b)
+                var blends = _biomeMap.GetBiomes(dir, alt);
+                var blendIdx = SN.Vector4.Zero;
+                var blendWt = SN.Vector4.Zero;
+                for (int b = 0; b < blends.Length && b < 4; b++)
                 {
-                    case 0: blendIdx.X = idx; blendWt.X = w; break;
-                    case 1: blendIdx.Y = idx; blendWt.Y = w; break;
-                    case 2: blendIdx.Z = idx; blendWt.Z = w; break;
-                    case 3: blendIdx.W = idx; blendWt.W = w; break;
+                    float idx = blends[b].Biome.BiomeIndex;
+                    float w = blends[b].Weight;
+                    switch (b)
+                    {
+                        case 0: blendIdx.X = idx; blendWt.X = w; break;
+                        case 1: blendIdx.Y = idx; blendWt.Y = w; break;
+                        case 2: blendIdx.Z = idx; blendWt.Z = w; break;
+                        case 3: blendIdx.W = idx; blendWt.W = w; break;
+                    }
                 }
+                if (blendWt.X + blendWt.Y + blendWt.Z + blendWt.W < 1e-4f)
+                {
+                    blendIdx.X = 0;
+                    blendWt.X = 1f;
+                }
+                // Shore sand / volcanic rock only matter where the cave mesh meets the
+                // shell (mouth rims). Deep walls never show beach, and the shore stack
+                // (water table, river banks, lava, volcano match) was most of the
+                // post-mesh cost of every cave chunk.
+                if (_sampler.SampleMeshSurfaceRadius(dir) - len < 2f)
+                    ApplyShoreSand(dir, len, ref blendIdx, ref blendWt);
+                cached = (blendIdx, blendWt);
+                cache[key] = cached;
             }
-            if (blendWt.X + blendWt.Y + blendWt.Z + blendWt.W < 1e-4f)
-            {
-                blendIdx.X = 0;
-                blendWt.X = 1f;
-            }
-            ApplyShoreSand(dir, len, ref blendIdx, ref blendWt);
-            if (i < data.BlendIndices.Count) data.BlendIndices[i] = blendIdx;
-            else data.BlendIndices.Add(blendIdx);
-            if (i < data.BlendWeights.Count) data.BlendWeights[i] = blendWt;
-            else data.BlendWeights.Add(blendWt);
+            var bIdx = cached.idx;
+            var bWt = cached.wt;
+            if (i < data.BlendIndices.Count) data.BlendIndices[i] = bIdx;
+            else data.BlendIndices.Add(bIdx);
+            if (i < data.BlendWeights.Count) data.BlendWeights[i] = bWt;
+            else data.BlendWeights.Add(bWt);
         }
+    }
+
+    /// <summary>
+    /// Largest voxel cell (m) that still gets a crust-cave mesh. Shared by the
+    /// generator and the chunk manager's "shell without caves" rebuild pass so the
+    /// two never disagree (which would rebuild the same leaf forever).
+    /// </summary>
+    public static float CaveCellLimit(PlanetConfig config)
+    {
+        float maxCell = MathF.Max(8f, config.VolumetricMaxCellSize);
+        // Playing on the surface: a 25–50 m cell chunk's caves sit under tens of
+        // metres of rock and are never seen, yet each one cost seconds of density
+        // sampling and skin stripping — the whole LOD chain under the spawn point.
+        if (SceneService.PlayMode && !config.CameraBelowCrust)
+            maxCell = MathF.Min(maxCell, 7f);
+        return maxCell;
     }
 
     bool ShouldGenerateCrustCaves(int face, float u0, float v0, float u1, float v1, int resolution)
@@ -669,7 +925,7 @@ public sealed class PlanetMeshGenerator
         if (!_config.EnableCaves)
             return false;
         float cell = EstimateCell(face, u0, v0, u1, v1, resolution);
-        float maxCell = MathF.Max(8f, _config.VolumetricMaxCellSize);
+        float maxCell = CaveCellLimit(_config);
         if (cell > maxCell)
             return false;
 
@@ -692,6 +948,7 @@ public sealed class PlanetMeshGenerator
         int voxelSize = 32;
         float usable = MathF.Max(8f, radialMax - radialMin);
         var chunk = new VoxelChunk(voxelSize);
+        long tc0 = System.Diagnostics.Stopwatch.GetTimestamp();
         _densityGen.Generate(
             chunk,
             face,
@@ -704,56 +961,124 @@ public sealed class PlanetMeshGenerator
             _sampler,
             radialMin,
             usable);
+        long tc1 = System.Diagnostics.Stopwatch.GetTimestamp();
         // Dig deltas are already folded into SampleDensity / CrustCaveSampler.
-        var mesh = Remesh(chunk, transitionMask);
+        // Mesh first, then strip the surface skin and drop its vertices, and only
+        // then classify biomes. Blending every raw Transvoxel vertex (most of them
+        // the skin that is thrown away) was ~20 s per root chunk.
+        TransvoxelMesher.EnableTransitionCells = _config.EnableTransvoxelTransitions;
+        var mesh = TransvoxelMesher.GenerateMesh(chunk, transitionMask);
+        long tc2 = System.Diagnostics.Stopwatch.GetTimestamp();
+        StripShellSkin(mesh, chunk);
+        CompactUnreferencedVertices(mesh);
+        ApplyBiomeBlends(mesh);
+        mesh.RecalculateNormals();
+        long tc3 = System.Diagnostics.Stopwatch.GetTimestamp();
+        System.Threading.Interlocked.Add(ref PhaseCaveDensityMs, (long)System.Diagnostics.Stopwatch.GetElapsedTime(tc0, tc1).TotalMilliseconds);
+        System.Threading.Interlocked.Add(ref PhaseCaveRemeshMs, (long)System.Diagnostics.Stopwatch.GetElapsedTime(tc1, tc2).TotalMilliseconds);
+        System.Threading.Interlocked.Add(ref PhaseCaveStripMs, (long)System.Diagnostics.Stopwatch.GetElapsedTime(tc2, tc3).TotalMilliseconds);
         return new PlanetChunkBuildResult(mesh, chunk);
     }
 
-    /// <summary>
-    /// Drop shell quads where a cave opens to sky so the crust-band mesh shows through.
-    /// </summary>
-    void PunchShellMouths(
-        TransvoxelMeshData shell, int face, float u0, float v0, float u1, float v1, int resolution)
+    // Cumulative per-phase generation time (ms) across all threads. Diagnostic;
+    // PlanetChunkManager reads and resets these for its periodic summary.
+    public static long PhaseWaterMs, PhaseShellMs, PhaseCaveDensityMs, PhaseCaveRemeshMs, PhaseCaveStripMs;
+
+    public static string TakePhaseSummary()
     {
-        var caves = _sampler.CrustCaves;
-        if (caves == null || shell.Indices.Count < 3)
+        long w = System.Threading.Interlocked.Exchange(ref PhaseWaterMs, 0);
+        long s = System.Threading.Interlocked.Exchange(ref PhaseShellMs, 0);
+        long d = System.Threading.Interlocked.Exchange(ref PhaseCaveDensityMs, 0);
+        long r = System.Threading.Interlocked.Exchange(ref PhaseCaveRemeshMs, 0);
+        long k = System.Threading.Interlocked.Exchange(ref PhaseCaveStripMs, 0);
+        return $"water={w} shell={s} caveDensity={d} caveRemesh={r} caveStrip={k} memo[{ColumnSampleStats.Take()}]";
+    }
+
+    /// <summary>
+    /// The cave voxel band reaches above the surface, so Transvoxel also emits a
+    /// coarse copy of the ground skin. Drawn with the shell that copy z-fights
+    /// (hatched stripes) and pokes through as black polygons. Keep only the
+    /// geometry under the shell: tunnel walls, roofs and floors.
+    /// </summary>
+    void StripShellSkin(TransvoxelMeshData mesh, VoxelChunk? chunk = null)
+    {
+        if (mesh.IsEmpty || mesh.Indices.Count < 3 || _sampler == null)
             return;
 
-        int n = resolution + 1;
-        int size = Math.Max(1, resolution);
-        var mouth = new bool[n * n];
-        for (int iy = 0; iy < n; iy++)
+        var pos = mesh.Positions;
+        var idx = mesh.Indices;
+        var kept = new List<int>(idx.Count);
+        // Per-vertex grid-space gradients are only valid straight out of the mesher.
+        List<SN.Vector3>? gradNormals = chunk != null && mesh.Normals.Count == pos.Count ? mesh.Normals : null;
+        float invCell = 1f / MathF.Max(1e-3f, chunk?.CellSize ?? 1f);
+        float invCellZ = 1f / MathF.Max(1e-3f, chunk?.CellSizeZ ?? 1f);
+        for (int i = 0; i + 2 < idx.Count; i += 3)
         {
-            float vt = (float)iy / size;
-            float v = v0 + vt * (v1 - v0);
-            for (int ix = 0; ix < n; ix++)
-            {
-                float ut = (float)ix / size;
-                float u = u0 + ut * (u1 - u0);
-                var dir = CubeSphereMath.FaceUVToDirection(face, u, v);
-                mouth[iy * n + ix] = caves.IsSurfaceMouth(dir);
-            }
-        }
-
-        var kept = new List<int>(shell.Indices.Count);
-        for (int i = 0; i + 2 < shell.Indices.Count; i += 3)
-        {
-            int a = shell.Indices[i];
-            int b = shell.Indices[i + 1];
-            int c = shell.Indices[i + 2];
-            // Skirt / extra verts are beyond the grid — keep them.
-            if (a >= mouth.Length || b >= mouth.Length || c >= mouth.Length)
-            {
-                kept.Add(a); kept.Add(b); kept.Add(c);
+            int a = idx[i], b = idx[i + 1], c = idx[i + 2];
+            var pa = pos[a]; var pb = pos[b]; var pc = pos[c];
+            var mid = (pa + pb + pc) * (1f / 3f);
+            float len = mid.Length();
+            if (len < 1e-5f)
                 continue;
+            var dir = mid / len;
+            float surface = _sampler.SampleMeshSurfaceRadius(dir);
+            float below = surface - len;
+            if (below < -0.1f)
+                continue; // above the shell: skin only
+            if (below < 1.6f)
+            {
+                // Just under the shell: the skin has air above it; a dug pocket roof
+                // has its air below, a mouth wall has it to the side. Drop only the skin.
+                // Transvoxel already stored the density gradient per vertex (grid space,
+                // pointing into rock, before RecalculateNormals); its radial component
+                // is the same test as six density samples per triangle, which was ~40%
+                // of a chunk build.
+                if (gradNormals != null)
+                {
+                    float radialIntoRock = (GridGradientRadial(gradNormals[a], invCell, invCellZ)
+                        + GridGradientRadial(gradNormals[b], invCell, invCellZ)
+                        + GridGradientRadial(gradNormals[c], invCell, invCellZ)) * (1f / 3f);
+                    if (-radialIntoRock > 0.55f)
+                        continue;
+                }
+                else
+                {
+                    var grad = _sampler.SampleDensityGradient(mid, 0.35f);
+                    if (SN.Vector3.Dot(grad, dir) > 0.55f)
+                        continue;
+                }
             }
-            if (mouth[a] && mouth[b] && mouth[c])
-                continue;
             kept.Add(a); kept.Add(b); kept.Add(c);
         }
-        shell.Indices.Clear();
-        shell.Indices.AddRange(kept);
+
+        if (kept.Count == idx.Count)
+            return;
+        idx.Clear();
+        idx.AddRange(kept);
+        if (idx.Count == 0)
+        {
+            mesh.Positions.Clear();
+            mesh.Normals.Clear();
+            mesh.UVs.Clear();
+            mesh.BlendIndices.Clear();
+            mesh.BlendWeights.Clear();
+        }
     }
+
+    /// <summary>
+    /// Radial (grid Z) component of a mesher vertex normal after undoing the grid's
+    /// lateral/radial cell anisotropy. Negative means the rock is below (a skin).
+    /// </summary>
+    static float GridGradientRadial(SN.Vector3 gridNormal, float invCell, float invCellZ)
+    {
+        var g = new SN.Vector3(gridNormal.X * invCell, gridNormal.Y * invCell, gridNormal.Z * invCellZ);
+        float len = g.Length();
+        return len > 1e-8f ? g.Z / len : 0f;
+    }
+
+    // Shell punching for caves is retired. Cave verts under a cliff sit a few
+    // metres inside the shell, so treating them as "mouths" deleted hillside
+    // triangles and opened sky slits. Dig tools open small entrances instead.
 
     static void SnapWaterTerrainLod(
         SN.Vector3[] terrainPos, float[] terrainRAt,
@@ -958,6 +1283,21 @@ public sealed class PlanetMeshGenerator
             flip = SN.Vector3.Dot(nrm, radial) < 0f;
         }
 
+        // Quads a little wider than the mouth (one LOD coarser) still open when the
+        // mouth touches them, so a LOD swap behind the player cannot seal the tunnel.
+        // Coarse orbit shells keep their quads: a 1.7 m mouth must not knock a
+        // 20 m hole in the planet seen from far away.
+        float shellCell = EstimateCell(face, u0, v0, u1, v1, resolution);
+        float mouthPad = MathF.Min(shellCell * 0.45f, 2.5f);
+        bool testMouths = _editStore != null && shellCell <= 6f;
+        if (testMouths)
+        {
+            // One overlap test for the leaf; most leaves have no mouth and would
+            // otherwise take the store lock once per quad.
+            var mid = CubeSphereMath.FaceUVToDirection(face, (u0 + u1) * 0.5f, (v0 + v1) * 0.5f);
+            float leafR = shellCell * size * 0.75f + mouthPad + 2f;
+            testMouths = _editStore!.OverlapsShellMouth(mid * _config.Radius, leafR + MathF.Abs(_sampler.SampleMeshSurfaceRadius(mid) - _config.Radius));
+        }
         for (int iy = 0; iy < size; iy++)
         {
             for (int ix = 0; ix < size; ix++)
@@ -966,6 +1306,12 @@ public sealed class PlanetMeshGenerator
                 int b = a + 1;
                 int c = a + n;
                 int d = c + 1;
+                if (testMouths)
+                {
+                    var mid = (data.Positions[a] + data.Positions[b] + data.Positions[c] + data.Positions[d]) * 0.25f;
+                    if (_editStore!.BlocksShell(mid, mouthPad))
+                        continue;
+                }
                 if (flip)
                 {
                     data.Indices.Add(a);
@@ -988,10 +1334,8 @@ public sealed class PlanetMeshGenerator
         }
 
         SnapLodTJunctions(data, n, size, transitionMask, transitionStride);
-        // Inward skirts pull edge verts toward the core along world radius. After voxel
-        // edits that is often visible as upright white fins above trenches — skip them.
-        if (_editStore == null || (_editStore.SphereEditCount == 0 && _editStore.BakedCellCount == 0))
-            AddInwardSkirts(data, n, size, flip, EstimateCell(face, u0, v0, u1, v1, resolution));
+        // Skirts close the vertical slits between coarse and fine chunks.
+        AddInwardSkirts(data, n, size, flip, EstimateCell(face, u0, v0, u1, v1, resolution));
         return data;
     }
 

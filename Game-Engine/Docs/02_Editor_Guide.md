@@ -146,15 +146,22 @@ When a Terrain is selected, the Scene View enters terrain editing mode:
 - Brush strokes auto-save terrain data on mouse release (to the terrain’s `.terrain.json` / `.terrain.bin` asset path)
 
 ### Planet Terrain Editing
-When a GameObject with `PlanetTerrain` is selected and a planet brush is active, Scene View paints density (not an XZ heightmap):
+When a GameObject with `PlanetTerrain` is selected and a planet brush is active, Scene View paints the planet field (not an XZ heightmap):
 - Inspector **Planet brushes (Scene View)**: **Dig**, **Build**, **Smooth**, **Flatten**, plus **Radius**, **Strength**, and **Falloff**
-- A ring gizmo follows the mouse on the density surface (camera pick ray → `PlanetTerrain.Raycast`)
+- A ring gizmo follows the mouse on the pick surface (camera ray → `PlanetTerrain.Raycast`; tunnel mouths fall through to density)
 - Left-drag applies the tool; right-drag or **Shift** inverts Dig/Build
-- Mouse-up saves edits via `SaveVoxelEdits()` to the `.planetvox` sidecar next to the `.planet`
+- Mouse-up saves edits via `SaveVoxelEdits()` to the **`.planetvox`** sidecar next to the `.planet` (atomic write + `.bak` fallback)
 
 **Interior fly-cam:** Scene View runs planet LOD every frame. When the camera is inside the crust, chunk budgets rise so cave walls refine around you (not only when orbiting the outer surface).
 
-Play-mode **PlanetTool** (Standard Assets): LMB dig / RMB build along the **Game View camera screen ray**; Scene View play clicks use the cursor hit. `[` `]` radius; `-` `=` strength. Surface digs persist in `.planetvox` height deltas.
+**Graph bake cache:** first compile of a large biome graph can take minutes; results are cached under `Library/Cache/PlanetBake/` and reused when recipe hash / seed / radius match. Digs always come from `.planetvox`, not the bake cache.
+
+Play-mode **PlanetTool** (Standard Assets): LMB dig / RMB build along the **Game View camera screen ray** (`RaycastDigTarget` → `DigSphere` with look + hit normal). `[` `]` radius; `-` `=` strength.
+
+- **Dig down** — lowers the height cubemap; shell preview updates on the same frame (see [Planet System — dig routing](13_Planet_System.md#dig-edits-and-planetvox))
+- **Dig sideways in a shallow pit** — terraces the wall outward (pit widens)
+- **Dig into a tall cliff face** — carves a roofed **tunnel** in the crust-band occupancy field; entrances punch the visible shell mesh
+- Strokes call `SaveVoxelEdits()` and refresh player collision (`InvalidateCollisionCache`). Custom gameplay tools should pass **dig direction** and **surface normal** into `DigSphere` the same way **PlanetTool** does
 
 ---
 
@@ -165,6 +172,8 @@ The Game View shows the game as it would appear to the player, rendered through 
 During Play mode, Scene View remains live and renders the same runtime world from the editor camera (throttled preview, ~**0.45 s** between full renders while Game View is playing). **Planet chunk LOD split/merge is owned by Game View during Play** — Scene View does not drive quadtree updates while playing, which keeps chunk stitching stable when switching focus or taking screenshots.
 
 While Game View is playing, Scene View also skips the heaviest planet-only passes (shadow map, atmosphere shell, cloud shell, planet leaf shadows) so dual-view editing stays responsive. Game View keeps the full pipeline.
+
+**Main-thread stalls:** if the UI or game loop freezes for more than ~**1 s**, `MainThreadWatch` logs which section was active (`game update`, `game render`, `scene render`, …) to the console — useful when digging or loading planets feels hung without a crash dialog.
 
 ### Play Controls
 The theme-aware Game View toolbar provides transport, viewport aspect, audio, and shadow controls:
@@ -409,7 +418,7 @@ When a Terrain is selected, the Inspector shows specialized sections:
 4. **Tree Painting Settings** — density, scale range, rotation, and a tree asset list for switching between procedural and imported tree models
 
 ### Planet Terrain Inspector
-When a `PlanetTerrain` is selected, the Inspector includes **Planet brushes (Scene View)** above the usual component properties: tool toggles (**Dig**, **Build**, **Smooth**, **Flatten**) and **Radius** / **Strength** / **Falloff** sliders. Scene View uses those settings for density painting (see Planet Terrain Editing above).
+When a `PlanetTerrain` is selected, the Inspector includes **Planet brushes (Scene View)** above the usual component properties: tool toggles (**Dig**, **Build**, **Smooth**, **Flatten**) and **Radius** / **Strength** / **Falloff** sliders. Scene View uses those settings for sculpting (height + crust occupancy — see [Planet System](13_Planet_System.md#dig-edits-and-planetvox)). Play-mode digging via **PlanetTool** uses a separate routed path (pit / terrace / tunnel).
 
 ### Custom Inspectors
 Components can implement `ICustomInspector` to provide custom Avalonia UI in the Inspector panel, or use `[CustomInspector(typeof(TargetComponent))]` on a separate class.

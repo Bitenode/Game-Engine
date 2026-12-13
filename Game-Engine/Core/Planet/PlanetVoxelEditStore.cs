@@ -36,6 +36,20 @@ public sealed class PlanetVoxelEditStore
         }
     }
 
+    public bool TryGetSphereEdit(int index, out VoxelSphereEdit edit)
+    {
+        lock (_gate)
+        {
+            if ((uint)index >= (uint)_sphereEdits.Count)
+            {
+                edit = default;
+                return false;
+            }
+            edit = _sphereEdits[index];
+            return true;
+        }
+    }
+
     public int BakedCellCount
     {
         get
@@ -59,6 +73,8 @@ public sealed class PlanetVoxelEditStore
         public float Radius { get; init; }
         public float DensityDelta { get; init; }
         public float Falloff { get; init; }
+        /// <summary>Entrance stroke: omit nearby shell triangles so the tunnel can be seen and entered.</summary>
+        public bool OpensShell { get; init; }
     }
 
     public void Clear()
@@ -72,6 +88,9 @@ public sealed class PlanetVoxelEditStore
     }
 
     public void AddSphere(SN.Vector3 center, float radius, float densityDelta, float falloff)
+        => AddSphere(center, radius, densityDelta, falloff, opensShell: false);
+
+    public void AddSphere(SN.Vector3 center, float radius, float densityDelta, float falloff, bool opensShell)
     {
         if (radius <= 0.001f || MathF.Abs(densityDelta) <= 1e-6f)
             return;
@@ -82,6 +101,7 @@ public sealed class PlanetVoxelEditStore
             Radius = radius,
             DensityDelta = densityDelta,
             Falloff = Math.Clamp(falloff, 0f, 1f),
+            OpensShell = opensShell && densityDelta > 0f,
         };
 
         lock (_gate)
@@ -133,6 +153,122 @@ public sealed class PlanetVoxelEditStore
             }
         }
         return false;
+    }
+
+    /// <summary>Shell mouth radius. Kept small so a tunnel does not delete the roof.</summary>
+    public const float ShellMouthRadius = 1.7f;
+
+    /// <summary>
+    /// Shell radius a mouth stroke opens. A flat-weight bore is air everywhere inside
+    /// its radius, so its mouth is the bore width; feathered strokes keep the small
+    /// fixed mouth (their edge is still mostly rock).
+    /// </summary>
+    static float MouthRadius(in VoxelSphereEdit e)
+        => e.Falloff <= 0.001f ? MathF.Max(ShellMouthRadius, e.Radius * 0.8f) : ShellMouthRadius;
+
+    /// <summary>
+    /// True when a tunnel entrance stroke covers this shell point. <paramref name="extra"/>
+    /// is the half-size of the quad being tested so coarser LODs (quads wider than the
+    /// mouth) still drop the quad instead of sealing the tunnel on a LOD swap.
+    /// </summary>
+    public bool BlocksShell(SN.Vector3 localPoint, float extra = 0f)
+    {
+        lock (_gate)
+        {
+            float pad = MathF.Max(0f, extra);
+            for (int i = 0; i < _sphereEdits.Count; i++)
+            {
+                var e = _sphereEdits[i];
+                if (!e.OpensShell || e.DensityDelta <= 0f)
+                    continue;
+                float r = MouthRadius(e) + pad;
+                if (SN.Vector3.DistanceSquared(localPoint, e.Center) <= r * r)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>True when a tunnel mouth overlaps a planet-local sphere (cave draw / chunk test).</summary>
+    public bool OverlapsShellMouth(SN.Vector3 localCenter, float radius)
+    {
+        if (radius < 0f)
+            return false;
+        lock (_gate)
+        {
+            for (int i = 0; i < _sphereEdits.Count; i++)
+            {
+                var e = _sphereEdits[i];
+                if (!e.OpensShell || e.DensityDelta <= 0f)
+                    continue;
+                float reach = radius + MouthRadius(e);
+                if (SN.Vector3.DistanceSquared(localCenter, e.Center) <= reach * reach)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The strokes that can touch a planet-local sphere, copied out under one lock so a
+    /// voxel chunk can sample its 35k cells without taking the lock (and walking every
+    /// stroke on the planet) once per cell. Baked cells, when any exist, still go
+    /// through the store.
+    /// </summary>
+    public sealed class RegionSnapshot
+    {
+        readonly VoxelSphereEdit[] _edits;
+        readonly PlanetVoxelEditStore? _baked;
+
+        internal RegionSnapshot(VoxelSphereEdit[] edits, PlanetVoxelEditStore? baked)
+        {
+            _edits = edits;
+            _baked = baked;
+        }
+
+        public static readonly RegionSnapshot Empty = new(Array.Empty<VoxelSphereEdit>(), null);
+
+        public bool IsEmpty => _edits.Length == 0 && _baked == null;
+        public int StrokeCount => _edits.Length;
+
+        public float Sample(SN.Vector3 localPos)
+        {
+            float total = 0f;
+            var edits = _edits;
+            for (int i = 0; i < edits.Length; i++)
+                total += EvaluateSphere(edits[i], localPos);
+            if (_baked != null)
+                total += _baked.SampleBakedDelta(localPos);
+            return total;
+        }
+    }
+
+    public RegionSnapshot SnapshotRegion(SN.Vector3 localCenter, float radius)
+    {
+        lock (_gate)
+        {
+            if (_sphereEdits.Count == 0 && _bakedCells.Count == 0)
+                return RegionSnapshot.Empty;
+
+            List<VoxelSphereEdit>? hits = null;
+            for (int i = 0; i < _sphereEdits.Count; i++)
+            {
+                var e = _sphereEdits[i];
+                float max = radius + e.Radius;
+                if (SN.Vector3.DistanceSquared(localCenter, e.Center) <= max * max)
+                    (hits ??= new List<VoxelSphereEdit>()).Add(e);
+            }
+            var baked = _bakedCells.Count > 0 ? this : null;
+            if (hits == null && baked == null)
+                return RegionSnapshot.Empty;
+            return new RegionSnapshot(hits?.ToArray() ?? Array.Empty<VoxelSphereEdit>(), baked);
+        }
+    }
+
+    float SampleBakedDelta(SN.Vector3 localPos)
+    {
+        lock (_gate)
+            return SampleBakedLocked(localPos);
     }
 
     /// <summary>Sample accumulated density delta at a planet-local unscaled point.</summary>
@@ -268,6 +404,7 @@ public sealed class PlanetVoxelEditStore
                     Radius = e.Radius,
                     DensityDelta = e.DensityDelta,
                     Falloff = e.Falloff,
+                    OpensShell = e.OpensShell,
                 };
             }
 
@@ -332,6 +469,7 @@ public sealed class PlanetVoxelEditStore
                         Radius = s.Radius,
                         DensityDelta = s.DensityDelta,
                         Falloff = Math.Clamp(s.Falloff, 0f, 1f),
+                        OpensShell = s.OpensShell,
                     });
                     _maxRadius = MathF.Max(_maxRadius, s.Radius);
                 }
@@ -378,6 +516,7 @@ public sealed class PlanetVoxelEditStore
                 Radius = MathF.Max(existing.Radius, incoming.Radius),
                 DensityDelta = Math.Clamp(summed, -cap, cap),
                 Falloff = (existing.Falloff + incoming.Falloff) * 0.5f,
+                OpensShell = existing.OpensShell || incoming.OpensShell,
             };
             _sphereEdits[i] = merged;
             return true;

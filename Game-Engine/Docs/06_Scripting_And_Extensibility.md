@@ -238,6 +238,8 @@ Project scripts compile automatically when:
 
 The open path is **async** (UI stays responsive). Manual compile is still available from the Script Editor, command palette (**Scripts: Compile and Reload Extensions**), or **Ctrl+B**.
 
+If you **open a project and press Play immediately**, wait until the first script compile finishes (console / compile dialog) so Play rematerializes from the new `EditorScripts_*.dll`. Pressing Play while compile is still running can start one frame on the previous DLL until the async compile completes.
+
 **Compile failures:** If Roslyn reports errors, the editor shows a **Script compile failed** dialog with the full compiler output. **Play is cancelled** until you fix and recompile. On **project open**, a failed compile does **not** skip scene load — the last good `EditorScripts_*.dll` stays active and the last scene still opens, then the error dialog appears.
 
 ### Built-In Script Editor

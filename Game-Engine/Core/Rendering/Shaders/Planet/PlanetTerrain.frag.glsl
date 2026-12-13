@@ -64,6 +64,7 @@ uniform float uPlanetRadius;
 uniform float uWetness;
 uniform float uSnowCoverage;
 uniform float uWeatherEnabled;
+uniform float uCloudiness;
 uniform int   uHdrOutput;
 
 out vec4 FragColor;
@@ -349,10 +350,15 @@ void main()
     vec3 R = reflect(-V, N);
     vec3 skyRefCol = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
     float skyRef = atmoPow(max(dot(normalize(R), radialDir), 0.0), 1.4) * puddle * 0.42;
-    float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004, 0.04);
+    float clouds = clamp(uCloudiness, 0.0, 1.0);
+    // Overcast / weather fog: lift the CSM floor and add fill so faceted crust
+    // self-shadow does not read as black angular blotches.
+    float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004 + clouds * 0.003, 0.04);
+    shadow = mix(shadow, max(shadow, 0.42), clouds * 0.85);
     float ao = mix(1.0, 0.35, clamp(-nDotRadial, 0.0, 1.0));
-    float ambient = uAmbient * mix(1.0, 0.7, interior);
-    vec3 lit = finalColor * (ambient + diffuse * shadow) * ao;
+    float ambient = uAmbient * mix(1.0, 0.7, interior) * mix(1.0, 1.18, clouds);
+    float diffuseW = diffuse * mix(1.0, 0.72, clouds);
+    vec3 lit = finalColor * (ambient + diffuseW * shadow) * ao;
     // Unrolled point lights (desktop uses a 4-iter loop; keep branchy adds ANGLE-friendly).
     if (uPointCount > 0) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[0], uPointColor[0]);
     if (uPointCount > 1) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[1], uPointColor[1]);
@@ -604,10 +610,15 @@ void main()
     vec3 skyRefCol = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
     float skyRef = pow(max(dot(normalize(R), radialDir), 0.0), 1.4) * puddle * 0.42;
 
-    float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004, 0.04);
+    float clouds = clamp(uCloudiness, 0.0, 1.0);
+    // Overcast / weather fog: lift the CSM floor and add fill so faceted crust
+    // self-shadow does not read as black angular blotches.
+    float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004 + clouds * 0.003, 0.04);
+    shadow = mix(shadow, max(shadow, 0.42), clouds * 0.85);
     float ao = mix(1.0, 0.35, clamp(-nDotRadial, 0.0, 1.0));
-    float ambient = uAmbient * mix(1.0, 0.7, interior);
-    vec3 lit = finalColor * (ambient + diffuse * shadow) * ao;
+    float ambient = uAmbient * mix(1.0, 0.7, interior) * mix(1.0, 1.18, clouds);
+    float diffuseW = diffuse * mix(1.0, 0.72, clouds);
+    vec3 lit = finalColor * (ambient + diffuseW * shadow) * ao;
     for (int i = 0; i < 4; i++)
     {
         if (i >= uPointCount) break;

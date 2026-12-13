@@ -279,6 +279,50 @@ public sealed class PlanetClimateAtlas
         return Bilerp(_flow[face], res, x0, y0, x1, y1, fx - x0, fy - y0);
     }
 
+    /// <summary>Raw dump of every face for the on-disk bake cache. Pair with <see cref="ReadFrom"/>.</summary>
+    public void WriteTo(System.IO.BinaryWriter w)
+    {
+        w.Write(Resolution);
+        w.Write(RecipeHash);
+        w.Write(HasFlowRivers);
+        for (int f = 0; f < 6; f++)
+        {
+            PlanetBakeCacheIO.WriteFloats(w, _temp[f]);
+            PlanetBakeCacheIO.WriteFloats(w, _moist[f]);
+            PlanetBakeCacheIO.WriteFloats(w, _height[f]);
+            PlanetBakeCacheIO.WriteFloats(w, _flow[f]);
+            w.Write(_biome0[f]);
+            w.Write(_biome1[f]);
+            w.Write(_w0[f]);
+            w.Write(_w1[f]);
+        }
+    }
+
+    /// <summary>Inverse of <see cref="WriteTo"/>. Throws on a short or malformed stream.</summary>
+    public static PlanetClimateAtlas ReadFrom(System.IO.BinaryReader r)
+    {
+        int res = r.ReadInt32();
+        if (res < 64 || res > 512)
+            throw new System.IO.InvalidDataException($"climate atlas resolution {res}");
+        ulong hash = r.ReadUInt64();
+        bool flow = r.ReadBoolean();
+        var atlas = new PlanetClimateAtlas(res, hash);
+        int n = res * res;
+        for (int f = 0; f < 6; f++)
+        {
+            PlanetBakeCacheIO.ReadFloats(r, atlas._temp[f]);
+            PlanetBakeCacheIO.ReadFloats(r, atlas._moist[f]);
+            PlanetBakeCacheIO.ReadFloats(r, atlas._height[f]);
+            PlanetBakeCacheIO.ReadFloats(r, atlas._flow[f]);
+            PlanetBakeCacheIO.ReadBytes(r, atlas._biome0[f], n);
+            PlanetBakeCacheIO.ReadBytes(r, atlas._biome1[f], n);
+            PlanetBakeCacheIO.ReadBytes(r, atlas._w0[f], n);
+            PlanetBakeCacheIO.ReadBytes(r, atlas._w1[f], n);
+        }
+        atlas.HasFlowRivers = flow;
+        return atlas;
+    }
+
     static float Bilerp(float[] data, int res, int x0, int y0, int x1, int y1, float tx, float ty)
     {
         float a = data[y0 * res + x0];

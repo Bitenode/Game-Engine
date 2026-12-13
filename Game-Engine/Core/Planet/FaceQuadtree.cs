@@ -74,6 +74,9 @@ public sealed class FaceQuadtree
     }
 
     void UpdateRecursive(QuadNode node, SN.Vector3 cameraPos, PlanetConfig config, float approachSpeed, ref int remainingSplitBudget)
+        => UpdateRecursive(node, cameraPos, config, approachSpeed, ref remainingSplitBudget, viaPrefetch: false);
+
+    void UpdateRecursive(QuadNode node, SN.Vector3 cameraPos, PlanetConfig config, float approachSpeed, ref int remainingSplitBudget, bool viaPrefetch)
     {
         float worldRadius = Math.Max(0.001f, config.EffectiveWorldRadius);
         float splitMult = Math.Max(0.05f, config.LodDistanceMultiplier * Math.Max(0.05f, config.SplitDistanceScale));
@@ -103,12 +106,38 @@ public sealed class FaceQuadtree
 
         if (node.IsLeaf)
         {
-            if (shouldPrefetch || shouldSplit || keepPrefetch)
+            // A node reached through an uncommitted ancestor only grows children it
+            // will certainly split into (split distance, not the speculative prefetch
+            // ring), otherwise the whole ring at every level is built before the
+            // column under the player can commit.
+            // Only the patch the camera is on (or touching) descends early; its three
+            // siblings just need their own shells. Letting every child within split
+            // distance descend allocated 4^depth patches before the first commit.
+            bool nearColumn = SceneService.PlayMode
+                && node.CameraPriorityDistance(cameraPos, worldRadius) < node.WorldSize(worldRadius) * 0.75f;
+            bool growChildren = viaPrefetch ? (shouldSplit && nearColumn) : (shouldPrefetch || shouldSplit || keepPrefetch);
+            if (growChildren)
                 node.EnsurePrefetchChildren();
             else if (node.HasPrefetchChildren && (!allowSplit || node.ShouldMerge(cameraPos, worldRadius, mergeMult)))
                 node.CancelPrefetch();
 
-            if ((shouldSplit || node.ChildrenHaveMeshes()) && node.TryCommitSplit())
+            // Play: refine the whole column under the camera at once. Waiting for each
+            // level's four shells before even allocating the next made a spawn take one
+            // build round per LOD level (~5 s standing 40 m above the real ground).
+            // Prefetch children get their own prefetch children while this node stays
+            // the drawn leaf; commits run bottom-up so coverage is in place first.
+            if (shouldSplit && nearColumn && node.HasPrefetchChildren && node.LodLevel + 1 < config.MaxLodDepth)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    var child = node.Children![i];
+                    if (child != null)
+                        UpdateRecursive(child, cameraPos, config, approachSpeed, ref remainingSplitBudget, viaPrefetch: true);
+                }
+            }
+
+            // TryCommitSplit checks readiness itself (meshes, or coverage in play).
+            if ((shouldSplit || node.HasPrefetchChildren) && node.TryCommitSplit())
                 remainingSplitBudget = Math.Max(0, remainingSplitBudget - 3);
         }
         else if (node.ShouldMerge(cameraPos, worldRadius, mergeMult))
@@ -135,7 +164,7 @@ public sealed class FaceQuadtree
         if (!node.IsLeaf)
         {
             for (int i = 0; i < 4; i++)
-                UpdateRecursive(node.Children![i]!, cameraPos, config, approachSpeed, ref remainingSplitBudget);
+                UpdateRecursive(node.Children![i]!, cameraPos, config, approachSpeed, ref remainingSplitBudget, viaPrefetch);
         }
     }
 

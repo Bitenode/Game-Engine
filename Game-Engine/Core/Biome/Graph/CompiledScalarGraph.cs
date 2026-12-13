@@ -135,6 +135,51 @@ public sealed class CompiledScalarGraph
         return EvaluateInternal(slot, in ctx, depth: 0);
     }
 
+    /// <summary>
+    /// Evaluate several output slots at one sample context in a single pass.
+    /// <see cref="Evaluate"/> runs every op up to the requested slot, so asking
+    /// for N masks one by one costs N graph walks; this walks the program once
+    /// up to the highest slot and reads all of them out. Invalid slots read 0.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public void EvaluateSlots(ReadOnlySpan<int> slots, in BiomeEvalContext ctx, Span<float> results)
+    {
+        int maxSlot = -1;
+        for (int i = 0; i < slots.Length; i++)
+            if (slots[i] > maxSlot && slots[i] < _ops.Length)
+                maxSlot = slots[i];
+        if (maxSlot < 0)
+        {
+            results.Slice(0, slots.Length).Clear();
+            return;
+        }
+
+        int count = maxSlot + 1;
+        if (count <= 128)
+        {
+            Span<float> regs = stackalloc float[count];
+            ExecuteRange(regs, count, in ctx, 0);
+            ReadSlots(regs, slots, results);
+            return;
+        }
+
+        var arr = t_scratch;
+        if (arr == null || arr.Length < count)
+            t_scratch = arr = new float[Math.Max(256, count)];
+        var span = arr.AsSpan(0, count);
+        ExecuteRange(span, count, in ctx, 0);
+        ReadSlots(span, slots, results);
+    }
+
+    static void ReadSlots(ReadOnlySpan<float> regs, ReadOnlySpan<int> slots, Span<float> results)
+    {
+        for (int i = 0; i < slots.Length; i++)
+        {
+            int s = slots[i];
+            results[i] = s >= 0 && s < regs.Length ? regs[s] : 0f;
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     float EvaluateInternal(int targetSlot, in BiomeEvalContext ctx, int depth)
     {

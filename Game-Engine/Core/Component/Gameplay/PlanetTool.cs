@@ -19,9 +19,9 @@ namespace Game_Engine.Core.Component
     [ComponentCategory("Gameplay")]
     public sealed class PlanetTool : Behavior
     {
-        [Persist] public float BrushRadius { get; set; } = 0.6f;
-        [Persist] public float BrushStrength { get; set; } = 0.5f;
-        [Persist] public float BrushFalloff { get; set; } = 0.65f;
+        [Persist] public float BrushRadius { get; set; } = 1.25f;
+        [Persist] public float BrushStrength { get; set; } = 1.1f;
+        [Persist] public float BrushFalloff { get; set; } = 0.45f;
         [Persist] public float MaxApplyRatePerSecond { get; set; } = 6f;
         [Persist] public float MaxRayDistance { get; set; } = 20000f;
         [Persist] public bool LogAdjustments { get; set; } = true;
@@ -43,9 +43,9 @@ namespace Game_Engine.Core.Component
         {
             ResolveCamera();
             RefreshPlanetTarget();
-            // Older defaults (10 m / 8 strength) feel like craters on foot-scale play.
-            if (BrushRadius > 1.25f) BrushRadius = 0.6f;
-            if (BrushStrength > 1.25f) BrushStrength = 0.5f;
+            // Clamp absurd authored values; keep a readable play footprint.
+            if (BrushRadius > 3.5f) BrushRadius = 1.25f;
+            if (BrushStrength > 3f) BrushStrength = 1.1f;
             if (LogAdjustments)
                 LogInfo(_targetPlanet != null
                     ? "PlanetTool ready — Game view: hold LMB dig / RMB build (F/G keys work too). Scene view: Hand tool + click planet."
@@ -136,7 +136,7 @@ namespace Game_Engine.Core.Component
             if (maxDist > 2500f)
                 maxDist = Math.Max(250f, _targetPlanet.Radius * 0.35f);
 
-            if (!_targetPlanet.RaycastPaintSurface(origin, dir, maxDist, out PlanetDensityHit hit))
+            if (!_targetPlanet.RaycastDigTarget(origin, dir, maxDist, out PlanetDensityHit hit))
                 return;
 
             float minStep = Math.Max(0.05f, BrushRadius * 0.22f);
@@ -146,7 +146,7 @@ namespace Game_Engine.Core.Component
             _hasLastPaintHit = true;
 
             if (dig)
-                _targetPlanet.DigSphere(hit.Point, EffectiveRadius(), EffectiveStrength(), BrushFalloff);
+                _targetPlanet.DigSphere(hit.Point, EffectiveRadius(), EffectiveStrength(), BrushFalloff, dir, hit.Normal);
             if (build)
                 _targetPlanet.BuildSphere(hit.Point, EffectiveRadius(), EffectiveStrength(), BrushFalloff);
 
@@ -190,9 +190,9 @@ namespace Game_Engine.Core.Component
             _applyCooldown = 1f / Math.Clamp(MaxApplyRatePerSecond, 1f, 24f);
         }
 
-        float EffectiveRadius() => Math.Clamp(BrushRadius, 0.2f, 2.5f);
+        float EffectiveRadius() => Math.Clamp(BrushRadius, 0.5f, 3.5f);
 
-        float EffectiveStrength() => Math.Clamp(BrushStrength, 0.15f, 1.5f);
+        float EffectiveStrength() => Math.Clamp(BrushStrength, 0.5f, 2.5f);
 
         void ResolveCamera()
         {

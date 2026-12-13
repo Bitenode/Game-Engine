@@ -69,6 +69,9 @@ public static class FrameProfile
     static int s_windowGc0, s_windowGc1, s_windowGc2;
     static TimeSpan s_windowPause, s_windowCpu;
 
+    /// <summary>Name of the part the game thread is in right now (read from any thread; a hint only).</summary>
+    public static string CurrentPartName => s_names[(int)s_current];
+
     /// <summary>Charge the time since the last call to the part that was running, then start <paramref name="next"/>.</summary>
     public static void Enter(Part next)
     {

@@ -13,7 +13,18 @@ public sealed class Mesh
     public SN.Vector3[]? Normals { get; set; }
     public System.Numerics.Vector2[]? UVs { get; set; }
     public int[] LineIndices { get; private set; }   // pairs (a,b)
-    public int[] TriIndices { get; }   // triples (a,b,c)
+    public int[] TriIndices { get; private set; }   // triples (a,b,c)
+
+    /// <summary>
+    /// Replace triangle indices in place (e.g. dig mouths). Bumps
+    /// <see cref="GeometryVersion"/> so the GPU mesh reuploads the shorter buffer.
+    /// </summary>
+    public void SetTriIndices(int[] tris)
+    {
+        TriIndices = tris ?? Array.Empty<int>();
+        GeometryVersion++;
+        RecalculateNormalsSmooth();
+    }
 
     // Metadata used by SceneView for procedural LOD
     public MeshKind Kind { get; init; } = MeshKind.Generic;
@@ -44,10 +55,11 @@ public sealed class Mesh
     /// <summary>Bumped when vertex data changes in place (planet sculpting).</summary>
     public int GeometryVersion { get; private set; }
 
-    public void NotifyVerticesChanged()
+    public void NotifyVerticesChanged(bool recalculateNormals = true)
     {
         GeometryVersion++;
-        RecalculateNormalsSmooth();
+        if (recalculateNormals)
+            RecalculateNormalsSmooth();
     }
 
     int _boundsGeomVersion = int.MinValue;

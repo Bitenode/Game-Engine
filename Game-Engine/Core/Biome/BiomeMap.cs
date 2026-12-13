@@ -48,18 +48,70 @@ public sealed class BiomeMap
     // bake walks neighbouring texels, so it smeared biome borders into steps, while a
     // coarse chunk asking far-apart points got the true answer. The same ground then
     // changed shape when it refined. Mesh jobs and the bake also raced on the one slot.
-    [ThreadStatic] static BiomeMap? t_cacheMap;
-    [ThreadStatic] static int t_cacheFrame;
-    [ThreadStatic] static SN.Vector3 t_cacheDir;
-    [ThreadStatic] static float t_cacheAlt;
-    [ThreadStatic] static BiomeBlend[]? t_cache;
+    // Now a small exact-key memo per thread: a mesh job asks for one vertex's biomes
+    // from the shell, the shore sand, the water sheet and the river carve, and then
+    // again for the water patch on the same grid. Keyed on this map, its settings
+    // version and the recipe, so a bake or graph apply never reads stale blends.
+    [ThreadStatic] static ColumnSampleMemo<BiomeBlend[]>? t_memo;
+    int _version;
 
     [ThreadStatic] static (BiomeDefinition biome, float dist)[]? t_candidates;
     static readonly Comparison<(BiomeDefinition biome, float dist)> s_byDistance =
         static (a, b) => a.dist.CompareTo(b.dist);
 
+    bool _useSelectClassifier;
+
     /// <summary>When true (BiomeSelect wired), altitude weighs more in classification.</summary>
-    public bool UseSelectClassifier { get; set; }
+    public bool UseSelectClassifier
+    {
+        get => _useSelectClassifier;
+        set
+        {
+            if (_useSelectClassifier == value) return;
+            _useSelectClassifier = value;
+            _version++;
+        }
+    }
+
+    /// <summary>
+    /// Baked climate for the current recipe. When set, <see cref="GetBiomes(SN.Vector3, float)"/>
+    /// reads temperature/moisture from the atlas (bilinear, 256² per face) instead of
+    /// re-running the river/rain-shadow/wetland noise stack on every call — that stack
+    /// made each biome lookup ~0.3 ms, which was most of the cost of building a chunk.
+    /// Ignored when its recipe hash no longer matches the config. Clear before a bake.
+    /// </summary>
+    public PlanetClimateAtlas? ClimateAtlas
+    {
+        get => _climateAtlas;
+        set
+        {
+            if (ReferenceEquals(_climateAtlas, value)) return;
+            _climateAtlas = value;
+            _version++;
+        }
+    }
+    PlanetClimateAtlas? _climateAtlas;
+
+    bool TrySampleAtlasClimate(SN.Vector3 dir, float altitude, out float temperature, out float moisture)
+    {
+        var atlas = ClimateAtlas;
+        if (atlas == null || (_config != null && atlas.RecipeHash != _config.RecipeHash))
+        {
+            temperature = 0f;
+            moisture = 0f;
+            return false;
+        }
+
+        atlas.Sample(dir, out temperature, out moisture, out float height, out _, out _, out _, out _);
+        // The atlas texel was cooled by the lapse rate at its own surface altitude.
+        // Re-apply the lapse for the altitude actually asked for (none when altitude < 0,
+        // matching GetTemperature).
+        float lapse = Math.Clamp(_config?.AltitudeLapseRate ?? 0.35f, 0f, 1.5f);
+        float altAtlas = NormalizeAltitude(height);
+        float altHere = altitude >= 0f ? altitude : 0f;
+        temperature = Math.Clamp(temperature + (altAtlas - altHere) * lapse, 0f, 1f);
+        return true;
+    }
 
     public BiomeMap(int seed, BiomeDefinition[]? biomes = null, float noiseScale = 2f,
         float tempLatWeight = 1f, float tempNoiseWeight = 0.15f,
@@ -107,7 +159,19 @@ public sealed class BiomeMap
         _riverPrimary = riverPrimary;
         _riverMeander = riverMeander;
         _ridgeNoise = ridgeNoise;
+        _version++;
     }
+
+    /// <summary>
+    /// Call after mutating settings this map reads from its bound <see cref="PlanetConfig"/>
+    /// (ecotones, lapse rate, latitude bands…) so memoised blends are dropped.
+    /// </summary>
+    public void InvalidateBiomeCache() => _version++;
+
+    /// <summary>Changes whenever a setting that alters <see cref="GetBiomes(SN.Vector3, float)"/> changes.</summary>
+    public int CacheVersion => _version;
+
+    long MemoTag => unchecked(((long)_version << 32) ^ (long)(_config?.RecipeHash ?? 0UL));
 
     /// <summary>
     /// Get blended biomes at a point on the unit sphere (no altitude).
@@ -121,16 +185,18 @@ public sealed class BiomeMap
     /// </summary>
     public BiomeBlend[] GetBiomes(SN.Vector3 sphereDir, float altitude)
     {
-        int frame = Game_Engine.Core.Time.frameCount;
-        if (t_cache != null
-            && ReferenceEquals(t_cacheMap, this)
-            && frame == t_cacheFrame
-            && altitude == t_cacheAlt
-            && sphereDir == t_cacheDir)
-            return t_cache;
+        var memo = t_memo ??= new ColumnSampleMemo<BiomeBlend[]>(2048);
+        long tag = MemoTag;
+        System.Threading.Interlocked.Increment(ref Planet.ColumnSampleStats.BiomeCalls);
+        if (memo.TryGet(this, tag, sphereDir, altitude, out var cached))
+            return cached;
+        System.Threading.Interlocked.Increment(ref Planet.ColumnSampleStats.BiomeEvals);
 
-        float temperature = GetTemperature(sphereDir, altitude);
-        float moisture = GetMoisture(sphereDir, altitude);
+        if (!TrySampleAtlasClimate(sphereDir, altitude, out float temperature, out float moisture))
+        {
+            temperature = GetTemperature(sphereDir, altitude);
+            moisture = GetMoisture(sphereDir, altitude);
+        }
 
         // Ecotone edge noise override
         float edgeAmp = _edgeDistortionAmp;
@@ -264,11 +330,7 @@ public sealed class BiomeMap
 
     BiomeBlend[] CacheBiomes(SN.Vector3 sphereDir, float altitude, BiomeBlend[] results)
     {
-        t_cacheMap = this;
-        t_cacheFrame = Game_Engine.Core.Time.frameCount;
-        t_cacheDir = sphereDir;
-        t_cacheAlt = altitude;
-        t_cache = results;
+        t_memo?.Set(this, MemoTag, sphereDir, altitude, results);
         return results;
     }
 
@@ -342,7 +404,10 @@ public sealed class BiomeMap
     /// <summary>0–1 climate moisture used to bias shore sand (no biome recursion).</summary>
     public float SampleShoreClimateWeight(SN.Vector3 dir, float altitude = -1f)
     {
-        float moist = GetMoisture(dir, altitude);
+        // Baked moisture when there is one: this runs for every shell vertex and
+        // the live stack (river proximity, rain shadow, wetlands) is the slow part.
+        if (!TrySampleAtlasClimate(dir, altitude, out _, out float moist))
+            moist = GetMoisture(dir, altitude);
         float bias = _config?.ShoreClimateBias ?? 0.35f;
         // Wet climates thicken the sand band; arid climates thin it.
         return Math.Clamp(0.55f + (moist - 0.5f) * 2f * bias, 0.25f, 1.35f);

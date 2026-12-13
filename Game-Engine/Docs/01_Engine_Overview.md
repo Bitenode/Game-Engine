@@ -73,7 +73,7 @@ Game-Engine/
 │   │   │   ├── Skybox.cs        # Sky gradient + equirectangular texture
 │   │   │   ├── Terrain.cs       # Heightmap terrain with splatmaps
 │   │   │   ├── TerrainStreamer.cs # Camera-centered terrain tile streaming
-│   │   │   ├── PlanetTerrain.cs # Cube-sphere planet: height cubemap crust + crust-band caves
+│   │   │   ├── PlanetTerrain.cs # Cube-sphere planet: height cubemap crust, crust-band caves, play dig routing (pit / terrace / tunnel)
 │   │   │   ├── PlanetAtmosphere.cs # Per-planet atmosphere / clouds / day-night
 │   │   │   ├── PlanetVegetationSystem.cs # Biome vegetation streaming
 │   │   │   ├── PlanetWeatherController.cs # Biome-blended weather + BiomeWeatherRuntime snow/wetness
@@ -138,6 +138,8 @@ Game-Engine/
 │   │       └── CustomShaderCache.cs # API over ShaderLibrary
 │   ├── Editor/                  # Editor-only helpers (not runtime components)
 │   │   └── EditorJobScheduler.cs # Thread-pool jobs + Avalonia UI post (see EditorJobs façade)
+│   ├── Diagnostics/             # Editor/runtime diagnostics
+│   │   └── MainThreadWatch.cs   # Logs main-thread stalls (game update / render sections)
 │   ├── Extensibility/           # Editor extension system
 │   │   ├── ExtensionService.cs  # Extension discovery and loading
 │   │   ├── EditorExtension.cs   # Base class for extensions
@@ -162,7 +164,9 @@ Game-Engine/
 │   │   ├── PlanetConfig.cs      # Planet generation/runtime budgets config
 │   │   ├── PlanetSurfaceCubemap.cs # Height + splat + dig deltas
 │   │   ├── PlanetCubemapBaker.cs # Bake cubemap from biome graph
+│   │   ├── PlanetBakeCacheIO.cs # Disk cache for cubemap/climate bakes (dig deltas stay in .planetvox)
 │   │   ├── CrustCaveSampler.cs # Crust-band cave occupancy
+│   │   ├── PlanetShellDeformer.cs # Play shell preview + dig mouth punch
 │   │   ├── PlanetDensitySampler.cs # Heightfield + crust-band caves
 │   │   ├── PlanetMeshGenerator.cs # Height cubemap shell + crust caves
 │   │   ├── PlanetClimateAtlas.cs # Companion climate LUTs

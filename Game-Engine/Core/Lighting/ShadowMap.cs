@@ -120,6 +120,12 @@ public sealed class CascadedShadowMap : IDisposable
     /// <summary>Bitmask of cascades rendered at least once so far.</summary>
     public int InitializedCascadeMask { get; private set; }
 
+    /// <summary>
+    /// Remaining frames that must rebuild every cascade. Weather clear→haze used to
+    /// leave staggered far cascades one frame behind and paint angular blotches.
+    /// </summary>
+    public static int ForceFullUpdateFrames { get; set; }
+
     int _staggerFrame;
 
     /// <summary>
@@ -130,6 +136,11 @@ public sealed class CascadedShadowMap : IDisposable
     public int NextStaggeredCascadeMask(bool forceAll = false)
     {
         int fullMask = (1 << CascadeCount) - 1;
+        if (ForceFullUpdateFrames > 0)
+        {
+            ForceFullUpdateFrames--;
+            forceAll = true;
+        }
         if (forceAll || (InitializedCascadeMask & fullMask) != fullMask || CascadeCount <= 2)
         {
             InitializedCascadeMask |= fullMask;

@@ -314,6 +314,7 @@ public sealed class PlanetWeatherController : Behavior
             CurrentState = target;
             _stateHoldUntil = now + GetStateHoldDuration(target);
             StateBlend = 0f;
+            CascadedShadowMap.ForceFullUpdateFrames = Math.Max(CascadedShadowMap.ForceFullUpdateFrames, 3);
             if (CurrentState is PlanetWeatherState.Rain or PlanetWeatherState.Storm)
                 Wetness = Math.Max(Wetness, 0.9f);
             if (CurrentState == PlanetWeatherState.Snow)
@@ -422,15 +423,43 @@ public sealed class PlanetWeatherController : Behavior
             return;
         }
 
+        float fogDt = Math.Max(UpdateIntervalSeconds, 0.05f);
+        // Clear must release weather fog. Leaving FogEnabled forced on with a
+        // cloudiness-driven density made clear→haze transitions look like broken
+        // shadow bands on the crust.
+        if (CurrentState == PlanetWeatherState.Clear)
+        {
+            if (_capturedPost)
+            {
+                _post.FogEnabled = _basePostFogEnabled;
+                _post.FogDensity = Damp(_post.FogDensity, _basePostFogDensity, 1.1f, fogDt);
+                _post.FogStart = Damp(_post.FogStart, _basePostFogStart, 1.1f, fogDt);
+                _post.FogEnd = Damp(_post.FogEnd, _basePostFogEnd, 1.1f, fogDt);
+                _post.VolumetricFogEnabled = _basePostVolFogEnabled;
+                _post.VolumetricFogDensity = Damp(_post.VolumetricFogDensity, _basePostVolFogDensity, 1.1f, fogDt);
+                _post.VolumetricFogMaxDistance = Damp(_post.VolumetricFogMaxDistance, _basePostVolFogMaxDistance, 1.1f, fogDt);
+            }
+            else
+            {
+                _post.FogEnabled = _post.FogDensity > 0.0015f;
+                _post.FogDensity = Damp(_post.FogDensity, 0.0008f, 1.1f, fogDt);
+                _post.FogEnd = Damp(_post.FogEnd, 420f, 1.1f, fogDt);
+                _post.VolumetricFogEnabled = false;
+            }
+            _effectsApplied = true;
+            return;
+        }
+
         _post.FogEnabled = true;
         _post.FogColor = new SN.Vector3(0.62f, 0.64f, 0.66f);
-        float fogDt = Math.Max(UpdateIntervalSeconds, 0.05f);
         float fogTarget = Math.Clamp(0.004f + Cloudiness * 0.012f * fogBias, 0.0005f, 0.04f);
         float fogEndTarget = 320f - Cloudiness * 90f;
         // Damp fog instead of snapping every weather step (looked like flash strobing).
         _post.FogDensity = Damp(_post.FogDensity, fogTarget, 0.9f, fogDt);
         _post.FogStart = 8f;
         _post.FogEnd = Damp(_post.FogEnd, fogEndTarget, 0.9f, fogDt);
+        // Weather haze is distance fog only — volumetric sampling of cascade 0
+        // left hard angular shadow blotches when clear flipped to cloudy/fog.
         _post.VolumetricFogEnabled = false;
         _post.VolumetricFogDensity = Math.Clamp(_post.FogDensity * 0.45f, 0.0005f, 0.02f);
         _post.VolumetricFogMaxDistance = Math.Clamp(360f - Cloudiness * 100f, 120f, 360f);

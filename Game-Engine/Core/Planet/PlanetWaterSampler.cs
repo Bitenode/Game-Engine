@@ -335,6 +335,16 @@ public static class PlanetWaterSampler
         return height;
     }
 
+    // The shell asks this for shore sand and the water patch asks again for the
+    // same vertex (same terrain radius unless dug). Remembered per thread.
+    [ThreadStatic] static ColumnSampleMemo<PlanetWaterSurfaceSample>? t_waterMemo;
+
+    static long WaterMemoTag(PlanetConfig config, BiomeMap biomeMap, PlanetClimateAtlas? climateAtlas)
+        => unchecked((long)config.RecipeHash
+                     ^ ((long)biomeMap.CacheVersion << 40)
+                     ^ ((long)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(biomeMap) << 8)
+                     ^ (climateAtlas != null ? (long)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(climateAtlas) << 20 : 0L));
+
     public static PlanetWaterSurfaceSample SampleWaterSurface(
         SN.Vector3 sphereDir,
         PlanetConfig config,
@@ -349,6 +359,29 @@ public static class PlanetWaterSampler
             return PlanetWaterSurfaceSample.Empty;
 
         sphereDir = SN.Vector3.Normalize(sphereDir);
+        var memo = t_waterMemo ??= new ColumnSampleMemo<PlanetWaterSurfaceSample>(2048);
+        long tag = WaterMemoTag(config, biomeMap, climateAtlas);
+        System.Threading.Interlocked.Increment(ref ColumnSampleStats.WaterCalls);
+        if (memo.TryGet(config, tag, sphereDir, terrainRadius, out var cached))
+            return cached;
+        System.Threading.Interlocked.Increment(ref ColumnSampleStats.WaterEvals);
+
+        var sample = SampleWaterSurfaceCore(
+            sphereDir, config, biomeMap, terrainRadius, riverPrimary, riverMeander, resolveBiomeIndex, climateAtlas);
+        memo.Set(config, tag, sphereDir, terrainRadius, sample);
+        return sample;
+    }
+
+    static PlanetWaterSurfaceSample SampleWaterSurfaceCore(
+        SN.Vector3 sphereDir,
+        PlanetConfig config,
+        BiomeMap biomeMap,
+        float terrainRadius,
+        SimplexNoise? riverPrimary,
+        SimplexNoise? riverMeander,
+        Func<string, int> resolveBiomeIndex,
+        PlanetClimateAtlas? climateAtlas)
+    {
         bool belowOcean = IsBelowOcean(config, terrainRadius, 0.25f);
         if (!belowOcean
             && PlanetSurfaceUtility.TryGetLavaLake(config, sphereDir, terrainRadius, out float lavaR, out float magma, out string? lavaBiome)
@@ -364,8 +397,14 @@ public static class PlanetWaterSampler
                 lavaR, Math.Clamp(magma, 0.4f, 1f), shoreIdx, PlanetWaterKind.Lava, 6);
         }
 
-        // LavaRiver channels
-        if (!belowOcean && config.LavaRivers is { Length: > 0 })
+        // LavaRiver channels — stay inland of the coast so the water mesh never
+        // bridges a lava ribbon into the ocean sheet (cliff wedges / mixed quads).
+        // Skip volcano cone walls (caldera lakes are handled above).
+        float lavaCoastMargin = MathF.Max(8f, config.Radius * 0.0008f);
+        bool lavaCoastClear = !IsBelowOcean(config, terrainRadius, lavaCoastMargin);
+        bool onVolcanoSkirt = PlanetSurfaceUtility.SampleVolcanoRockMask(config, sphereDir) > 0.28f
+            && PlanetSurfaceUtility.SampleMagmaBowl(config, sphereDir) < 0.04f;
+        if (!belowOcean && lavaCoastClear && !onVolcanoSkirt && config.LavaRivers is { Length: > 0 })
         {
             float lavaMask = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out float lavaDepth, out string lavaTargetBiome);
             if (lavaMask > 0.12f)
@@ -691,8 +730,9 @@ public static class PlanetWaterSampler
                 bestW = MathF.Max(bestW, seaShoreW);
         }
 
-        //  Charred volcanic banks along LavaRiver channels
-        if (!belowOcean && config.LavaRivers is { Length: > 0 })
+        //  Charred volcanic banks along LavaRiver channels (same coast clearance as the sheet)
+        if (!belowOcean && !IsBelowOcean(config, terrainRadius, MathF.Max(4f, config.Radius * 0.00045f))
+            && config.LavaRivers is { Length: > 0 })
         {
             float core = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out _, out string lavaBiome, 1f);
             float charMul = 1f;

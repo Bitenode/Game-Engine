@@ -57,6 +57,8 @@ public sealed class PlanetVoxelSphereStroke
     public float Radius { get; set; }
     public float DensityDelta { get; set; }
     public float Falloff { get; set; }
+    /// <summary>Tunnel entrance. Shell triangles within a metre of this stroke are omitted.</summary>
+    public bool OpensShell { get; set; }
 }
 
 /// <summary>Sparse density delta at an integer cell in planet-local space (cell origin = IX/IY/IZ * cellSize).</summary>

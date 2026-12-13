@@ -23,19 +23,82 @@ public static class PlanetSurfaceUtility
         if (!slots.TryGetValue(nodeId, out int slot) || slot < 0)
             return 1f;
 
+        float alt = Math.Clamp(normalizedAlt, 0f, 1f);
+        System.Threading.Interlocked.Increment(ref ColumnSampleStats.NodeMaskCalls);
+
+        // Every mask (ecotone, lava river, geyser, spring, archipelago…) is asked
+        // for the same vertex, and Evaluate walks the whole program up to the slot
+        // each time. Walk it once per (direction, altitude) and keep all masks.
+        var memo = t_nodeMask ??= new NodeMaskMemo();
+        if (!ReferenceEquals(memo.Graph, graph) || !ReferenceEquals(memo.Slots, slots))
+            memo.Bind(graph, slots);
+
+        int count = memo.SlotIds.Length;
+        if (!memo.SlotIndex.TryGetValue(slot, out int si))
+            return Math.Clamp(graph.Evaluate(slot, MakeMaskContext(config, sphereDir, alt)), 0f, 1f);
+
+        int h = ColumnSampleMemo<float>.Hash(sphereDir, alt) & (NodeMaskMemo.Capacity - 1);
+        if (!(memo.Valid[h] && memo.Alt[h] == alt && memo.Dir[h] == sphereDir))
+        {
+            var ctx = MakeMaskContext(config, sphereDir, alt);
+            graph.EvaluateSlots(memo.SlotIds, in ctx, memo.Values.AsSpan(h * count, count));
+            memo.Dir[h] = sphereDir;
+            memo.Alt[h] = alt;
+            memo.Valid[h] = true;
+            System.Threading.Interlocked.Increment(ref ColumnSampleStats.NodeMaskEvals);
+        }
+        return Math.Clamp(memo.Values[h * count + si], 0f, 1f);
+    }
+
+    static BiomeEvalContext MakeMaskContext(PlanetConfig config, SN.Vector3 sphereDir, float alt)
+    {
         float lat = Math.Clamp(sphereDir.Y, -1f, 1f);
         float lon = MathF.Atan2(sphereDir.Z, sphereDir.X) / MathF.PI;
-        var ctx = new BiomeEvalContext
+        return new BiomeEvalContext
         {
             Latitude = lat,
             Longitude = lon,
-            Altitude = Math.Clamp(normalizedAlt, 0f, 1f),
+            Altitude = alt,
             SphereX = sphereDir.X,
             SphereY = sphereDir.Y,
             SphereZ = sphereDir.Z,
             Seed = config.Seed,
         };
-        return Math.Clamp(graph.Evaluate(slot, in ctx), 0f, 1f);
+    }
+
+    [ThreadStatic] static NodeMaskMemo? t_nodeMask;
+
+    sealed class NodeMaskMemo
+    {
+        public const int Capacity = 2048;
+        public CompiledScalarGraph? Graph;
+        public System.Collections.Generic.Dictionary<string, int>? Slots;
+        public int[] SlotIds = Array.Empty<int>();
+        public readonly System.Collections.Generic.Dictionary<int, int> SlotIndex = new();
+        public readonly SN.Vector3[] Dir = new SN.Vector3[Capacity];
+        public readonly float[] Alt = new float[Capacity];
+        public readonly bool[] Valid = new bool[Capacity];
+        public float[] Values = Array.Empty<float>();
+
+        public void Bind(CompiledScalarGraph graph, System.Collections.Generic.Dictionary<string, int> slots)
+        {
+            Graph = graph;
+            Slots = slots;
+            SlotIndex.Clear();
+            var ids = new System.Collections.Generic.List<int>(slots.Count);
+            foreach (var kv in slots)
+            {
+                if (kv.Value < 0 || SlotIndex.ContainsKey(kv.Value))
+                    continue;
+                SlotIndex[kv.Value] = ids.Count;
+                ids.Add(kv.Value);
+            }
+            SlotIds = ids.ToArray();
+            int need = Capacity * Math.Max(1, SlotIds.Length);
+            if (Values.Length < need)
+                Values = new float[need];
+            Array.Clear(Valid);
+        }
     }
     public static float SampleHeight(
         PlanetConfig config,

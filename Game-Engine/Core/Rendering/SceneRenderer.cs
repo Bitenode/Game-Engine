@@ -1487,10 +1487,9 @@ namespace Game_Engine.Core
                     var gpuMesh = cache.GetMesh(mesh);
                     depthShader.SetMatrix4("uMVP", planetWorld * lightVP);
                     gpuMesh.Draw();
-
-                    var cave = leaves[i].GeneratedCaveMesh;
-                    if (cave != null && planet.Config is { CameraBelowCrust: true })
-                        cache.GetMesh(cave).Draw();
+                    // Cave meshes stay out of the sun shadow map. They sit under the
+                    // shell and were darkening the surface, then flickering as chunks
+                    // streamed in and out.
                 }
             }
         }
@@ -4634,10 +4633,11 @@ namespace Game_Engine.Core
             if (radiusWorld < 2f)
                 radiusWorld = MathF.Max(1f, atmo.GroundRadius);
             planetShader.SetFloat("uPlanetRadius", radiusWorld);
-            ResolveWeatherOverlays(planet, out float wetness, out float snowCoverage, out float weatherOn);
+            ResolveWeatherOverlays(planet, out float wetness, out float snowCoverage, out float weatherOn, out float cloudiness);
             planetShader.SetFloat("uWetness", wetness);
             planetShader.SetFloat("uSnowCoverage", snowCoverage);
             planetShader.SetFloat("uWeatherEnabled", weatherOn);
+            planetShader.SetFloat("uCloudiness", cloudiness);
 
             planetShader.SetInt("uAtmoEnabled", atmo.Enabled ? 1 : 0);
             planetShader.SetVector3("uAtmoSunDir", atmo.SunDir);
@@ -4676,8 +4676,19 @@ namespace Game_Engine.Core
             }
 
             float camRadial = (camPos - planetCenter).Length();
-            bool belowCrust = planet.Config.CameraBelowCrust || camRadial < radiusWorld * 0.97f;
-            if (belowCrust)
+            float localCrustWorld = radiusWorld;
+            if (planet.TryGetSphereDirectionAtWorldPos(camPos, out var camDir))
+                localCrustWorld = planet.SampleLocalCrustRadius(camDir) * planet.GetWorldRadiusScale();
+            // Only when the camera is actually under this column. The old 0.97-radius
+            // test and the below-crust latch were true on low ground, which drew cave
+            // meshes through the shell and turned culling off.
+            bool underLocalCrust = camRadial < localCrustWorld - 2.5f;
+            // Standing at a dug tunnel mouth (pit wall or floor hole) the camera is
+            // still over the crust, but the tunnel behind the opening must be drawn
+            // or the mouth reads as a hole into the void.
+            bool drawCaves = underLocalCrust
+                || planet.ShellMouthOverlapsLocal(planet.WorldToLocal(camPos), planet.WorldToLocalLength(12f));
+            if (underLocalCrust)
                 gl.Disable(EnableCap.CullFace);
             else
             {
@@ -4710,8 +4721,14 @@ namespace Game_Engine.Core
                 gpuMesh.Draw();
 
                 var cave = leaf.GeneratedCaveMesh;
-                if (cave != null && planet.Config.CameraBelowCrust)
-                    cache.GetMesh(cave).Draw();
+                if (cave == null || !drawCaves) continue;
+                gl.Disable(EnableCap.CullFace);
+                cache.GetMesh(cave).Draw();
+                if (!underLocalCrust)
+                {
+                    gl.Enable(EnableCap.CullFace);
+                    gl.CullFace(TriangleFace.Back);
+                }
             }
 
             gl.DepthFunc(DepthFunction.Less);
@@ -4970,11 +4987,17 @@ namespace Game_Engine.Core
         /// <summary>True while planet biome CPU textures are still trickling in one-per-frame.</summary>
         public static bool BiomeTexturesStreaming => _biomeTexDirty;
 
-        static void ResolveWeatherOverlays(PlanetTerrain planet, out float wetness, out float snowCoverage, out float weatherOn)
+        static void ResolveWeatherOverlays(
+            PlanetTerrain planet,
+            out float wetness,
+            out float snowCoverage,
+            out float weatherOn,
+            out float cloudiness)
         {
             wetness = 0f;
             snowCoverage = 0f;
             weatherOn = 0f;
+            cloudiness = 0f;
             if (UnderwaterQuery.AnyPlayerPlanetSubmerged())
                 return;
 
@@ -4989,7 +5012,11 @@ namespace Game_Engine.Core
                     snowCoverage = Math.Max(wx.SnowCoverage, BiomeWeatherRuntime.EffectiveSnowCover);
                     if (wx.SnowIntensity > 0.05f)
                         snowCoverage = Math.Max(snowCoverage, 0.9f);
-                    weatherOn = (wetness > 0.02f || snowCoverage > 0.02f || wx.RainIntensity > 0.05f) ? 1f : 0f;
+                    cloudiness = Math.Clamp(wx.Cloudiness, 0f, 1f);
+                    if (wx.CurrentState != PlanetWeatherState.Clear)
+                        cloudiness = Math.Max(cloudiness, 0.55f);
+                    weatherOn = (wetness > 0.02f || snowCoverage > 0.02f || wx.RainIntensity > 0.05f
+                        || cloudiness > 0.35f) ? 1f : 0f;
                     return;
                 }
             }

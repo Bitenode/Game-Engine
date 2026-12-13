@@ -496,7 +496,7 @@ Planet terrain component for cube-sphere worlds with a **height-cubemap shell**,
 - `VolumetricMaxCellSize` — cave-band leaf refinement threshold (**3.5** orbit; **11** when `CameraBelowCrust`)
 - `EnableTransvoxelTransitions` — Lengyel transition cells on crust-cave LOD seams
 - Outer crust is always a height-cubemap shell; fine leaves may add a Transvoxel crust-cave mesh
-- Dig/build near the surface edits height deltas; underground edits cave-band occupancy. While `SurfaceBakePending`, a scratch cubemap may hold deltas only until the graph bake completes (`HasBaseHeights`)
+- Play dig routing: **down** → height deltas; **shallow wall** → terrace brush; **tall wall** → occupancy tunnels (+ shell mouth). Pass **`digDirection`** and **`surfaceNormal`** for correct sideways routing. While `SurfaceBakePending`, a scratch cubemap may hold deltas only until the graph bake completes (`HasBaseHeights`)
 - Play interior (inside crust latch): `MaxLodDepth` up to **6**, leaf cap **~120–160**, **~14** generation schedules per update; orbit play uses **32–64** leaves, depth **4–5**, **6** schedules
 - Play LOD is driven by **Game View only**; Scene View renders but does not split/merge during Play
 
@@ -504,15 +504,20 @@ Planet terrain component for cube-sphere worlds with a **height-cubemap shell**,
 - `SavePlanetAsset()` / `LoadPlanetAsset()` — persist/load `.planet` JSON and `.planetvox` sidecar
 - `SaveVoxelEdits()` / `LoadVoxelEdits(voxelEditsPath?)` — write/read sidecar v3 (sparse `HeightDeltaSparse` preferred; legacy v1/v2 strokes and full faces still load). If the cubemap is not ready at load time, height deltas are held until `ApplySurfaceBakeResult`
 - `WorldToLocal` / `LocalToWorld` / `WorldToLocalLength` / `LocalToWorldLength` — `PlanetSpace` conversion
-- `RaycastDensity` / `Raycast` — height-cubemap march first; crust-cave density when underground; fills `PlanetDensityHit`
-- `RaycastDensityGameplay` / `SpherecastGameplay` — same field, gameplay quality 32/4
-- `RaycastPaintSurface` — play-mode tool pick
+- `RaycastDensity` / `Spherecast` — volumetric field; fills `PlanetDensityHit`
+- `RaycastDensityGameplay` / `SpherecastGameplay` — gameplay quality **32** steps / **4** refine
+- `RaycastHeightfield` — edited height cubemap march
+- `RaycastDigTarget` / `RaycastPaintSurface` — play/editor paint pick (pits, tunnel mouths, crust projection)
+- `Raycast` — heightfield unless tunnelled mouth; then density
+- `TrySampleWorldDensity(worldPos, out density)` — same field as meshing (negative solid, positive air)
+- `LastDigTiming` — last play stroke breakdown (brush / terrace / tunnel / preview sub-timings)
 - `Spherecast(...)` — thick density query
 - `SampleCollisionRadius(sphereDir)` — alias for `SampleStandWorldRadius` (height cubemap + dig deltas)
 - `SampleStandWorldRadius(sphereDir)` — fast player stand; prefers fresh visible leaf shell radius on peaks; no per-tick river carve
 - `SampleUndugStandWorldRadius(sphereDir)` — base cubemap without dig deltas (dry land pits vs ocean basins)
 - `SampleSurfaceRadius(sphereDir)` — edited height cubemap radius (water, orbit, vegetation). Not cave contact
-- `DigSphere` / `BuildSphere` — surface → height deltas; underground → cave occupancy
+- `DigSphere(worldCenter, radius, strength, falloff, digDirection, surfaceNormal)` — routed height / terrace / tunnel / build (see Planet System doc)
+- `BuildSphere` — add occupancy or raise height per route
 - `BuildSphere(worldCenter, radius, strength, falloff)` — add density
 - `SmoothSphere(worldCenter, radius, strength, falloff)` — blend neighborhood density toward a local average
 - `FlattenSphere(worldCenter, radius, strength, falloff, targetDensity)` — pull density toward a target iso
@@ -1490,7 +1495,7 @@ Play-mode planet sculpting behavior (Standard Assets). Added automatically by `P
 - **RMB** / **Shift+LMB** / **G** — build
 - **`[` / `]`** — radius; **`-` / `=`** — strength
 
-**Picking:** Game View uses the camera **screen ray** → `PlanetTerrain.RaycastPaintSurface`. Scene View play clicks use `PlanetTool.ApplyStrokeAt` at the cursor hit.
+**Picking:** Game View uses the camera **screen ray** → `PlanetTerrain.RaycastDigTarget`, then `DigSphere(..., dir, hit.Normal)`. Scene View play clicks use `PlanetTool.ApplyStrokeAt` at the cursor hit (heightfield-oriented pick).
 
 **Persistence:** stroke end calls `SaveVoxelEdits()`; clears player stand cache via `RigidbodyPlayer.InvalidateCollisionCache()`.
 

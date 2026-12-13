@@ -1776,7 +1776,46 @@ public sealed class PlanetVegetationSystem : Behavior
     static int HashPlacement(PlanetVegetationPlacement p)
         => HashCode.Combine(p.DirX, p.DirY, p.DirZ, p.TexturePath ?? "", p.ModelPath ?? "");
 
+    // Where a carpet tick's time went, for the rare tick that runs far past its 2 ms
+    // budget (one froze play for 35 s with only "StepCarpetBand" on the stack).
+    static long s_carpetProfDensity, s_carpetProfPrepare, s_carpetProfRegister, s_carpetProfPick, s_carpetProfReseat, s_carpetProfDrop, s_carpetProfRecycle;
+    static int s_carpetProfVisited, s_carpetProfSampled, s_carpetProfPlanted, s_carpetProfLines;
+    static string s_carpetProfStage = "";
+    const double CarpetProfReportMs = 400.0;
+
     void TickLocalGpuGrassCarpet(SN.Vector3 cameraPos, float dt)
+    {
+        long tickStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        s_carpetProfDensity = s_carpetProfPrepare = s_carpetProfRegister = s_carpetProfPick = s_carpetProfReseat = s_carpetProfDrop = s_carpetProfRecycle = 0;
+        s_carpetProfVisited = s_carpetProfSampled = s_carpetProfPlanted = 0;
+        s_carpetProfStage = "start";
+        try
+        {
+            TickLocalGpuGrassCarpetCore(cameraPos, dt);
+        }
+        finally
+        {
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - tickStart) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (ms >= CarpetProfReportMs && s_carpetProfLines < 12)
+            {
+                s_carpetProfLines++;
+                double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                var sb = new System.Text.StringBuilder(320);
+                sb.Append($"[PlanetVegetation] carpet tick {ms:0} ms (budget {CarpetFrameBudgetSec * 1000:0} ms) stage={s_carpetProfStage}")
+                  .Append($" density={s_carpetProfDensity * k:0}ms prepare={s_carpetProfPrepare * k:0}ms register={s_carpetProfRegister * k:0}ms pick={s_carpetProfPick * k:0}ms")
+                  .Append($" reseat={s_carpetProfReseat * k:0}ms drop={s_carpetProfDrop * k:0}ms recycle={s_carpetProfRecycle * k:0}ms")
+                  .Append($" visited={s_carpetProfVisited} sampled={s_carpetProfSampled} planted={s_carpetProfPlanted} patches={_carpetDirs.Count} rejected={_carpetRejected.Count}");
+                for (int i = 0; i < _carpetBands.Length; i++)
+                {
+                    var b = _carpetBands[i];
+                    sb.Append($" band{b.Id}[ring={b.Ring}/{b.Rings} k={b.K} added={b.Added} cut={(b.Cut ? 1 : 0)} settled={(b.Settled ? 1 : 0)} skip={(b.SkipDone ? 1 : 0)}]");
+                }
+                Log.Warning(sb.ToString());
+            }
+        }
+    }
+
+    void TickLocalGpuGrassCarpetCore(SN.Vector3 cameraPos, float dt)
     {
         if (_terrain?.Config == null) return;
         PlanetGrassTextureCache.EnsureCarpetMix();
@@ -1824,16 +1863,21 @@ public sealed class PlanetVegetationSystem : Behavior
         float sinceDropM = float.IsNaN(_carpetDropDir.X)
             ? float.MaxValue
             : (camDir - _carpetDropDir).Length() * radius;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         if (sinceDropM >= 1f || tickNow - _carpetDropTick >= 30 || tickNow < _carpetDropTick)
         {
+            s_carpetProfStage = "drop";
             DropCarpetOutsideBands(camDir, radius);
             _carpetDropDir = camDir;
             _carpetDropTick = tickNow;
         }
+        long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+        s_carpetProfDrop += t1 - t0;
 
         // Grass planted on a coarse LOD floats once that chunk becomes a hill. Patches on
         // chunks whose mesh just changed are queued and checked first. The rolling slice
         // behind it covers anything a change did not announce.
+        s_carpetProfStage = "reseat";
         ReseatQueuedCarpet(
             checkBudget: ConsoleTight ? 48 : 160,
             fixBudget: ConsoleTight ? 8 : (_reseatNear.Count > 24 ? 48 : 24),
@@ -1842,6 +1886,8 @@ public sealed class PlanetVegetationSystem : Behavior
             checkBudget: ConsoleTight ? (moving ? 8 : 12) : (moving ? 16 : 48),
             fixBudget: ConsoleTight ? 3 : 6,
             h);
+        long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+        s_carpetProfReseat += t2 - t1;
 
         // Modest raise vs empty-looking Xbox carpets; budgets below still bound work.
         int cap = ConsoleTight ? 1800 : (PlayPerfLimited ? 18000 : 22000);
@@ -1871,10 +1917,13 @@ public sealed class PlanetVegetationSystem : Behavior
         float minKeepM = ConsoleTight ? 90f : 110f;
         if (sinceRecycleM > recycleStepM && (_carpetDirs.Count > softCap || slack < perTick))
         {
+            s_carpetProfStage = "recycle";
+            long r0 = System.Diagnostics.Stopwatch.GetTimestamp();
             int need = Math.Max(perTick, _carpetDirs.Count - softCap);
             RecycleFarCarpet(camDir, radius, need, minKeepM, outer);
             _carpetRecycleDir = camDir;
             slack = cap - _carpetDirs.Count;
+            s_carpetProfRecycle += System.Diagnostics.Stopwatch.GetTimestamp() - r0;
         }
 
         if (_carpetRejected.Count > MaxCarpetRejected)
@@ -1898,7 +1947,11 @@ public sealed class PlanetVegetationSystem : Behavior
         int want = Math.Min(slack, perTick);
         // Near band first: a frame cut short by the deadline still leaves grass at the feet.
         for (int i = 0; i < _carpetBands.Length && want > 0 && _carpetSamplesLeft > 0; i++)
+        {
+            s_carpetProfStage = "band" + i;
             want -= StepCarpetBand(_carpetBands[i], camDir, radius, h, patchR, want);
+        }
+        s_carpetProfStage = "done";
     }
 
     /// <summary>
@@ -2033,7 +2086,11 @@ public sealed class PlanetVegetationSystem : Behavior
                 if ((dir - camDir).LengthSquared() > camMax2 || InsideClearZone(dir))
                     continue;
 
+                s_carpetProfVisited++;
+                long p0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 string? tex = PlanetGrassTextureCache.TryPickReady(token);
+                long p1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                s_carpetProfPick += p1 - p0;
                 if (string.IsNullOrWhiteSpace(tex))
                 {
                     // Its card is still decoding: the cell is neither planted nor ruled out.
@@ -2047,7 +2104,10 @@ public sealed class PlanetVegetationSystem : Behavior
                     band.Cut = true;
                     return added;
                 }
+                s_carpetProfSampled++;
                 float density = CarpetGrassDensity(dir);
+                long p2 = System.Diagnostics.Stopwatch.GetTimestamp();
+                s_carpetProfDensity += p2 - p1;
                 if (density < 0f)
                 {
                     // Chunk mesh not built yet: try again on a later pass.
@@ -2055,7 +2115,12 @@ public sealed class PlanetVegetationSystem : Behavior
                     band.Undecided = true;
                     continue;
                 }
-                if (density <= 0.001f || CarpetCellRoll(token) >= density || !TryPrepareCarpetClump(dir, out var center, out var upLocal, out var surfN))
+                SN.Vector3 center = default, upLocal = default, surfN = default;
+                bool reject = density <= 0.001f || CarpetCellRoll(token) >= density
+                    || !TryPrepareCarpetClump(dir, out center, out upLocal, out surfN);
+                long p3 = System.Diagnostics.Stopwatch.GetTimestamp();
+                s_carpetProfPrepare += p3 - p2;
+                if (reject)
                 {
                     _carpetRejected.Add(token);
                     continue;
@@ -2063,12 +2128,15 @@ public sealed class PlanetVegetationSystem : Behavior
 
                 float yaw = CarpetCellYaw(token);
                 float pr = SlopePatchRadius(patchR, dir, surfN);
-                if (PlanetGpuGrass.RegisterPatch(this, token, center, upLocal, height, yaw, pr, band.Blades, tex, surfN, band.SingleCard) <= 0)
+                int registered = PlanetGpuGrass.RegisterPatch(this, token, center, upLocal, height, yaw, pr, band.Blades, tex, surfN, band.SingleCard);
+                s_carpetProfRegister += System.Diagnostics.Stopwatch.GetTimestamp() - p3;
+                if (registered <= 0)
                 {
                     band.Undecided = true;
                     continue;
                 }
                 AddCarpetPatch(token, dir, center, yaw, patchR, band.Blades);
+                s_carpetProfPlanted++;
                 band.Added++;
                 added++;
             }

@@ -75,6 +75,41 @@ public sealed class PlanetSurfaceCubemap
     /// <summary>Mark Height + splat as authored (call from the cubemap baker only).</summary>
     public void MarkBaseHeightsReady() => HasBaseHeights = true;
 
+    /// <summary>
+    /// Baked base heights and splat for the on-disk bake cache. Dig deltas are not
+    /// written; they live in the <c>.planetvox</c> sidecar. Pair with <see cref="ReadBakedFrom"/>.
+    /// </summary>
+    public void WriteBakedTo(System.IO.BinaryWriter w)
+    {
+        w.Write(Resolution);
+        w.Write(RecipeHash);
+        for (int f = 0; f < 6; f++)
+        {
+            PlanetBakeCacheIO.WriteFloats(w, Height[f]);
+            PlanetBakeCacheIO.WriteUnitBytes(w, Splat0[f]);
+            PlanetBakeCacheIO.WriteUnitBytes(w, Splat1[f]);
+        }
+    }
+
+    /// <summary>Inverse of <see cref="WriteBakedTo"/>; the result reports <see cref="HasBaseHeights"/>.</summary>
+    public static PlanetSurfaceCubemap ReadBakedFrom(System.IO.BinaryReader r)
+    {
+        int res = r.ReadInt32();
+        if (res < MinResolution || res > MaxResolution)
+            throw new System.IO.InvalidDataException($"surface cubemap resolution {res}");
+        ulong hash = r.ReadUInt64();
+        var cube = new PlanetSurfaceCubemap(res, hash);
+        for (int f = 0; f < 6; f++)
+        {
+            PlanetBakeCacheIO.ReadFloats(r, cube.Height[f]);
+            PlanetBakeCacheIO.ReadUnitBytes(r, cube.Splat0[f]);
+            PlanetBakeCacheIO.ReadUnitBytes(r, cube.Splat1[f]);
+        }
+        cube.MarkBaseHeightsReady();
+        cube.BumpVersion();
+        return cube;
+    }
+
     /// <summary>Full bake changed height and splat data.</summary>
     public void BumpVersion()
     {
@@ -247,11 +282,31 @@ public sealed class PlanetSurfaceCubemap
         => (MathF.PI * 0.5f * MathF.Max(1f, surfaceRadius)) / Math.Max(1, Resolution);
 
     /// <summary>
+    /// Ground radius a brush of <paramref name="radius"/> actually touches: the
+    /// minimum 3-texel footprint plus one texel of bilinear spread. Preview deforms
+    /// and remesh invalidation must cover at least this much.
+    /// </summary>
+    public float EffectiveBrushRadius(float radius, float surfaceRadius)
+    {
+        float texel = TexelMeters(surfaceRadius);
+        return MathF.Max(MathF.Max(0.05f, radius), texel * 3f) + texel * 1.5f;
+    }
+
+    /// <summary>
     /// Apply a spherical dig/build brush onto height deltas.
     /// Positive delta lowers the surface (dig), negative raises (build) — matches density convention.
     /// Only visits a local UV window (wrapping across cube edges), not the full 6×res² atlas.
     /// </summary>
     public void ApplyHeightBrush(SN.Vector3 localCenter, float radius, float heightDelta, float falloff)
+        => ApplyHeightBrush(localCenter, radius, heightDelta, falloff, default);
+
+    /// <param name="aheadDir">
+    /// Optional planet-local tangent. When set, only the half of the brush in front
+    /// of the centre along this direction is applied (soft 2 m seam through the
+    /// centre), so a sideways dig pushes the wall back without dropping the floor
+    /// the player stands on behind the pick.
+    /// </param>
+    public void ApplyHeightBrush(SN.Vector3 localCenter, float radius, float heightDelta, float falloff, SN.Vector3 aheadDir)
     {
         if (radius <= 0.001f || MathF.Abs(heightDelta) <= 1e-6f)
             return;
@@ -261,43 +316,27 @@ public sealed class PlanetSurfaceCubemap
             return;
         var centerDir = localCenter / len;
         float surfaceR = MathF.Max(1f, len);
+        bool halfPlane = aheadDir.LengthSquared() > 0.5f;
         float texel = TexelMeters(surfaceR);
-        // Foot-scale brushes are smaller than one 512² texel on large planets — expand so digs show.
-        // Aim for a visible crater (~4–6 texels across), not a single-texel pinprick.
-        float brushR = MathF.Max(MathF.Max(0.05f, radius), texel * 5.5f);
+        // A brush narrower than ~3 texels only nudges one texel and bilinear
+        // sampling washes it out — the dig looks like it did nothing.
+        float brushR = MathF.Max(MathF.Max(0.05f, radius), texel * 3f);
         falloff = Math.Clamp(falloff, 0f, 1f);
 
         ResolveFaceUV(centerDir, out int face, out float cu, out float cv);
         int res = Resolution;
         float inv = 1f / MathF.Max(1, res - 1);
-        float uvPad = (brushR / surfaceR) * (res / (MathF.PI * 0.5f)) + 3.5f;
+        float uvPad = (brushR / surfaceR) * (res / (MathF.PI * 0.5f)) + 2.5f;
         int pad = Math.Clamp((int)MathF.Ceiling(uvPad), 4, res);
         int cx = Math.Clamp((int)MathF.Round(cu * (res - 1)), 0, res - 1);
         int cy = Math.Clamp((int)MathF.Round(cv * (res - 1)), 0, res - 1);
 
-        // Hard crater core (full strength) so bilinear mesh samples can't wash out the hole.
-        int core = Math.Max(1, pad / 3);
-        for (int dy = -core; dy <= core; dy++)
-        {
-            for (int dx = -core; dx <= core; dx++)
-            {
-                if (dx * dx + dy * dy > core * core)
-                    continue;
-                float u = (cx + dx) * inv;
-                float v = (cy + dy) * inv;
-                var w = CubeSphereMath.WrapFaceUV(face, u, v);
-                int ix = (int)MathF.Round(Math.Clamp(w.U, 0f, 1f) * (res - 1));
-                int iy = (int)MathF.Round(Math.Clamp(w.V, 0f, 1f) * (res - 1));
-                HeightDelta[w.Face][iy * res + ix] -= heightDelta;
-            }
-        }
-
+        // One smooth bowl. A flat full-strength core stamps a hard polygon and
+        // shows up as a gray seam against the ground around it.
         for (int dy = -pad; dy <= pad; dy++)
         {
             for (int dx = -pad; dx <= pad; dx++)
             {
-                if (dx * dx + dy * dy <= core * core)
-                    continue;
                 float u = (cx + dx) * inv;
                 float v = (cy + dy) * inv;
                 var w = CubeSphereMath.WrapFaceUV(face, u, v);
@@ -311,8 +350,20 @@ public sealed class PlanetSurfaceCubemap
                 float dist = ang * surfaceR;
                 if (dist >= brushR)
                     continue;
-                float t = 1f - dist / brushR;
-                float weight = falloff <= 1e-4f ? t : MathF.Pow(t, 1f + falloff * 2f);
+                // Full depth over the inner half, then a smooth rim ~1.5 texels
+                // wide. No hard polygon core (that read as a gray seam) but the
+                // centre still reaches the requested depth when the hit is off-texel.
+                float t = Math.Clamp((1f - dist / brushR) / 0.5f, 0f, 1f);
+                float smooth = t * t * (3f - 2f * t);
+                float weight = falloff <= 1e-4f ? smooth : MathF.Pow(smooth, 1f + falloff);
+                if (halfPlane)
+                {
+                    float along = SN.Vector3.Dot(sampleDir * surfaceR - localCenter, aheadDir);
+                    float h = Math.Clamp((along + 1f) / 2f, 0f, 1f);
+                    weight *= h * h * (3f - 2f * h);
+                    if (weight <= 1e-5f)
+                        continue;
+                }
                 HeightDelta[w.Face][iy * res + ix] -= heightDelta * weight;
             }
         }

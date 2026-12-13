@@ -103,7 +103,10 @@ namespace Game_Engine.Views
         // We update at a fixed cadence or when the camera moves enough.
         const double LOD_UPDATE_INTERVAL_SEC = 0.10; // 10 Hz (flat terrain / trees)
         const double PLANET_LOD_UPDATE_INTERVAL_SEC = 0.10; // 10 Hz planet streaming
-        const double PLAY_PLANET_LOD_UPDATE_INTERVAL_SEC = 0.40;
+        // The quadtree refines one level per update, so this cadence is the floor on how
+        // fast the ground under a spawning player reaches full detail (chunk builds are
+        // ~0.4 s each on worker threads; the update itself is ~1 ms).
+        const double PLAY_PLANET_LOD_UPDATE_INTERVAL_SEC = 0.10;
         const float LOD_UPDATE_MOVE_THRESHOLD = 2.0f;
         const float PLANET_LOD_MOVE_THRESHOLD = 2.0f;
         const float PLAY_PLANET_LOD_MOVE_THRESHOLD = 18f;
@@ -140,7 +143,15 @@ namespace Game_Engine.Views
 
             _updateTimer.Tick += (_, __) =>
             {
-                TickUpdate();
+                Game_Engine.Core.Diagnostics.MainThreadWatch.Enter("game update");
+                try
+                {
+                    TickUpdate();
+                }
+                finally
+                {
+                    Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
+                }
                 // Game logic runs every 16ms regardless, but we only request
                 // a render if the previous one has completed. This prevents
                 // Avalonia's expensive compositing from queueing up.
@@ -151,7 +162,18 @@ namespace Game_Engine.Views
                 }
             };
             _fixedTimer.Interval = TimeSpan.FromMilliseconds(8);
-            _fixedTimer.Tick += (_, __) => TickFixedUpdate();
+            _fixedTimer.Tick += (_, __) =>
+            {
+                Game_Engine.Core.Diagnostics.MainThreadWatch.Enter("game fixed update");
+                try
+                {
+                    TickFixedUpdate();
+                }
+                finally
+                {
+                    Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
+                }
+            };
 
             SceneService.Changed += () =>
             {
@@ -313,6 +335,7 @@ namespace Game_Engine.Views
                 Dispatcher.UIThread.Post(RequestNextFrameRendering, DispatcherPriority.Render);
                 return;
             }
+            Game_Engine.Core.Diagnostics.MainThreadWatch.Enter("game render");
             try
             {
                 SceneRenderer.SkipPlanetVegetationDraws = false;
@@ -885,6 +908,7 @@ namespace Game_Engine.Views
             {
                 SceneRenderer.EndViewRender();
                 _renderInFlight = false;
+                Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
             }
         }
         #endregion
@@ -1230,6 +1254,8 @@ namespace Game_Engine.Views
         void OnStateChanged()
         {
             UpdatePlayingRegistration(State == GamePanel.GameState.Playing);
+            if (State != GamePanel.GameState.Playing)
+                Game_Engine.Core.Diagnostics.MainThreadWatch.GameUpdateNotExpected();
             switch (State)
             {
                 case GamePanel.GameState.Playing:
