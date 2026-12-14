@@ -1,0 +1,61 @@
+name: Feature request
+description: Suggest an improvement to the editor or engine
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the **problem** and why it matters. Feature requests with a concrete workflow are easiest to evaluate.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Editor UX / workflow
+        - Inspector / asset pipeline
+        - Rendering / shaders
+        - Terrain / planet / world building
+        - Scripting / blueprints / extensions
+        - Physics / animation / audio
+        - Networking / multiplayer
+        - Player / platform (desktop, mobile, console)
+        - Tooling / tests / CI
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What pain point does this solve?
+      placeholder: I'm always frustrated when …
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How would you like it to work?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds, other engines, or lighter-weight options
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to open a pull request for this (optional)
+          required: false
+        - label: I can help test a prototype on my machine
+          required: false

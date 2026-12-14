@@ -1,0 +1,39 @@
+name: Documentation
+description: Report unclear, missing, or wrong docs in Game-Engine/Docs
+title: "[Docs]: "
+labels: ["documentation", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Documentation lives in **`Game-Engine/Docs/`** (14 topic guides). Link the file or section when possible.
+
+  - type: input
+    id: doc_path
+    attributes:
+      label: Document path
+      placeholder: Game-Engine/Docs/02_Editor_Guide.md
+    validations:
+      required: true
+
+  - type: textarea
+    id: issue
+    attributes:
+      label: What is wrong or missing?
+      description: Quote the confusing sentence or describe the gap
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested improvement
+      description: Wording, diagram, or new section you would expect
+
+  - type: checkboxes
+    id: pr
+    attributes:
+      label: Contribution
+      options:
+        - label: I can submit a PR with a doc fix
+          required: false

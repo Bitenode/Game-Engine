@@ -132,6 +132,11 @@ Documentation for the engine and editor is in `Game-Engine/Docs/`:
 
 ## Community
 
-Join the Discord to ask questions or suggest what to add next!
+Join the [Discord](https://discord.gg/KTVjHfFfP2) to ask questions or suggest what to add next.
 
-https://discord.gg/KTVjHfFfP2
+| Resource | Link |
+|----------|------|
+| **Contributing** | [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) |
+| **Community guidelines** | [.github/CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md) |
+| **Security** | [.github/SECURITY.md](.github/SECURITY.md) |
+| **Report bugs / ideas** | GitHub **Issues** (templates under `.github/ISSUE_TEMPLATE/`) |
