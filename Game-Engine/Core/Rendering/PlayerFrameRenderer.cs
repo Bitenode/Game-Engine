@@ -80,8 +80,8 @@ namespace Game_Engine.Core.Rendering
             SN.Vector3 lightColorNorm = new SN.Vector3(1f, 1f, 1f);
             if (light?.gameObject != null)
             {
-                float lum = (light.Color.R * 0.2126f + light.Color.G * 0.7152f + light.Color.B * 0.0722f) / 255f;
-                diffuseK = Math.Max(light.Intensity * Math.Max(lum, 0.001f), 0.001f);
+                // Match deferred: radiance = color * Intensity.
+                diffuseK = Math.Max(light.Intensity, 0.001f);
                 lightColorNorm = new SN.Vector3(light.Color.R / 255f, light.Color.G / 255f, light.Color.B / 255f);
                 var m = SceneGraphUtil.AccumulateWorld(light.gameObject);
                 if (light.Type == LightType.Directional)

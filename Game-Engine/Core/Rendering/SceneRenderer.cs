@@ -1220,7 +1220,7 @@ namespace Game_Engine.Core
                 cascadeSplits: new SN.Vector4(1000f, 1000f, 1000f, 1000f),
                 windDir: windDir,
                 windTime: WindSystem.Time);
-            BindNearestPointLights(globals, camPos);
+            BindNearestPointLights(globals, camPos, lightIsPoint ? lightPosW : null);
 
             standardShader.Use();
             standardShader.SetInt("uHdrOutput", HdrOutputActive ? 1 : 0);
@@ -3361,7 +3361,7 @@ namespace Game_Engine.Core
                 cascadeSplits: new SN.Vector4(1000f, 1000f, 1000f, 1000f),
                 windDir: windDir,
                 windTime: WindSystem.Time);
-            BindNearestPointLights(globals, camPos);
+            BindNearestPointLights(globals, camPos, lightIsPoint ? lightPosW : null);
 
             var renderCtx = new RenderContext
             {
@@ -3734,7 +3734,7 @@ namespace Game_Engine.Core
         [ThreadStatic] private static Light?[]? s_nearestPointSlots;
         [ThreadStatic] private static float[]? s_nearestPointDists;
 
-        static void BindNearestPointLights(GlobalUniforms globals, SN.Vector3 camPos)
+        static void BindNearestPointLights(GlobalUniforms globals, SN.Vector3 camPos, SN.Vector3? excludePointPos = null)
         {
             const int Max = 4;
             var slot = s_nearestPointSlots ??= new Light?[Max];
@@ -3752,7 +3752,12 @@ namespace Game_Engine.Core
                 if (light is not { Enabled: true, gameObject: not null }) continue;
                 if (light.Type != LightType.Point || light.Intensity <= 0.01f || light.Range <= 0.05f)
                     continue;
-                float d2 = SN.Vector3.DistanceSquared(light.GetWorldPosition(), camPos);
+                var lightPos = light.GetWorldPosition();
+                // Primary point light is already applied via uLightIsPoint — skip so Scene View
+                // doesn't double the same radiance (deferred applies each local light once).
+                if (excludePointPos is { } ex && SN.Vector3.DistanceSquared(lightPos, ex) < 1e-4f)
+                    continue;
+                float d2 = SN.Vector3.DistanceSquared(lightPos, camPos);
                 float reach = light.Range + 6f;
                 if (d2 > reach * reach) continue;
                 for (int s = 0; s < Max; s++)
@@ -3779,10 +3784,12 @@ namespace Game_Engine.Core
                 }
                 var p = light.GetWorldPosition();
                 posRange = new SN.Vector4(p.X, p.Y, p.Z, light.Range);
+                // Match deferred local lights: rgb = chromaticity, a = Intensity
+                // (shaders multiply rgb * a; do not pre-bake Intensity into rgb).
                 color = new SN.Vector4(
-                    light.Color.R / 255f * light.Intensity,
-                    light.Color.G / 255f * light.Intensity,
-                    light.Color.B / 255f * light.Intensity,
+                    light.Color.R / 255f,
+                    light.Color.G / 255f,
+                    light.Color.B / 255f,
                     light.Intensity);
             }
 
@@ -4330,7 +4337,7 @@ namespace Game_Engine.Core
                 cascadeSplits: new SN.Vector4(1000f, 1000f, 1000f, 1000f),
                 windDir: windDir,
                 windTime: WindSystem.Time);
-            BindNearestPointLights(renderCtx.Globals, camPos);
+            BindNearestPointLights(renderCtx.Globals, camPos, lightIsPoint ? lightPosW : null);
 
             standardShader.Use();
             standardShader.SetInt("uHdrOutput", HdrOutputActive ? 1 : 0);

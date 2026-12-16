@@ -439,8 +439,8 @@ namespace Game_Engine.Views
 
             if (light?.gameObject != null)
             {
-                float lum = (light.Color.R * 0.2126f + light.Color.G * 0.7152f + light.Color.B * 0.0722f) / 255f;
-                DiffuseK = Math.Max(light.Intensity * Math.Max(lum, 0.001f), 0.001f);
+                // Match deferred dir/local packing: radiance = color * Intensity.
+                DiffuseK = Math.Max(light.Intensity, 0.001f);
                 lightColorNorm = new SN.Vector3(light.Color.R / 255f, light.Color.G / 255f, light.Color.B / 255f);
                 var m = TransformUtil.WorldFromTransform(light.gameObject.Transform);
                 if (light.Type == LightType.Directional)

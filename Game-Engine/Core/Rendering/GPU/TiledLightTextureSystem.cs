@@ -198,17 +198,25 @@ public sealed class TiledLightTextureSystem : IDisposable
         out int y1)
     {
         x0 = y0 = x1 = y1 = 0;
-        // AABB of sphere in clip space (cheap 8-corner omit — use center ± basis)
+        // Full AABB corners of the influence sphere (±r on each axis). Using
+        // radius*0.707 made an inscribed cube and under-covered screen tiles,
+        // which showed up as sharp rectangular light cuts in Game View.
+        float r = Math.Max(0.25f, radius) * 1.05f;
         float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
         bool any = false;
+        bool behind = false;
         for (int i = 0; i < 8; i++)
         {
             float sx = (i & 1) == 0 ? -1f : 1f;
             float sy = (i & 2) == 0 ? -1f : 1f;
             float sz = (i & 4) == 0 ? -1f : 1f;
-            var w = centerW + new SN.Vector3(sx, sy, sz) * (radius * 0.70710677f);
+            var w = centerW + new SN.Vector3(sx * r, sy * r, sz * r);
             var clip = SN.Vector4.Transform(new SN.Vector4(w, 1f), vp);
-            if (clip.W <= 0.0001f) continue;
+            if (clip.W <= 0.0001f)
+            {
+                behind = true;
+                continue;
+            }
             float nx = clip.X / clip.W;
             float ny = clip.Y / clip.W;
             minX = Math.Min(minX, nx);
@@ -217,12 +225,19 @@ public sealed class TiledLightTextureSystem : IDisposable
             maxY = Math.Max(maxY, ny);
             any = true;
         }
+        // Light straddling the near plane — expand to full screen rather than
+        // dropping half the influence into a clipped rectangle.
+        if (behind)
+        {
+            x0 = 0; y0 = 0; x1 = _tilesX - 1; y1 = _tilesY - 1;
+            return true;
+        }
         if (!any) return false;
 
-        int px0 = (int)Math.Floor((minX * 0.5f + 0.5f) * screenW);
-        int px1 = (int)Math.Ceiling((maxX * 0.5f + 0.5f) * screenW);
-        int py0 = (int)Math.Floor((minY * 0.5f + 0.5f) * screenH);
-        int py1 = (int)Math.Ceiling((maxY * 0.5f + 0.5f) * screenH);
+        int px0 = (int)Math.Floor((minX * 0.5f + 0.5f) * screenW) - TileSize;
+        int px1 = (int)Math.Ceiling((maxX * 0.5f + 0.5f) * screenW) + TileSize;
+        int py0 = (int)Math.Floor((minY * 0.5f + 0.5f) * screenH) - TileSize;
+        int py1 = (int)Math.Ceiling((maxY * 0.5f + 0.5f) * screenH) + TileSize;
         px0 = Math.Clamp(px0, 0, screenW - 1);
         px1 = Math.Clamp(px1, 0, screenW - 1);
         py0 = Math.Clamp(py0, 0, screenH - 1);

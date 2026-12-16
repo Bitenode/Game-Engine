@@ -152,6 +152,7 @@ Specialized shader for terrain objects with splatmap-based multi-material blendi
 **Features:**
 - **Up to 8 texture layers via `GL_TEXTURE_2D_ARRAY`** — weighted by 2 RGBA splatmap textures (`uSplatmap0/1` on units 0–1), with all 8 albedo layers packed into `uLayerAlbedos` (unit 2) and all 8 tangent-space normal maps packed into `uLayerNormals` (unit 3). Layers are resampled on CPU and cached per-`ResourceCache` via `GetOrCreateTexture2DArray` (capped at 512 on ES/Xbox, 1024 on desktop)
 - **Per-layer UV tiling & PBR scalars** — independent UV tiling, roughness, and metallic values per layer
+- **Cook-Torrance GGX lighting** — same `Common/PBR.glsl` path as Standard/Deferred (direct + ambient IBL); no longer Blinn-Phong
 - **Parallax** — driven by normal-map alpha for any active normal-mapped layer
 - **4-cascade CSM shadows** — uses `Common/Shadows.glsl` (`SampleShadowCascaded`, units 7–10) matching `Standard.frag.glsl` and `DeferredLighting.frag.glsl`, plus `uHdrOutput` for linear HDR scene targets
 - **Total texture-unit budget:** **8 units** (`0, 1, 2, 3, 7, 8, 9, 10`) — well below the 16-sampler OpenGL ES 3.0 / ANGLE limit, with all 8 normal-mapped layers active on every platform

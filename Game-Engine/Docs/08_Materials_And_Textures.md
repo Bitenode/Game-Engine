@@ -17,17 +17,17 @@ Materials define how surfaces appear when rendered. They support a physically-ba
 | `AlphaCutoff`  | `float` | `0.5`             | Pixels below this alpha are discarded     |
 
 ### PBR Lighting Model
-The Standard shader uses a **Blinn-Phong approximation** with metallic/roughness workflow:
+Forward (`Standard.frag.glsl`), deferred (`DeferredLighting.frag.glsl`), flat terrain, and planet crust share **Cook-Torrance GGX** metallic/roughness lighting from `Common/PBR.glsl`:
 
-| Component | Formula | Description |
-|-----------|---------|-------------|
-| **Diffuse** | `baseColor × max(dot(N, L), 0) × shadowAttenuation` | Lambertian diffuse with shadow |
-| **Specular** | `pow(max(dot(N, H), 0), shininess)` | Blinn-Phong specular highlight |
-| **Shininess** | `(1 - roughness) × 128` | Converted from roughness to specular exponent |
-| **Metallic** | Blends dielectric ↔ metallic reflectance | Metals tint their specular with base color |
-| **Ambient** | `baseColor × Skybox.Ambient` | Global ambient from the Skybox component |
+| Component | Description |
+|-----------|-------------|
+| **Direct** | `EvaluateCookTorrance` — Lambert diffuse (`albedo/π`) + GGX NDF, Smith-Schlick geometry, Fresnel-Schlick; `F0 = mix(0.04, albedo, metallic)` |
+| **Specular IBL** | Split-sum: prefiltered env (ReflectionProbe mip or procedural sky) × analytic **EnvBRDF** (Karis/UE4) |
+| **Diffuse IBL** | Hemisphere irradiance approx × `(1 − F)(1 − metallic)` |
+| **Local lights** | Point (and deferred tiled spot) with distance attenuation through the same BRDF |
+| **Shadows** | Cascaded shadow maps multiply the primary directional contribution |
 
-The lighting model supports both **directional lights** (sun) and **point lights** (lamps), switchable per-light via the `uLightIsPoint` uniform.
+Vegetation cards keep a wrapped-diffuse path with optional wet Cook-Torrance sheen. Planet weather modulates crust **roughness** (wet/puddles polish; snow mid-rough) rather than adding separate Blinn highlights.
 
 ---
 
@@ -296,7 +296,7 @@ Key differences from standard materials:
 - **Per-layer tiling** — independent UV repetition scale per layer
 - **Triplanar projection** — prevents stretching on steep cliff faces
 - **Dedicated shader** — the Terrain shader handles splatmap sampling and layer blending
-- **No PBR per-layer** (yet) — roughness and metallic per-layer are reserved for future use
+- **Per-layer roughness / metallic** — splat weights blend `uRough0..7` / `uMetal0..7` into Cook-Torrance on flat terrain (planet biomes use dielectric defaults + weather roughness)
 
 ---
 

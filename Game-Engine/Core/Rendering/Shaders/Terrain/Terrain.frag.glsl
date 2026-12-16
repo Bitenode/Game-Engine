@@ -40,6 +40,7 @@ uniform float uParallaxStrength;
 #include "Common/LightingGlobals.glsl"
 #define SHADOW_CASCADES
 #include "Common/Shadows.glsl"
+#include "Common/PBR.glsl"
 
 uniform float uShadowBias;
 uniform vec3  uSunDir;
@@ -195,6 +196,9 @@ void main()
         albedo = uBaseColor;
     }
 
+    rough = clamp(rough, 0.04, 1.0);
+    metal = clamp(metal, 0.0, 1.0);
+
     vec3 L;
     float atten = 1.0;
     if (uLightIsPoint != 0)
@@ -204,37 +208,44 @@ void main()
         L = toLight / max(dist, 0.0001);
         if (uLightRange > 0.0)
         {
+            // Match deferred local lights: smooth quadratic falloff to range.
             float t = dist / uLightRange;
-            atten = 1.0 / (1.0 + t * t);
+            atten = clamp(1.0 - t * t, 0.0, 1.0);
+            atten *= atten;
         }
     }
     else
     {
-        L = -uLightDir;
+        L = normalize(-uLightDir);
     }
-
-    float NdotL = max(dot(N, L), 0.0);
-    float diffuse = min(NdotL * atten, 1.0);
 
     float shadow = ShadowCalc(Ngeom);
+    vec3 V = normalize(uCamPos - vWorldPos);
+    vec3 F0 = mix(vec3(0.04), albedo.rgb, metal);
+    vec3 radiance = uLightColor * max(uDiffuseK, 0.0) * atten;
+    vec3 Lo = EvaluateCookTorrance(N, V, L, albedo.rgb, metal, rough, F0, radiance) * shadow * PI;
 
-    float specular = 0.0;
-    if (uDiffuseK > 0.0 && diffuse > 0.0)
+    // Additional point lights from LightingGlobals
+    for (int i = 0; i < 4; ++i)
     {
-        float shininess = mix(4.0, 96.0, 1.0 - rough);
-        vec3 V = normalize(uCamPos - vWorldPos);
-        vec3 H = normalize(L + V);
-        float NdotH = max(dot(N, H), 0.0);
-        vec3 F0 = mix(vec3(0.04), albedo.rgb, metal);
-        float specAmt = pow(NdotH, shininess) * (0.1 + 0.35 * (1.0 - rough)) * (1.0 - metal * 0.85);
-        specular = specAmt * diffuse * (F0.r + F0.g + F0.b) / 3.0;
+        if (i >= uPointCount) break;
+        vec3 toP = uPointPosRange[i].xyz - vWorldPos;
+        float pDist = length(toP);
+        float pRange = max(uPointPosRange[i].w, 0.001);
+        if (pDist >= pRange) continue;
+        vec3 pL = toP / max(pDist, 0.0001);
+        float pt = pDist / pRange;
+        float pAtten = clamp(1.0 - pt * pt, 0.0, 1.0);
+        pAtten *= pAtten;
+        vec3 pRad = uPointColor[i].rgb * max(uPointColor[i].a, 0.0) * pAtten;
+        Lo += EvaluateCookTorrance(N, V, pL, albedo.rgb, metal, rough, F0, pRad) * PI;
     }
 
-    float ambShadow = mix(0.35, 1.0, shadow);
-    float shade = clamp(uAmbient * ambShadow + uDiffuseK * diffuse * shadow, 0.0, 1.0);
-    vec3 color = albedo.rgb * shade + vec3(specular * shadow);
+    float ambShadow = mix(0.72, 1.0, shadow);
+    vec3 ambient = EvaluateAmbientPBR(albedo.rgb, metal, rough, N, V, max(uAmbient, 0.18), 1.0, ambShadow);
+    vec3 color = ambient + Lo;
     if (uHdrOutput == 0)
-        color = clamp(color, 0.0, 1.0);
+        color = color / (color + vec3(1.0));
 
     FragColor = vec4(color, 1.0);
 }

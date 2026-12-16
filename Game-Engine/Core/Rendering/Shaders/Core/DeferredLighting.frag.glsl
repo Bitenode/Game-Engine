@@ -135,7 +135,8 @@ void main()
         vec3 L = uDirLightDirs[i];
         vec3 radiance = uDirLightColors[i] * uDirLightIntensities[i];
         float lightShadow = (i == 0) ? shadow : 1.0;
-        Lo += EvaluateCookTorrance(N, V, L, albedo, metallic, roughness, F0, radiance) * lightShadow;
+        // * PI: light intensities are authored for Lambert-scale response.
+        Lo += EvaluateCookTorrance(N, V, L, albedo, metallic, roughness, F0, radiance) * lightShadow * PI;
     }
 
     if (uLocalLightCount > 0)
@@ -163,56 +164,66 @@ void main()
 
             vec3 toLight = lightPos - worldPos;
             float dist = length(toLight);
+            if (dist >= range) continue;
             vec3 L = toLight / max(dist, 0.0001);
-            float attenuation = 1.0 / (1.0 + pow(dist / range, 2.0));
+            // Smooth window to zero at range so tile/AABB edges never hard-cut.
+            float nd = dist / range;
+            float attenuation = clamp(1.0 - nd * nd, 0.0, 1.0);
+            attenuation *= attenuation;
 
             if (isSpot > 0.5)
             {
                 float cosTheta = dot(-L, spotDir);
                 float cosOuter = r3.y;
-                float cosInner = r3.x;
+                float cosInner = max(r3.x, cosOuter + 1e-4);
                 attenuation *= smoothstep(cosOuter, cosInner, cosTheta);
             }
 
             float NdotL = max(dot(N, L), 0.0);
-            if (NdotL <= 0.0) continue;
+            if (NdotL <= 0.0 || attenuation <= 1e-4) continue;
 
-            Lo += EvaluateCookTorrance(N, V, L, albedo, metallic, roughness, F0, radianceBase * attenuation);
+            Lo += EvaluateCookTorrance(N, V, L, albedo, metallic, roughness, F0, radianceBase * attenuation) * PI;
         }
     }
 
-    // Specular IBL (ReflectionProbe cubemap or procedural sky-hemisphere fallback)
+    // Split-sum specular IBL (EnvBRDF) + skybox ambient fill
     vec3 R = reflect(-V, N);
     float NdotV = max(dot(N, V), 0.0);
     vec3 Fenv = FresnelSchlickRoughness(NdotV, F0, roughness);
-    vec3 envSpec;
+    vec3 prefiltered;
+    float envI = uEnvIntensity;
     if (uHasEnvMap != 0)
     {
         float mip = roughness * max(uEnvMaxMip, 0.0);
-        envSpec = textureLod(uEnvMap, R, mip).rgb * Fenv * uEnvIntensity;
+        prefiltered = textureLod(uEnvMap, R, mip).rgb;
+        envI = max(envI, 0.35);
     }
     else
     {
-        envSpec = ProceduralSkyIBL(R, roughness, uAmbient) * Fenv * (0.35 + 0.65 * metallic);
+        prefiltered = ProceduralSkyIBL(R, roughness, max(uAmbient, 0.12));
+        envI = 0.45;
     }
+    vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, NdotV, envI);
 
-    // Ambient. On a planet, match the terrain Lambert term: the cook-torrance
-    // albedo/PI sun leaves props black beside the ground, and pack AO bakes
-    // zero out the sky fill on wood and stone.
     vec3 ambient;
+    vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
     if (uHasPlanetFill == 1)
     {
         vec3 radial = normalize(worldPos - uPlanetCenter);
         float sky = clamp(dot(N, radial), 0.0, 1.0);
-        float aoLift = mix(0.62, 1.0, clamp(ao, 0.0, 1.0));
-        Lo *= PI;
-        ambient = albedo * uAmbient * aoLift * (0.90 + 0.55 * sky) + envSpec * aoLift;
+        float aoLift = mix(0.7, 1.0, clamp(ao, 0.0, 1.0));
+        float amb = max(uAmbient, 0.12);
+        vec3 irr = DiffuseIrradianceApprox(radial, amb) * (0.90 + 0.55 * sky);
+        ambient = kD * albedo * irr * aoLift + envSpec * aoLift;
     }
     else
     {
-        float ambShadow = mix(0.35, 1.0, shadow);
-        vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
-        ambient = (kD * vec3(uAmbient) * albedo * ambShadow + envSpec) * ao;
+        // Keep sky/ambient mostly independent of CSM so indoor/flat scenes do not
+        // go black outside a hard rectangular sun patch.
+        float ambShadow = mix(0.72, 1.0, shadow);
+        float amb = max(uAmbient, 0.18);
+        vec3 irr = DiffuseIrradianceApprox(N, amb);
+        ambient = (kD * albedo * irr * ambShadow + envSpec) * ao;
     }
 
     vec3 color = ambient + Lo + emissive;

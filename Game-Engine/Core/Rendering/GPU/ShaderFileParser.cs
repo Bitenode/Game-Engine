@@ -525,7 +525,7 @@ struct SurfaceOutput
             sb.AppendLine("            vec3 pL = pDist > 0.0001 ? toP / pDist : vec3(0.0, 1.0, 0.0);");
             sb.AppendLine("            float pr = clamp(1.0 - pDist / pRange, 0.0, 1.0);");
             sb.AppendLine("            float pAtten = pr * pr;");
-            sb.AppendLine("            vec3 pRad = uPointColor[pi].rgb * max(uPointColor[pi].a, 1.0) * pAtten;");
+            sb.AppendLine("            vec3 pRad = uPointColor[pi].rgb * max(uPointColor[pi].a, 0.0) * pAtten;");
             sb.AppendLine("            Lo += EvaluateCookTorrance(N, V, pL, OUT.Albedo, metallic, roughness, F0, pRad);");
             sb.AppendLine("        }");
             sb.AppendLine("    }");

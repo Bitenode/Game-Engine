@@ -1884,8 +1884,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         SN.Vector3 lightColorNorm = new SN.Vector3(1f, 1f, 1f);
         if (light is not null)
         {
-            float lum = (light.Color.R * 0.2126f + light.Color.G * 0.7152f + light.Color.B * 0.0722f) / 255f;
-            DiffuseK *= MathF.Max(0.01f, light.Intensity * lum);
+            // Match deferred: radiance = color * Intensity (color stays chromaticity-only).
+            DiffuseK *= MathF.Max(0.01f, light.Intensity);
             lightColorNorm = new SN.Vector3(light.Color.R / 255f, light.Color.G / 255f, light.Color.B / 255f);
             if (light.Type == LightType.Directional && light.gameObject is { } lt)
                 L = -ForwardFrom(lt.Transform);
@@ -1911,7 +1911,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         SN.Matrix4x4 shadowVP = SN.Matrix4x4.Identity;
         GPUFramebuffer? shadowFBO = null;
         CascadedShadowMap? activeCsm = null;
-        if (ShowShadows && !GameView.IsAnyViewPlaying && (res.CascadedShadow != null || res.Shadow != null) && res.Depth != null)
+        // Keep Scene View shadows even while Game View plays so light energy matches.
+        if (ShowShadows && (res.CascadedShadow != null || res.Shadow != null) && res.Depth != null)
         {
             var sunShineDir = fallbackPlanetSunDir;
             if (!lightIsPoint && res.CascadedShadow != null)

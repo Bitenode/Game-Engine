@@ -12,7 +12,7 @@ layout(std140) uniform LightingGlobals
     mat4 uShadowVPC[4];
     vec4 uCascadeSplits;
     vec4 uPointPosRange[4];    // xyz = pos, w = range
-    vec4 uPointColor[4];       // rgb = color, a = intensity/unused
+    vec4 uPointColor[4];       // rgb = chromaticity, a = Intensity (radiance = rgb * a)
     vec4 uWindDirTime;         // xyz = wind dir, w = wind time
 };
 

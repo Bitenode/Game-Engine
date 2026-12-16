@@ -166,8 +166,10 @@ void main()
         L = toLight / max(dist, 0.0001);
         if (uLightRange > 0.0)
         {
+            // Match deferred local lights: smooth quadratic falloff to range.
             float t = dist / uLightRange;
-            atten = 1.0 / (1.0 + t * t);
+            atten = clamp(1.0 - t * t, 0.0, 1.0);
+            atten *= atten;
         }
     }
     else
@@ -221,7 +223,8 @@ void main()
         // Cook-Torrance GGX PBR direct lighting (matches DeferredLighting.frag.glsl)
         vec3 F0 = mix(vec3(0.04) * specMask, litAlbedo, metallic);
         vec3 radiance = lightCol * max(uDiffuseK, 0.0) * atten;
-        vec3 Lo = EvaluateCookTorrance(N, V, L, litAlbedo, metallic, roughness, F0, radiance) * shadow;
+        // * PI: engine lights are authored for Lambert-scale brightness.
+        vec3 Lo = EvaluateCookTorrance(N, V, L, litAlbedo, metallic, roughness, F0, radiance) * shadow * PI;
 
         // Additional point lights from LightingGlobals UBO (up to 4)
         for (int i = 0; i < 4; ++i)
@@ -234,42 +237,51 @@ void main()
             {
                 vec3 pL = toP / max(pDist, 0.0001);
                 float pt = pDist / pRange;
-                float pAtten = 1.0 / (1.0 + pt * pt);
-                vec3 pRad = uPointColor[i].rgb * max(uPointColor[i].a, 1.0) * pAtten;
-                Lo += EvaluateCookTorrance(N, V, pL, litAlbedo, metallic, roughness, F0, pRad);
+                float pAtten = clamp(1.0 - pt * pt, 0.0, 1.0);
+                pAtten *= pAtten;
+                // rgb = chromaticity, a = Intensity (same as deferred local lights)
+                vec3 pRad = uPointColor[i].rgb * max(uPointColor[i].a, 0.0) * pAtten;
+                Lo += EvaluateCookTorrance(N, V, pL, litAlbedo, metallic, roughness, F0, pRad) * PI;
             }
         }
 
-        // Specular IBL (ReflectionProbe cubemap or procedural sky-hemisphere fallback)
+        // Split-sum specular IBL (EnvBRDF) + skybox ambient fill
         vec3 R = reflect(-V, N);
         float NdotV = max(dot(N, V), 0.0);
         vec3 Fenv = FresnelSchlickRoughness(NdotV, F0, roughness);
-        vec3 envSpec;
+        vec3 prefiltered;
+        float envI = uEnvIntensity;
         if (uHasEnvMap != 0)
         {
             float mip = roughness * max(uEnvMaxMip, 0.0);
-            envSpec = textureLod(uEnvMap, R, mip).rgb * Fenv * uEnvIntensity * specMask;
+            prefiltered = textureLod(uEnvMap, R, mip).rgb;
+            envI = max(envI, 0.35);
         }
         else
         {
-            envSpec = ProceduralSkyIBL(R, roughness, uAmbient) * Fenv * (0.35 + 0.65 * metallic) * specMask;
+            prefiltered = ProceduralSkyIBL(R, roughness, max(uAmbient, 0.12));
+            envI = 0.45;
         }
+        vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, NdotV, envI) * specMask;
 
         vec3 ambientTerm;
+        vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
         if (uHasPlanetFill == 1)
         {
             vec3 radial = normalize(vWorldPos - uPlanetCenter);
             float sky = clamp(dot(N, radial), 0.0, 1.0);
-            float aoLift = mix(0.62, 1.0, clamp(aoFactor, 0.0, 1.0));
-            Lo *= PI;
-            ambientTerm = litAlbedo * uAmbient * aoLift * (0.90 + 0.55 * sky);
+            float aoLift = mix(0.7, 1.0, clamp(aoFactor, 0.0, 1.0));
+            float amb = max(uAmbient, 0.12);
+            vec3 irr = DiffuseIrradianceApprox(radial, amb) * (0.90 + 0.55 * sky);
+            ambientTerm = kD * litAlbedo * irr * aoLift;
             color = ambientTerm + Lo + envSpec * aoLift;
         }
         else
         {
-            float ambShadow = mix(0.35, 1.0, shadow);
-            vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
-            ambientTerm = kD * litAlbedo * uAmbient * ambShadow;
+            float ambShadow = mix(0.72, 1.0, shadow);
+            float amb = max(uAmbient, 0.18);
+            vec3 irr = DiffuseIrradianceApprox(N, amb);
+            ambientTerm = kD * litAlbedo * irr * ambShadow;
             color = (ambientTerm + envSpec) * aoFactor + Lo;
         }
     }

@@ -15,6 +15,7 @@ in vec4 vBlendWt;
 #include "Common/LightingGlobals.glsl"
 #define SHADOW_CASCADES
 #include "Common/Shadows.glsl"
+#include "Common/PBR.glsl"
 
 uniform vec3 uPlanetCenter;
 uniform int uAtmoEnabled;
@@ -149,6 +150,24 @@ vec3 evalAtmosphere(vec3 worldPos, vec3 viewDir, vec3 radialDir)
     return color * clamp(uAtmoBlend, 0.0, 1.5);
 }
 
+void addPointLightPbr(
+    inout vec3 Lo, vec3 albedo, float metallic, float roughness, vec3 F0,
+    vec3 N, vec3 V, vec3 worldPos, vec4 posRange, vec4 col)
+{
+    vec3 toL = posRange.xyz - worldPos;
+    float dist = length(toL);
+    float range = max(posRange.w, 0.001);
+    if (dist >= range) return;
+    vec3 Lp = toL / max(dist, 0.0001);
+    float t = dist / range;
+    // Match deferred local lights: smooth quadratic falloff to range.
+    float atten = clamp(1.0 - t * t, 0.0, 1.0);
+    atten *= atten;
+    // rgb = chromaticity, a = Intensity
+    vec3 radiance = col.rgb * max(col.a, 0.0) * atten;
+    Lo += EvaluateCookTorrance(N, V, Lp, albedo, metallic, roughness, F0, radiance) * PI;
+}
+
 #ifdef TARGET_XBOX
 
 // ANGLE-friendly unrolled biome sampling path for Xbox UWP so HLSL link returns quickly.
@@ -223,20 +242,6 @@ vec3 underForBiome(int idx, vec3 worldPos, vec3 surfN, vec3 topSample, float nDo
     }
     underCol = mix(underCol, max(underCol, vec3(0.12)), clamp(nDotRadial, 0.0, 1.0));
     return mix(underCol, topSample * 0.62, 0.22);
-}
-
-void addPointLightXbox(inout vec3 lit, vec3 finalColor, vec3 N, vec3 worldPos, vec4 posRange, vec4 col)
-{
-    vec3 toL = posRange.xyz - worldPos;
-    float dist = length(toL);
-    float range = max(posRange.w, 0.001);
-    if (dist >= range) return;
-    vec3 Lp = toL / max(dist, 0.0001);
-    float nd = max(dot(N, Lp), 0.0);
-    float wrap = nd * 0.9 + 0.1;
-    float t = dist / range;
-    float atten = (1.0 - t * t) / (1.0 + t * t);
-    lit += finalColor * col.rgb * wrap * atten;
 }
 
 void main()
@@ -341,32 +346,45 @@ void main()
     finalColor = mix(finalColor, snowColor, snowMask);
 
     vec3 L = normalize(-uLightDir);
-    float diffuse = max(dot(N, L), 0.0) * uDiffuseK;
     vec3 V = normalize(uCamPos - vWorldPos);
-    vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.06 * slopeBlend;
-    spec += pow(max(dot(N, H), 0.0), mix(20.0, 52.0, puddle)) * (wetSheen * 0.14 + puddle * 0.38);
-    float fres = atmoPow(1.0 - max(dot(N, V), 0.0), 4.0) * (wetSheen * 0.08 + puddle * 0.18);
-    vec3 R = reflect(-V, N);
-    vec3 skyRefCol = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
-    float skyRef = atmoPow(max(dot(normalize(R), radialDir), 0.0), 1.4) * puddle * 0.42;
     float clouds = clamp(uCloudiness, 0.0, 1.0);
     // Overcast / weather fog: lift the CSM floor and add fill so faceted crust
     // self-shadow does not read as black angular blotches.
     float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004 + clouds * 0.003, 0.04);
     shadow = mix(shadow, max(shadow, 0.42), clouds * 0.85);
     float ao = mix(1.0, 0.35, clamp(-nDotRadial, 0.0, 1.0));
-    float ambient = uAmbient * mix(1.0, 0.7, interior) * mix(1.0, 1.18, clouds);
-    float diffuseW = diffuse * mix(1.0, 0.72, clouds);
-    vec3 lit = finalColor * (ambient + diffuseW * shadow) * ao;
-    // Unrolled point lights (desktop uses a 4-iter loop; keep branchy adds ANGLE-friendly).
-    if (uPointCount > 0) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[0], uPointColor[0]);
-    if (uPointCount > 1) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[1], uPointColor[1]);
-    if (uPointCount > 2) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[2], uPointColor[2]);
-    if (uPointCount > 3) addPointLightXbox(lit, finalColor, N, vWorldPos, uPointPosRange[3], uPointColor[3]);
-    lit += vec3(spec + fres) * shadow * ao;
-    lit += skyRefCol * skyRef * shadow * ao;
 
+    // Dielectric crust: wet/puddles polish roughness; snow mid-rough.
+    float metallic = 0.0;
+    float roughness = mix(0.88, 0.28, wetSheen * 0.55 + puddle * 0.75);
+    roughness = mix(roughness, 0.52, snowMask);
+    roughness = clamp(roughness, 0.04, 1.0);
+    vec3 F0 = mix(vec3(0.04), finalColor, metallic);
+
+    float sunScale = mix(1.0, 0.72, clouds) * mix(1.0, 0.75, interior);
+    vec3 radiance = uLightColor * max(uDiffuseK, 0.0) * sunScale;
+    vec3 Lo = EvaluateCookTorrance(N, V, L, finalColor, metallic, roughness, F0, radiance) * shadow * PI;
+
+    if (uPointCount > 0) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[0], uPointColor[0]);
+    if (uPointCount > 1) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[1], uPointColor[1]);
+    if (uPointCount > 2) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[2], uPointColor[2]);
+    if (uPointCount > 3) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[3], uPointColor[3]);
+
+    float ambLevel = max(uAmbient, 0.12) * mix(1.0, 0.75, interior) * mix(1.0, 1.18, clouds);
+    float ambShadow = mix(0.55, 1.0, shadow);
+    vec3 Fenv = FresnelSchlickRoughness(max(dot(N, V), 0.0), F0, roughness);
+    vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
+    float sky = clamp(dot(N, radialDir), 0.0, 1.0);
+    vec3 irr = DiffuseIrradianceApprox(radialDir, ambLevel) * (0.90 + 0.55 * sky);
+    vec3 ambient = kD * finalColor * irr * ambShadow * ao;
+
+    vec3 R = reflect(-V, N);
+    vec3 skyRefCol = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+    vec3 prefiltered = mix(ProceduralSkyIBL(R, roughness, ambLevel), skyRefCol, puddle * 0.55);
+    vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, max(dot(N, V), 0.0), 0.5) * ao;
+    envSpec *= mix(1.0, 1.35, puddle);
+
+    vec3 lit = ambient + Lo + envSpec;
     lit += evalAtmosphere(vWorldPos, V, radialDir);
 
     // Keep a bright snow sheen even when ambient is night-dark.
@@ -597,44 +615,46 @@ void main()
     finalColor = mix(finalColor, snowColor, snowMask);
 
     vec3 L = normalize(-uLightDir);
-    float NdotL = max(dot(N, L), 0.0);
-    float diffuse = NdotL * uDiffuseK;
-
     vec3 V = normalize(uCamPos - vWorldPos);
-    vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.06 * slopeBlend;
-    spec += pow(max(dot(N, H), 0.0), mix(20.0, 52.0, puddle)) * (wetSheen * 0.14 + puddle * 0.38);
-    float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0) * (wetSheen * 0.08 + puddle * 0.18);
-
-    vec3 R = reflect(-V, N);
-    vec3 skyRefCol = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
-    float skyRef = pow(max(dot(normalize(R), radialDir), 0.0), 1.4) * puddle * 0.42;
-
     float clouds = clamp(uCloudiness, 0.0, 1.0);
     // Overcast / weather fog: lift the CSM floor and add fill so faceted crust
     // self-shadow does not read as black angular blotches.
     float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004 + clouds * 0.003, 0.04);
     shadow = mix(shadow, max(shadow, 0.42), clouds * 0.85);
     float ao = mix(1.0, 0.35, clamp(-nDotRadial, 0.0, 1.0));
-    float ambient = uAmbient * mix(1.0, 0.7, interior) * mix(1.0, 1.18, clouds);
-    float diffuseW = diffuse * mix(1.0, 0.72, clouds);
-    vec3 lit = finalColor * (ambient + diffuseW * shadow) * ao;
+
+    float metallic = 0.0;
+    float roughness = mix(0.88, 0.28, wetSheen * 0.55 + puddle * 0.75);
+    roughness = mix(roughness, 0.52, snowMask);
+    roughness = clamp(roughness, 0.04, 1.0);
+    vec3 F0 = mix(vec3(0.04), finalColor, metallic);
+
+    float sunScale = mix(1.0, 0.72, clouds) * mix(1.0, 0.75, interior);
+    vec3 radiance = uLightColor * max(uDiffuseK, 0.0) * sunScale;
+    vec3 Lo = EvaluateCookTorrance(N, V, L, finalColor, metallic, roughness, F0, radiance) * shadow * PI;
+
     for (int i = 0; i < 4; i++)
     {
         if (i >= uPointCount) break;
-        vec3 toL = uPointPosRange[i].xyz - vWorldPos;
-        float dist = length(toL);
-        float range = max(uPointPosRange[i].w, 0.001);
-        if (dist >= range) continue;
-        vec3 Lp = toL / max(dist, 0.0001);
-        float nd = max(dot(N, Lp), 0.0);
-        float wrap = nd * 0.9 + 0.1;
-        float t = dist / range;
-        float atten = (1.0 - t * t) / (1.0 + t * t);
-        lit += finalColor * uPointColor[i].rgb * wrap * atten;
+        addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos,
+            uPointPosRange[i], uPointColor[i]);
     }
-    lit += vec3(spec + fres) * shadow * ao;
-    lit += skyRefCol * skyRef * shadow * ao;
+
+    float ambLevel = max(uAmbient, 0.12) * mix(1.0, 0.75, interior) * mix(1.0, 1.18, clouds);
+    float ambShadow = mix(0.55, 1.0, shadow);
+    vec3 Fenv = FresnelSchlickRoughness(max(dot(N, V), 0.0), F0, roughness);
+    vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
+    float sky = clamp(dot(N, radialDir), 0.0, 1.0);
+    vec3 irr = DiffuseIrradianceApprox(radialDir, ambLevel) * (0.90 + 0.55 * sky);
+    vec3 ambient = kD * finalColor * irr * ambShadow * ao;
+
+    vec3 R = reflect(-V, N);
+    vec3 skyRefCol = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+    vec3 prefiltered = mix(ProceduralSkyIBL(R, roughness, ambLevel), skyRefCol, puddle * 0.55);
+    vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, max(dot(N, V), 0.0), 0.5) * ao;
+    envSpec *= mix(1.0, 1.35, puddle);
+
+    vec3 lit = ambient + Lo + envSpec;
     lit += evalAtmosphere(vWorldPos, V, radialDir);
     // Keep a bright snow sheen even when ambient is night-dark.
     lit = mix(lit, max(lit, snowColor * 0.22), snowMask * 0.85);
