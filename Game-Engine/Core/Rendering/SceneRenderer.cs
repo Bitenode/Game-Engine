@@ -1172,7 +1172,8 @@ namespace Game_Engine.Core
             ShaderProgram? terrainShader = null,
             bool isES = true,
             SN.Vector3 lightColor = default,
-            CascadedShadowMap? cascadedShadow = null)
+            CascadedShadowMap? cascadedShadow = null,
+            Action? drawWorldBeforeTransparency = null)
         {
             var viewProj = view * proj;
             var planes = s_planes ??= new Plane[6];
@@ -1306,39 +1307,8 @@ namespace Game_Engine.Core
                 }
             }
 
-            // Planet vegetation is drawn after planet terrain (see RenderPlanetVegetationAfterTerrain).
-
-            // --- TRANSPARENT PASS (back-to-front) ---
-            if (transparentItems.Count > 0)
-            {
-                transparentItems.Sort((a, b) => b.SortZ.CompareTo(a.SortZ));
-
-                gl.Enable(EnableCap.Blend);
-                gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
-                gl.DepthMask(false);
-                // Glass is a second surface in the wall's plane. ANGLE's depth buffer is coarser than
-                // desktop GL, and Less rejects that layer so the windows stay empty.
-                gl.DepthFunc(DepthFunction.Lequal);
-                gl.Enable(EnableCap.PolygonOffsetFill);
-                gl.PolygonOffset(-2f, -2f);
-
-                // Ensure standard shader is active for transparent pass
-                standardShader.Use();
-                if (hasShadow)
-                    BindShadowMapsToShader(standardShader, shadowFBO, cascadedShadow, 7);
-                BindEnvMapToShader(gl, standardShader, camPos, 12);
-
-                foreach (var item in transparentItems)
-                {
-                    DrawMeshItem(gl, standardShader, cache, item, in renderCtx);
-                }
-
-                gl.DepthFunc(DepthFunction.Less);
-                gl.Disable(EnableCap.PolygonOffsetFill);
-                gl.PolygonOffset(0f, 0f);
-                gl.DepthMask(true);
-                gl.Disable(EnableCap.Blend);
-            }
+            DrawWorldBeforeTransparency(globals, drawWorldBeforeTransparency);
+            DrawTransparentItems(gl, transparentItems, in renderCtx);
             }
             finally
             {
@@ -1348,6 +1318,55 @@ namespace Game_Engine.Core
 
             // --- WORLD-SPACE UI CANVASES (rendered as transparent overlays in 3D) ---
             RenderWorldSpaceCanvases(gl, cache, in view, in proj);
+        }
+
+        static void DrawWorldBeforeTransparency(GlobalUniforms globals, Action? drawWorld)
+        {
+            if (drawWorld == null) return;
+            // Dedicated planet draws update the shared UBOs for their own shaders.
+            var frame = globals.FrameData;
+            var lighting = globals.LightingData;
+            try { drawWorld(); }
+            finally
+            {
+                globals.RestoreFrame(in frame);
+                globals.UpdateLighting(in lighting);
+            }
+        }
+
+        static void DrawTransparentItems(GL gl, List<DrawItem> items, in RenderContext ctx)
+        {
+            if (items.Count == 0) return;
+
+            // The camera looks along -Z, so farther geometry has a smaller view-space Z.
+            items.Sort((a, b) => a.SortZ.CompareTo(b.SortZ));
+            gl.Enable(EnableCap.DepthTest);
+            gl.DepthFunc(DepthFunction.Less);
+            gl.DepthMask(false);
+            gl.Enable(EnableCap.Blend);
+            gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+            try
+            {
+                var shader = ctx.StandardShader;
+                shader.Use();
+                shader.SetInt("uHdrOutput", HdrOutputActive ? 1 : 0);
+                shader.SetInt("uDebugViewMode", (int)DebugViewMode);
+                if (ctx.CascadedShadow != null || ctx.ShadowFBO?.DepthTexture != null)
+                {
+                    shader.SetFloat("uShadowBias", 0.008f);
+                    shader.SetVector3("uSunDir", ctx.SunShineDir);
+                    BindShadowMapsToShader(shader, ctx.ShadowFBO, ctx.CascadedShadow, 7);
+                }
+                BindEnvMapToShader(gl, shader, ctx.CamPos, 12);
+
+                foreach (var item in items)
+                    DrawMeshItem(gl, shader, ctx.Cache, item, in ctx);
+            }
+            finally
+            {
+                gl.DepthMask(true);
+                gl.Disable(EnableCap.Blend);
+            }
         }
 
         /// <summary>
@@ -1997,6 +2016,31 @@ namespace Game_Engine.Core
                 GatherDrawItems(ch[i], world, view, proj, planes, opaque, transparent);
         }
 
+        /// <summary>
+        /// Foliage and opacity-mapped cards need alpha cutout. A solid wall must not.
+        /// </summary>
+        static bool MaterialWantsCutout(Material mat)
+        {
+            string name = mat.Name ?? "";
+            if (name.Contains("leaf", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("grass", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("foliage", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("frond", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("plant", StringComparison.OrdinalIgnoreCase))
+                return true;
+            var textures = mat.Textures;
+            for (int i = 0; i < textures.Count; i++)
+            {
+                if (textures[i] is not RuntimeTexSlot slot)
+                    continue;
+                string usage = slot.Usage ?? "";
+                if (usage.Contains("opacity", StringComparison.OrdinalIgnoreCase)
+                    || usage.Contains("alpha", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
         private static void DrawMeshItem(
             GL gl,
             ShaderProgram shader,
@@ -2061,6 +2105,13 @@ namespace Game_Engine.Core
                 metallic = mat.Metallic;
                 alphaCutoff = mat.AlphaCutoff;
                 transparent = mat.Transparent || transparent;
+                // Solid shells (building walls) must not punch through to a glass mesh
+                // behind them. Alpha cutout stays for foliage and real opacity maps.
+                if (!transparent && alphaCutoff > 0.0005f && !MaterialWantsCutout(mat))
+                {
+                    alphaCutoff = 0f;
+                    doubleSided = true;
+                }
             }
 
             // Apply MeshRenderer tint
@@ -3237,7 +3288,9 @@ namespace Game_Engine.Core
             const TextureParameterName TextureCompareMode = (TextureParameterName)0x884C;
             gl.ColorMask(false, false, false, false);
             gl.DepthMask(true);
-            gl.Disable(EnableCap.DepthTest);
+            // GL skips depth writes altogether when the depth test is disabled.
+            gl.Enable(EnableCap.DepthTest);
+            gl.DepthFunc(DepthFunction.Always);
             gl.Disable(EnableCap.CullFace);
             gl.Disable(EnableCap.StencilTest);
             depthCopyShader.Use();
@@ -3246,9 +3299,8 @@ namespace Game_Engine.Core
             depthCopyShader.SetTexture("uDepth", 0);
             fsQuad.Draw();
             gl.ColorMask(true, true, true, true);
-            gl.DepthMask(true);
             gl.Enable(EnableCap.CullFace);
-            gl.Enable(EnableCap.DepthTest);
+            gl.DepthFunc(DepthFunction.Less);
         }
 
         /// <summary>
@@ -3274,7 +3326,8 @@ namespace Game_Engine.Core
             ShaderProgram? terrainShader = null,
             bool isES = true,
             SN.Vector3 lightColor = default,
-            CascadedShadowMap? cascadedShadow = null)
+            CascadedShadowMap? cascadedShadow = null,
+            Action? drawWorldBeforeTransparency = null)
         {
             var viewProj = view * proj;
             var planes = s_planes ??= new Plane[6];
@@ -3372,8 +3425,6 @@ namespace Game_Engine.Core
                 gl.PolygonOffset(0f, 0f);
             }
 
-            // Planet vegetation is drawn after planet terrain (see RenderPlanetVegetationAfterTerrain).
-
             // CUSTOM SHADER FORWARD PASS — re-render items that have custom shaders
             // with their actual shaders. They were already written to the G-buffer (for
             // depth, SSAO, etc.) with the standard PBR shader, so we use GL_LEQUAL depth
@@ -3415,49 +3466,8 @@ namespace Game_Engine.Core
                 gl.DepthFunc(DepthFunction.Less);
             }
 
-            // Set up the standard shader for transparent items below.
-            standardShader.Use();
-
-            if (hasShadow)
-            {
-                standardShader.SetFloat("uShadowBias", 0.008f);
-                standardShader.SetVector3("uSunDir", sunShineDir);
-                BindShadowMapsToShader(standardShader, shadowFBO, cascadedShadow, 7);
-            }
-            BindEnvMapToShader(gl, standardShader, camPos, 12);
-
-            // --- TRANSPARENT PASS (back-to-front) ---
-            if (transparentItems != null && transparentItems.Count > 0)
-            {
-                transparentItems.Sort((a, b) => b.SortZ.CompareTo(a.SortZ));
-
-                gl.Enable(EnableCap.Blend);
-                gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
-                gl.DepthMask(false);
-                // Glass is a second surface in the wall's plane. ANGLE's depth buffer is coarser than
-                // desktop GL, and Less rejects that layer so the windows stay empty.
-                gl.DepthFunc(DepthFunction.Lequal);
-                gl.Enable(EnableCap.PolygonOffsetFill);
-                gl.PolygonOffset(-2f, -2f);
-
-                standardShader.Use();
-                standardShader.SetInt("uHdrOutput", HdrOutputActive ? 1 : 0);
-                standardShader.SetInt("uDebugViewMode", (int)DebugViewMode);
-                if (hasShadow)
-                    BindShadowMapsToShader(standardShader, shadowFBO, cascadedShadow, 7);
-                BindEnvMapToShader(gl, standardShader, camPos, 12);
-
-                foreach (var item in transparentItems)
-                {
-                    DrawMeshItem(gl, standardShader, cache, item, in renderCtx);
-                }
-
-                gl.DepthFunc(DepthFunction.Less);
-                gl.Disable(EnableCap.PolygonOffsetFill);
-                gl.PolygonOffset(0f, 0f);
-                gl.DepthMask(true);
-                gl.Disable(EnableCap.Blend);
-            }
+            DrawWorldBeforeTransparency(globals, drawWorldBeforeTransparency);
+            DrawTransparentItems(gl, transparentItems, in renderCtx);
         }
 
         /// <summary>
@@ -4350,16 +4360,22 @@ namespace Game_Engine.Core
                 gl.Enable(EnableCap.Blend);
                 gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
                 gl.DepthMask(false);
-                // Glass is a second surface in the wall's plane. ANGLE's depth buffer is coarser than
-                // desktop GL, and Less rejects that layer so the windows stay empty.
-                gl.DepthFunc(DepthFunction.Lequal);
-                gl.Enable(EnableCap.PolygonOffsetFill);
-                gl.PolygonOffset(-2f, -2f);
+                if (renderCtx.IsES)
+                {
+                    gl.DepthFunc(DepthFunction.Lequal);
+                    gl.Enable(EnableCap.PolygonOffsetFill);
+                    gl.PolygonOffset(-1f, -1f);
+                }
+                else
+                    gl.DepthFunc(DepthFunction.Less);
                 for (int i = 0; i < vegTransparent.Count; i++)
                     DrawMeshItem(gl, standardShader, cache, vegTransparent[i], in renderCtx);
                 gl.DepthFunc(DepthFunction.Less);
-                gl.Disable(EnableCap.PolygonOffsetFill);
-                gl.PolygonOffset(0f, 0f);
+                if (renderCtx.IsES)
+                {
+                    gl.Disable(EnableCap.PolygonOffsetFill);
+                    gl.PolygonOffset(0f, 0f);
+                }
                 gl.DepthMask(true);
                 gl.Disable(EnableCap.Blend);
             }
@@ -4488,111 +4504,6 @@ namespace Game_Engine.Core
 
         [ThreadStatic] private static List<DrawItem>? s_planetVegOpaque;
         [ThreadStatic] private static List<DrawItem>? s_planetVegTransparent;
-
-        /// <summary>
-        /// Forward-draw opaque scene meshes after planet terrain so cubes/pickups
-        /// are not buried by the planet pass (deferred color is overwritten, then
-        /// planet rasterizes without those objects in its depth).
-        /// </summary>
-        public static void RenderForwardSceneOpaques(
-            GL gl,
-            ShaderProgram standardShader,
-            ResourceCache cache,
-            in SN.Matrix4x4 view,
-            in SN.Matrix4x4 proj,
-            SN.Vector3 camPos,
-            SN.Vector3 lightDir,
-            float diffuseK,
-            float ambient,
-            bool lightIsPoint,
-            SN.Vector3 lightPosW,
-            float lightRange,
-            GPUFramebuffer? shadowFBO,
-            in SN.Matrix4x4 shadowVP,
-            SN.Vector3 sunShineDir,
-            bool isES = true,
-            SN.Vector3 lightColor = default,
-            CascadedShadowMap? cascadedShadow = null)
-        {
-            var viewProj = view * proj;
-            var planes = s_planes ??= new Plane[6];
-            ExtractFrustumPlanes(viewProj, planes);
-
-            var opaqueItems = s_opaqueItems ??= new List<DrawItem>(256);
-            var transparentItems = s_transparentItems ??= new List<DrawItem>(64);
-            opaqueItems.Clear();
-            transparentItems.Clear();
-
-            bool skipPlanetVegInSceneGraph = PlanetVegetationSystem.AnyUseDedicatedRenderPass;
-            var prevSkip = SkipPlanetVegetationDraws;
-            SkipPlanetVegetationDraws = skipPlanetVegInSceneGraph || prevSkip;
-            foreach (var root in SceneService.Root)
-                GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
-            SkipPlanetVegetationDraws = prevSkip;
-
-            gl.Enable(EnableCap.DepthTest);
-            gl.DepthFunc(DepthFunction.Lequal);
-            gl.DepthMask(true);
-            gl.Disable(EnableCap.Blend);
-
-            var globals = GlobalUniforms.ForContext(gl);
-            var resolvedLightColor = lightColor == default ? new SN.Vector3(1f, 1f, 1f) : lightColor;
-            bool hasShadow = cascadedShadow != null || shadowFBO?.DepthTexture != null;
-            var windDir = WindSystem.Direction.LengthSquared() > 1e-6f
-                ? SN.Vector3.Normalize(WindSystem.Direction)
-                : SN.Vector3.UnitX;
-
-            GameRenderPipeline.ExtractNearFar(in proj, out float nearP, out float farP);
-            globals.UpdateFrame(in view, in proj, camPos, WindSystem.Time, nearPlane: nearP, farPlane: farP);
-            globals.UpdateLighting(
-                lightDir, diffuseK, resolvedLightColor, ambient,
-                lightIsPoint, lightPosW, lightRange,
-                hasShadow, in shadowVP,
-                cascadeCount: hasShadow ? 1 : 0,
-                cascadeSplits: new SN.Vector4(1000f, 1000f, 1000f, 1000f),
-                windDir: windDir,
-                windTime: WindSystem.Time);
-            BindNearestPointLights(globals, camPos);
-
-            standardShader.Use();
-            standardShader.SetInt("uHdrOutput", HdrOutputActive ? 1 : 0);
-            standardShader.SetInt("uDebugViewMode", (int)DebugViewMode);
-
-            if (hasShadow)
-            {
-                standardShader.SetFloat("uShadowBias", 0.008f);
-                standardShader.SetVector3("uSunDir", sunShineDir);
-                BindShadowMapsToShader(standardShader, shadowFBO, cascadedShadow, 7);
-            }
-            BindEnvMapToShader(gl, standardShader, camPos, 12);
-
-            var renderCtx = new RenderContext
-            {
-                View = view,
-                Proj = proj,
-                CamPos = camPos,
-                LightDir = lightDir,
-                LightColor = resolvedLightColor,
-                DiffuseK = diffuseK,
-                Ambient = ambient,
-                ShadowVP = shadowVP,
-                ShadowFBO = shadowFBO,
-                CascadedShadow = cascadedShadow,
-                SunShineDir = sunShineDir,
-                StandardShader = standardShader,
-                Cache = cache,
-                Globals = globals,
-                IsES = isES
-            };
-
-            DrawOpaqueItemsWithAutoInstancing(
-                gl, standardShader, cache, opaqueItems, in renderCtx,
-                skipTerrainWithLayers: false,
-                skipAllTerrain: true,
-                isGBufferPass: false);
-
-            gl.DepthFunc(DepthFunction.Less);
-        }
 
         public static void RenderPlanetTerrain(
             GL gl,

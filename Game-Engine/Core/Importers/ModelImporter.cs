@@ -934,14 +934,30 @@ namespace Game_Engine.Core.Importers
                 if (!hasNormals) mesh.RecalculateNormalsSmooth();
 
                 bool twoSidedStatic = false;
+                bool glassMat = false;
                 if (aim.MaterialIndex >= 0 && aim.MaterialIndex < sc.MaterialCount)
                 {
                     var aiMat = sc.Materials[aim.MaterialIndex];
+                    string matName = aiMat.Name ?? "";
+                    glassMat = matName.Contains("glas", StringComparison.OrdinalIgnoreCase)
+                        || matName.Contains("window", StringComparison.OrdinalIgnoreCase);
                     var t = aiMat.GetType();
                     var pTwo = t.GetProperty("TwoSided");
                     if (pTwo != null) twoSidedStatic = Convert.ToBoolean(pTwo.GetValue(aiMat));
                     else { var pIs = t.GetProperty("IsTwoSided"); if (pIs != null) twoSidedStatic = Convert.ToBoolean(pIs.GetValue(aiMat)); }
                 }
+                // Opaque shells draw from both sides so a wall hides the glass behind it.
+                if (!glassMat && mr.Material is { Transparent: false })
+                {
+                    var c = mr.Material.BaseColor;
+                    mr.Material.BaseColor = Avalonia.Media.Color.FromArgb(255, c.R, c.G, c.B);
+                    mr.Material.AlphaCutoff = 0f;
+                    twoSidedStatic = true;
+                }
+                // Window panes may be authored as a single face; they must show from
+                // inside as well as outside when the model is streamed directly from FBX.
+                if (glassMat && mr.Material is { Transparent: true })
+                    twoSidedStatic = true;
                 mr.DoubleSided = twoSidedStatic;
 
                 go.AddBehavior(mf);

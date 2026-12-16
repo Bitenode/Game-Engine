@@ -17,7 +17,7 @@ Components are assigned to categories using the `[ComponentCategory("Name")]` at
 | **Animation** | Animator, IKConstraint | `Core/Component/Animation/` |
 | **Audio** | AudioSource, AudioListener, ReverbZone | `Core/Component/Audio/` |
 | **Effects** | Decal, ParticleEmitter, PostProcessVolume | `Core/Component/Effects/` |
-| **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, PlanetAmbientAudio, VegetationClearZone, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
+| **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, PlanetAmbientAudio, VegetationClearZone, LandmarkSolid, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
 | **Gameplay** | PlanetPlayerSpawner, PlanetTool | `Core/Component/Gameplay/` (PlanetTool ships in Standard Assets) |
 | **Navigation** | NavMeshAgent | `Core/Component/Navigation/` |
 | **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator | `Core/Component/Networking/` |
@@ -709,9 +709,23 @@ Marker on streamed/imported planet trees that carry a **trunk** `MeshCollider`.
 |----------|------|---------|-------------|
 | `Health` | `float` | `36` | Chopping / harvest durability |
 
-**Planet physics:** `PhysicsCache` and `CollisionWorld` normally skip `MeshCollider` components parented under `PlanetTerrain` (heightfield owns the ground). `TreeTrunk` opts the host out of that skip so trunk meshes block `RigidbodyPlayer` planet walks.
+**Planet physics:** `PhysicsCache` and `CollisionWorld` normally skip `MeshCollider` components parented under `PlanetTerrain` (heightfield owns the ground). `TreeTrunk` opts the host out of that skip so trunk meshes block `RigidbodyPlayer` planet walks. Streamed landmark buildings use **`LandmarkSolid`** on the root instead (see above).
 
 **Spawn path:** `PlanetVegetationSystem.StampTrunkCollider` picks the best trunk `MeshFilter` (node/material name heuristics), assigns a `MeshCollider` mesh that is an **inflated copy** of that trunk geometry (~0.34 m world padding in XZ for capsule clearance), and adds `TreeTrunk` on the tree root.
+
+---
+
+## LandmarkSolid
+
+Marker on the root of a biome-streamed landmark building (added by `PlanetLifeStreaming.EnsureLandmarkColliders` when a **LandmarkPOI** spawns).
+
+| Property | Type | Description |
+|----------|------|-------------|
+| *(none)* | — | Presence only; walk ancestors with `LandmarkSolid.IsOn(GameObject)` |
+
+**Planet physics:** opts the landmark subtree out of the “skip mesh colliders under `PlanetTerrain`” rule in `PhysicsCache` and `CollisionWorld`, same role as `TreeTrunk` for trees.
+
+**Gameplay:** `RigidbodyPlayer` uses landmark hits for grounding, stepping (`TryStepOntoLandmark`), and sweep clearance. `PlanetFaunaTableBehavior` capsule-casts against landmark colliders only when blocking animal movement.
 
 ---
 
@@ -1431,7 +1445,7 @@ Physics-based player movement using Rigidbody dynamics (momentum, sliding, inert
 **Features:**
 - **Swimming** — flat-world swim via `Rigidbody` underwater state; **planet swim** via `SwimOnPlanet()` when `TryGetWaterColumn` hits a basin. Surface float (head/camera dry), **Ctrl** dive, **Space** rise, release Ctrl to hover. Underwater post only after the head is ≥ **0.30 m** under the water table
 - **Momentum-based** — natural sliding, pushing, and inertia
-- **Planet movement** — tangent-basis movement projected onto the local surface plane
+- **Planet movement** — tangent-basis movement projected onto the local surface plane; **`MoveGroundedOnPlanet`** + landmark **`TryStepOntoLandmark`** for building floors and door sills on the crust
 - **Planet jumping** — jump impulse applied along `Rigidbody.LocalUp`
 - **Density grounding on planets** — `ResolveDensityPenetration`, short `SpherecastGameplay` / `RaycastDensityGameplay` along `-LocalUp` for cave floors/ceilings; outer crust uses **surface mode** + `SampleStandWorldRadius`
 - **Heightfield body/camera clearance** — `ResolveDigWallCapsule`, `HeightfieldGap`, `ResolveHeightfieldEyeClearance`; `InvalidateCollisionCache()` after sculpt edits
@@ -2270,10 +2284,10 @@ Optional Environment companions on the planet root. Graph compile binds flora/sc
 
 | Type | Role |
 |------|------|
-| `PlanetLifeStreaming` | Shared 18×18 face/UV cell keys with vegetation. `BindRecipe` holds fauna / underwater-life / vein / **landmark POI** tables; streams deterministic `.prefab`/`.fbx` landmarks with smoothed terrain pads near the camera |
+| `PlanetLifeStreaming` | Shared 18×18 face/UV cell keys with vegetation. `BindRecipe` holds fauna / underwater-life / vein / **landmark POI** tables. Landmarks: pad-aligned spawn, `SeatLandmarkOnCrust`, auto `VegetationClearZone`, roof shelter for precip, `EnsureLandmarkColliders` + **`LandmarkSolid`** |
 | `PlanetFloraSpawner` | Caps unique imported tree mesh paths (`MaxUniqueMeshes`, default 24) so the FBX template cache does not thrash |
 | `PlanetScatterRenderer` | Stores scatter recipes and renders model rocks via GPU instancing (`GPUMesh.DrawInstanced`, `Standard.vert.glsl` `uInstanced = 1`, 48-byte packed instance buffer). `PlanetVegetationSystem` registers spawned rocks on the GPU path (no per-rock `GameObject` when a model is available). Caps: `512` on Xbox UWP / `1024` default on desktop (`MaxInstances` up to `2048` on desktop). Legacy `Instances` / `TryAddInstance` remain for prefab fallbacks; `RemoveNearest` / `RemoveGpuInstance` drop bookkeeping when rocks despawn |
-| `PlanetFaunaTableBehavior` | Play-mode fauna spawner: imports `{Species}_Rig.fbx`, binds Idle/Walk clips, places herds on the stand surface by biome layer density. One animal of each species per streaming cell; animals outside the camera cell ring are removed. `UnderwaterLife.FishDensity` scales aquatic spawns. Locomotion uses `StandRadiusGrid`, never density marches |
+| `PlanetFaunaTableBehavior` | Play-mode fauna spawner: imports `{Species}_Rig.fbx`, binds Idle/Walk clips, places herds on the stand surface by biome layer density. One animal of each species per streaming cell; animals outside the camera cell ring are removed. `UnderwaterLife.FishDensity` scales aquatic spawns. Locomotion uses `StandRadiusGrid`; capsule casts vs **`LandmarkSolid`** block walks through buildings |
 | `PlanetVeinDeposit` | Marker on a spawned vein. `ResourceId`, `Amount` (default 4), and `TryHarvest`. An empty marker is removed. Harvest does not dig the crust |
 | `VegetationClearZone` | Clears GPU grass and streamed trees in a world-space circle around the object (campfires, buildings). `Radius` 0.25–100 m; bumps `Version` when resized |
 | `PlanetAmbientAudio` | Biome/day/night/underwater looping ambient crossfade from `AmbientSoundscape` graph recipes (dual `AudioSource`, 0.25 s polls) |

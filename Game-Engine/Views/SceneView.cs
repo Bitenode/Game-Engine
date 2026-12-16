@@ -1996,45 +1996,21 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 PlanetVegetationSystem.TickAllStreaming(camPos, sceneDt);
             }
 
+            var sceneLightDir = SN.Vector3.Normalize(-L);
             SceneRenderer.RenderGPU(g, res.Standard!, res.Depth!, res.Cache,
                 view, proj,
-                SN.Vector3.Normalize(-L), DiffuseK, Ambient,
+                sceneLightDir, DiffuseK, Ambient,
                 lightIsPoint, lightPosW, lightRange,
                 shadowFBO, shadowVP, camPos, sunSD,
                 terrainShader: res.Terrain,
                 isES: res.IsES,
                 lightColor: lightColorNorm,
-                cascadedShadow: activeCsm);
-
-            // --- PLANET TERRAIN ---
-            if (res.PlanetTerrain != null)
-            {
-                foreach (var planet in PlanetTerrain.ActivePlanets)
-                {
-                    if (planet?.Config == null) continue;
-                    var tp = planet.gameObject?.Transform?.Position;
-                    var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
-                    var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
-                    SceneRenderer.RenderPlanetTerrain(g, res.PlanetTerrain, res.Cache,
-                        view, proj, planet, atmo, SN.Vector3.Normalize(-L), DiffuseK, camPos,
-                        pc, shadowFBO, shadowVP, cascadedShadow: activeCsm);
-                }
-                SceneRenderer.RenderPlanetVegetationAfterTerrain(g, res.Standard!, res.Cache,
-                    view, proj, camPos,
-                    SN.Vector3.Normalize(-L), DiffuseK, Ambient,
-                    lightIsPoint, lightPosW, lightRange,
-                    shadowFBO, shadowVP, sunSD,
-                    lightColor: lightColorNorm,
-                    cascadedShadow: activeCsm,
-                    allowWholePlanetForestCanopies: true);
-                SceneRenderer.RenderForwardSceneOpaques(g, res.Standard!, res.Cache,
-                    view, proj, camPos,
-                    SN.Vector3.Normalize(-L), DiffuseK, Ambient,
-                    lightIsPoint, lightPosW, lightRange,
-                    shadowFBO, shadowVP, sunSD,
-                    lightColor: lightColorNorm,
-                    cascadedShadow: activeCsm);
-            }
+                cascadedShadow: activeCsm,
+                drawWorldBeforeTransparency: PlanetTerrain.ActivePlanets.Count == 0 ? null : () =>
+                    GameRenderPipeline.RenderPlanetSurface(g, res, view, proj, camPos,
+                        sceneLightDir, DiffuseK, Ambient, lightIsPoint, lightPosW, lightRange,
+                        shadowFBO, shadowVP, sunSD, lightColorNorm, light, fallbackPlanetSunDir, activeCsm,
+                        allowWholePlanetForestCanopies: true));
 
             // --- WATER ---
             if (res.Water != null)

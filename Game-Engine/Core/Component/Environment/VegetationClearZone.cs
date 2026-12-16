@@ -23,13 +23,13 @@ namespace Game_Engine.Core.Component
         float _radius = 3f;
 
         /// <summary>Clear radius in world units, measured along the ground from this object's origin.</summary>
-        [Persist, Range(0.25f, 100f)]
+        [Persist, Range(0.25f, 2500f)]
         public float Radius
         {
             get => _radius;
             set
             {
-                float r = Math.Clamp(float.IsFinite(value) ? value : 3f, 0.25f, 100f);
+                float r = Math.Clamp(float.IsFinite(value) ? value : 3f, 0.25f, 2500f);
                 if (r == _radius) return;
                 _radius = r;
                 Version++;

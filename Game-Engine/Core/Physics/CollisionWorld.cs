@@ -42,12 +42,15 @@ namespace Game_Engine.Core.Physics
 
         internal static void Register(Component.Collider c)
         {
-            if (c != null && !_colliders.Contains(c)) _colliders.Add(c);
+            if (c == null || _colliders.Contains(c)) return;
+            _colliders.Add(c);
+            _bvhFrame = -1;
         }
 
         internal static void Unregister(Component.Collider c)
         {
-            if (c != null) _colliders.Remove(c);
+            if (c != null && _colliders.Remove(c))
+                _bvhFrame = -1;
         }
 
         /// Return all colliders whose world AABB overlaps the given AABB.
@@ -145,7 +148,8 @@ namespace Game_Engine.Core.Physics
                 if (c is Component.MeshCollider
                     && PhysicsCache.IsTerrainAssociated(c.gameObject)
                     && !Component.TreeTrunk.IsOn(c.gameObject)
-                    && !PhysicsCache.IsPlanetFaunaAssociated(c.gameObject))
+                    && !PhysicsCache.IsPlanetFaunaAssociated(c.gameObject)
+                    && !Component.LandmarkSolid.IsOn(c.gameObject))
                     continue;
 
                 if (IsDynamicCollider(c))
@@ -294,7 +298,10 @@ namespace Game_Engine.Core.Physics
         public static bool CapsuleCast(SN.Vector3 point1, SN.Vector3 point2, float radius, SN.Vector3 direction, float maxDist,
             out RaycastHit hit, int layerMask = -1,
             QueryTriggerInteraction queryTriggers = QueryTriggerInteraction.Ignore,
-            Component.Collider? ignore = null)
+            Component.Collider? ignore = null,
+            Func<Component.Collider, bool>? skip = null,
+            SN.Vector3 slopeUp = default,
+            float walkableSlopeDot = 0f)
         {
             hit = default;
             direction = SN.Vector3.Normalize(direction);
@@ -308,8 +315,11 @@ namespace Game_Engine.Core.Physics
                 var c = _queryScratch[i];
                 if (ignore != null && (ReferenceEquals(c, ignore) || ReferenceEquals(c.gameObject, ignore.gameObject)))
                     continue;
+                if (skip != null && skip(c))
+                    continue;
                 if (!IncludeCollider(c, layerMask, queryTriggers)) continue;
-                if (!ColliderQueries.CapsuleCast(c, point1, point2, radius, direction, best, out var n)) continue;
+                if (!ColliderQueries.CapsuleCast(c, point1, point2, radius, direction, best, out var n, slopeUp, walkableSlopeDot))
+                    continue;
                 best = n.Distance;
                 hit = n;
                 found = true;

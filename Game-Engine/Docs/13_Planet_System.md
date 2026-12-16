@@ -277,6 +277,7 @@ When play mode is active and the biome graph compiled fauna layers, `PlanetFauna
 - **Placement** — land species use dry crust above sea level and biome mask / dominance. Aquatic species require **submerged** water (crust below the water surface by a minimum depth), not merely a biome named Ocean. Spots are picked in a ring around the player / camera anchor on the stand surface. Each species occupies at most one animal per streaming cell, and animals outside the camera cell ring are removed.
 - **Fish density** — `UnderwaterLife.FishDensity` scales how many aquatic fauna spawn (`0` skips swimmers, `1` keeps the fauna-layer count). It does not add a built-in fish list. With no underwater recipe, aquatic fauna layers are unchanged.
 - **Locomotion** — idle / walk / graze; feet are planted from mesh bounds so rigs sit on slopes instead of floating at the bone pivot.
+- **Landmark avoidance** — before each wander or chase step, `PlanetFaunaTableBehavior` runs a short capsule cast against colliders on objects marked **`LandmarkSolid`** only (streamed buildings). Hits block the move and set a brief turn-away timer (`AvoidTime` / `AvoidSign`). Door **sills** and lintels count as solid for animals (they do not path through doorways into building interiors).
 - **Scaling** — each **FaunaLayer** exposes **Scale** (default `1`). Only this uniform multiplier is applied at spawn (`Transform.Scale` on the imported model). The engine does not ship per-species size tables; tune sizes in the biome graph after import normalization (~1 unit wide rigs).
 - **Performance** — empty rig pivot nodes with no renderers are pruned after import to cut hierarchy walk cost per animal.
 - **Duplicate guard** — if graph apply adds a second copy on the same planet, the earliest component wins.
@@ -298,7 +299,25 @@ Attach to campfires, buildings, or placed props to keep grass and streamed trees
 
 `PlanetVegetationSystem` tracks active zones via `VegetationClearZone.Active` and skips spawning inside each disc. Existing vegetation inside a zone is removed when the zone is enabled or resized (`Version` bump).
 
-**Tree trunks vs planet mesh skip:** imported/streamed trees stamp a trunk `MeshCollider` (inflated copy of the trunk mesh) and a `TreeTrunk` marker on the tree root so `RigidbodyPlayer` capsule sweeps hit bark. Planet `MeshCollider` broadphase otherwise ignores meshes under the planet (heightfield owns the shell). Foliage leaf cards disable shadow casting so cutout needles do not self-shadow into black blocks.
+**Tree trunks vs planet mesh skip:** imported/streamed trees stamp a trunk `MeshCollider` (inflated copy of the trunk mesh) and a `TreeTrunk` marker on the tree root so `RigidbodyPlayer` capsule sweeps hit bark. Planet `MeshCollider` broadphase otherwise ignores meshes under the planet (heightfield owns the shell). **`LandmarkSolid`** on streamed landmark roots opts building mesh colliders back **in** (walls, floors, and glass panes). Foliage leaf cards disable shadow casting so cutout needles do not self-shadow into black blocks.
+
+### Landmark POI streaming (`LandmarkPOI`)
+
+Biome Graph **LandmarkPOI** nodes compile into `PlanetConfig.LandmarkPois` (prefab/`.fbx` path, scale, biome filters, deterministic `FeatureDirs` anchors). On graph apply, **`PlanetLifeStreaming`** is attached when needed and `BindRecipe` receives the table.
+
+Near the camera, `PlanetLifeStreaming.UpdateLandmarkPois`:
+
+| Step | Behavior |
+|------|----------|
+| **Site validation** | Spawns only on anchors the height bake already **pad-flattened** (`TryValidateLandmarkSite`) so the building sits on the leveled disc, not buried in hills |
+| **Placement** | Radial up from `AlignLandmarkUp`, deterministic yaw from recipe seed, **`SeatLandmarkOnCrust`** lifts the hierarchy so the lowest mesh vertex meets the pad |
+| **Vegetation** | Auto **`VegetationClearZone`** from horizontal footprint radius (grass, streamed trees, GPU patches) |
+| **Weather** | **`RegisterRoofShelter`** registers an indoor column so biome precipitation skips rain/snow under the roof volume |
+| **Physics** | **`EnsureLandmarkColliders`** — one **`MeshCollider` per mesh node** (multi-part FBX: separate wall and glass layers each collide; nodes named with `door` are skipped for colliders). Root gets **`LandmarkSolid`** so `PhysicsCache` / `CollisionWorld` keep the building in the static BVH despite planet parenting |
+
+**Player (`RigidbodyPlayer` on the crust):** `MoveGroundedOnPlanet` grounds against landmark floors with landmark-only foot probes, then **`SweepAgainstWorld`** with tighter clearance on landmark hits. **`TryStepOntoLandmark`** (~`StepUpMax` door-sill step) raises the capsule over entrance thresholds without requiring a jump (flat Test scenes and planet crust use the same motor path). Walking out across a building floor can hold elevation until the exit drops back to the heightfield.
+
+**Tests:** headless checks in `Engine.Tests/PlanetLandmarkWalkingTests.cs` (walls/glass block the player capsule, doorway step, fauna vs landmark silhouette).
 
 ### Flora grass scale (Biome Graph)
 
@@ -653,7 +672,7 @@ Additional runtime state:
 - Builds move axes from a tangent basis derived from `LocalUp`
 - Applies acceleration and drag in tangent space on planets
 - Jumps along `LocalUp` (not always world +Y)
-- **Density grounding:** after tangent move, `ResolveDensityPenetration` then a short `SpherecastGameplay` / `RaycastDensityGameplay` probe along `-LocalUp` (capsule height + step-up + ground snap). On the outer crust, **surface mode** stands on `SampleStandWorldRadius` (height cubemap + dig deltas). **Stand easing** — when chunk LOD swaps or an unstitched seam moves the shell underfoot, `EaseStandHeight` folds the jump into a decaying radial offset instead of snapping every frame. **Smooth hills** are fitted with a local gradient — only samples that stick up above the fitted slope are pushed, so natural uphill terrain does not trigger dig-wall hops. **Dig depression** uses edited cubemap height vs undug baseline (valley shell below the cubemap is treated as terrain, not a pit). **`ResolveDigWallCapsule`** still clears steep dig walls and crater rims by lateral push using **`HeightfieldGap`**. **`ResolveHeightfieldEyeClearance`** applies the same heightfield tests to the first-person eye. **`InvalidateCollisionCache()`** clears the stand-radius cache after sculpt strokes
+- **Density grounding:** after tangent move, `ResolveDensityPenetration` then a short `SpherecastGameplay` / `RaycastDensityGameplay` probe along `-LocalUp` (capsule height + step-up + ground snap). On the outer crust, **surface mode** stands on `SampleStandWorldRadius` (height cubemap + dig deltas). **`MoveGroundedOnPlanet`** + **`TryStepOntoLandmark`** walk across streamed building floors and door sills on **`LandmarkSolid`** colliders (see [Landmark POI streaming](#landmark-poi-streaming-landmarkpoi)). **Stand easing** — when chunk LOD swaps or an unstitched seam moves the shell underfoot, `EaseStandHeight` folds the jump into a decaying radial offset instead of snapping every frame. **Smooth hills** are fitted with a local gradient — only samples that stick up above the fitted slope are pushed, so natural uphill terrain does not trigger dig-wall hops. **Dig depression** uses edited cubemap height vs undug baseline (valley shell below the cubemap is treated as terrain, not a pit). **`ResolveDigWallCapsule`** still clears steep dig walls and crater rims by lateral push using **`HeightfieldGap`**. **`ResolveHeightfieldEyeClearance`** applies the same heightfield tests to the first-person eye. **`InvalidateCollisionCache()`** clears the stand-radius cache after sculpt strokes
 - **Planet swimming:** `TryGetWaterColumn` on the body starts `SwimOnPlanet()` instead of crust walking. Surface float (chest on the table, head/camera dry), WASD tangent, **Space** up, **Ctrl** dive. Releasing Ctrl hovers; look-down + W does not dive. `IsPlanetSwimming` / `IsPlanetSubmerged` / `PlanetSubmergeDepth` expose the mode. `Rigidbody` keeps underwater state only while actually submerged
 - Avoids pole-specific movement mode switching to prevent axis flips/discontinuities
 - Smooths camera up-vector transitions to reduce horizon jitter

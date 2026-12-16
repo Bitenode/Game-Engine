@@ -48,6 +48,20 @@ public static class PlanetCubemapBaker
 
         int res = surface.Resolution;
 
+        // Pad elevations must be known before texel bake so landmark flatten can
+        // level every sample toward the building foundation instead of local height.
+        if (noise != null && config.LandmarkPois is { Length: > 0 })
+        {
+            PlanetSurfaceUtility.EnsureLandmarkPadHeights(
+                config, biomeMap,
+                noise.BiomeNoises, noise.ErosionNoise,
+                noise.RidgeNoise, noise.BasinNoise);
+        }
+        else
+        {
+            config.LandmarkPadHeights = null;
+        }
+
         // Every texel is worked out from its own direction alone, so rows can be baked on
         // several cores and the result is the same whatever order they finish in. Cores
         // are left for the game thread and the chunk jobs that run while a bake is under way.

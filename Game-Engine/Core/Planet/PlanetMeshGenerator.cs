@@ -224,6 +224,14 @@ public sealed class PlanetMeshGenerator
                     sample = new PlanetWaterSurfaceSample(oceanFillR, 0.85f, shoreIdx, PlanetWaterKind.Ocean, 0);
                 }
 
+                if (sample.Kind == PlanetWaterKind.Lava
+                    && !PlanetSurfaceUtility.CraterWallsHoldLava(
+                        _config, dir, sample.Radius, d => _sampler.SampleEditedSurfaceRadius(d)))
+                {
+                    sample = PlanetWaterSurfaceSample.Empty;
+                    isLava = false;
+                }
+
                 bool spawnWater = sample.Mask >= 0.01f && (
                     isLava
                         ? sample.Radius > terrainR + 0.06f
@@ -277,6 +285,9 @@ public sealed class PlanetMeshGenerator
                 if (!PlanetSurfaceUtility.TryGetLavaLake(_config, dir, terrainR, out float lavaR, out float magma, out _))
                     continue;
                 if (magma < 0.05f || lavaR <= terrainR + 0.05f)
+                    continue;
+                if (!PlanetSurfaceUtility.CraterWallsHoldLava(
+                        _config, dir, lavaR, d => _sampler.SampleEditedSurfaceRadius(d)))
                     continue;
 
                 positions[idx] = dir * lavaR;

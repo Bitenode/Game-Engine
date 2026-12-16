@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
@@ -191,6 +192,12 @@ public sealed class PlanetConfig
     [JsonIgnore] public CaveBiomeRecipe[] CaveBiomes { get; set; } = Array.Empty<CaveBiomeRecipe>();
     [JsonIgnore] public EcotoneRecipe[] Ecotones { get; set; } = Array.Empty<EcotoneRecipe>();
     [JsonIgnore] public LandmarkPoiRecipe[] LandmarkPois { get; set; } = Array.Empty<LandmarkPoiRecipe>();
+    /// <summary>
+    /// Precomputed pad elevations for each LandmarkPOI anchor (same order as
+    /// <see cref="PlanetSurfaceUtility.GetLandmarkPoiAnchors"/>). Built during cubemap bake
+    /// so flatten can level every sample toward the building foundation height.
+    /// </summary>
+    [JsonIgnore] public float[][]? LandmarkPadHeights { get; set; }
     [JsonIgnore] public ClearingRecipe[] Clearings { get; set; } = Array.Empty<ClearingRecipe>();
     [JsonIgnore] public SnowDriftRecipe[] SnowDrifts { get; set; } = Array.Empty<SnowDriftRecipe>();
     [JsonIgnore] public PlanetaryRingsRecipe[] PlanetaryRings { get; set; } = Array.Empty<PlanetaryRingsRecipe>();

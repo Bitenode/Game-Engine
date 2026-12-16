@@ -10,6 +10,9 @@ public static class PlanetSurfaceUtility
 {
     static readonly CellularNoise s_fallbackCellular = new(11500);
 
+    /// <summary>When &gt; 0, landmark pad flatten is skipped (used while sampling pad base heights).</summary>
+    [ThreadStatic] static int s_landmarkPadDepth;
+
     /// <summary>
     /// Evaluate a node's compiled Mask input from <see cref="PlanetConfig.ScalarGraph"/>.
     /// Returns 1f when the node is unmasked. Thread-safe and allocation-free.
@@ -170,6 +173,7 @@ public static class PlanetSurfaceUtility
         height = ApplyGraphGeology(config, sphereDir, height, biomeMap);
         height = ApplyIceSheetRaise(config, sphereDir, height, biomeMap);
         height = ApplyWetlandFloodDip(config, sphereDir, height, biomeMap);
+        height = ApplyLandmarkPad(config, sphereDir, height);
         return height;
     }
 
@@ -779,39 +783,51 @@ public static class PlanetSurfaceUtility
             }
         }
 
-        // ──  LandmarkPOI smooth pad flattening ──
-        var pois = config.LandmarkPois;
-        if (pois is { Length: > 0 } && n != null && land > 0.45f && !insideVolcanoCone)
-        {
-            float invR = 1f / MathF.Max(1f, config.Radius);
-            for (int i = 0; i < pois.Length; i++)
-            {
-                var poi = pois[i];
-                if (poi.FlattenRadius <= 0.5f) continue;
-                var anchors = GetLandmarkPoiAnchors(config, poi, i);
-                float flatAng = poi.FlattenRadius * invR;
-                float outerAng = flatAng * 1.85f;
-                for (int k = 0; k < anchors.Length; k++)
-                {
-                    float dot = Math.Clamp(SN.Vector3.Dot(sphereDir, anchors[k]), -1f, 1f);
-                    float ang = MathF.Acos(dot);
-                    if (ang >= outerAng) continue;
-                    // Smoothly blend terrain toward a level local pad height (gentle quantized elevation)
-                    float padW = 1f - Smooth01(flatAng * 0.6f, outerAng, ang);
-                    float targetPadH = MathF.Round(height * 0.25f) * 4f;
-                    height = height + (targetPadH - height) * padW * 0.85f;
-                }
-            }
-        }
-
-        // Level the volcano pedestal and apply stratovolcano cones + calderas last so
-        // hillsides, SoftCapPositive, Plateaus, Canyons, Terraces, Glaciers, and
-        // LandmarkPOIs can never tilt, flatten, or shear the cone/caldera.
         if (volcanoPedestalBlend > 0f)
             height += (volcanoPedestalH - height) * volcanoPedestalBlend;
         if (volcanoAdd != 0f)
             height += volcanoAdd;
 
+        return height;
+    }
+
+    /// <summary>
+    /// Last height step. One constant elevation across each building footprint so
+    /// hills, ice, and wetland dips cannot leave the foundation on a slope.
+    /// </summary>
+    public static float ApplyLandmarkPad(PlanetConfig config, SN.Vector3 sphereDir, float height)
+    {
+        if (s_landmarkPadDepth != 0)
+            return height;
+        var pois = config.LandmarkPois;
+        if (pois is not { Length: > 0 } || config.GeologyNoise == null)
+            return height;
+        if (sphereDir.LengthSquared() < 1e-12f)
+            return height;
+        sphereDir = SN.Vector3.Normalize(sphereDir);
+
+        float invR = 1f / MathF.Max(1f, config.Radius);
+        for (int i = 0; i < pois.Length; i++)
+        {
+            var poi = pois[i];
+            if (poi.FlattenRadius <= 0.5f) continue;
+            var anchors = GetLandmarkPoiAnchors(config, poi, i);
+            float flatAng = Math.Clamp(poi.FlattenRadius * invR, 0.006f, 0.45f);
+            float outerAng = flatAng * 1.35f;
+            for (int k = 0; k < anchors.Length; k++)
+            {
+                float dot = Math.Clamp(SN.Vector3.Dot(sphereDir, anchors[k]), -1f, 1f);
+                float ang = MathF.Acos(dot);
+                if (ang >= outerAng) continue;
+
+                float padH = height;
+                var pads = config.LandmarkPadHeights;
+                if (pads != null && i < pads.Length && pads[i] != null && k < pads[i].Length)
+                    padH = pads[i][k];
+                float padW = ang <= flatAng ? 1f : 1f - Smooth01(flatAng, outerAng, ang);
+                height = height + (padH - height) * padW;
+            }
+        }
         return height;
     }
 
@@ -977,6 +993,80 @@ public static class PlanetSurfaceUtility
         int count = Math.Clamp(poi.MaxCount, 1, 64);
         float offset = (poi.Seed & 1023) * 0.29f + 419.1f + index * 31.3f;
         return FeatureDirs(n, count, offset);
+    }
+
+    /// <summary>
+    /// 1 inside a landmark building footprint, 0 outside. Used to hide grass and
+    /// to match the interior terrain carve.
+    /// </summary>
+    public static float SampleLandmarkFootprint(PlanetConfig config, SN.Vector3 sphereDir)
+    {
+        var pois = config.LandmarkPois;
+        if (pois is not { Length: > 0 } || config.GeologyNoise == null)
+            return 0f;
+        if (sphereDir.LengthSquared() < 1e-12f)
+            return 0f;
+        sphereDir = SN.Vector3.Normalize(sphereDir);
+        float invR = 1f / MathF.Max(1f, config.Radius);
+        float best = 0f;
+        for (int i = 0; i < pois.Length; i++)
+        {
+            var poi = pois[i];
+            if (poi.FlattenRadius <= 0.5f) continue;
+            float flatAng = Math.Clamp(poi.FlattenRadius * invR * 0.55f, 0.003f, 0.02f);
+            var anchors = GetLandmarkPoiAnchors(config, poi, i);
+            for (int k = 0; k < anchors.Length; k++)
+            {
+                float dot = Math.Clamp(SN.Vector3.Dot(sphereDir, anchors[k]), -1f, 1f);
+                float ang = MathF.Acos(dot);
+                if (ang >= flatAng) continue;
+                float m = 1f - Smooth01(flatAng * 0.82f, flatAng, ang);
+                if (m > best) best = m;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Samples foundation elevation for every landmark anchor (without pad flatten) and
+    /// stores it on <see cref="PlanetConfig.LandmarkPadHeights"/> for the cubemap bake.
+    /// </summary>
+    public static void EnsureLandmarkPadHeights(
+        PlanetConfig config,
+        BiomeMap biomeMap,
+        FractalNoise[] biomeNoises,
+        FractalNoise? erosionNoise,
+        FractalNoise? ridgeNoise,
+        FractalNoise? basinNoise)
+    {
+        var pois = config.LandmarkPois;
+        if (pois is not { Length: > 0 } || config.GeologyNoise == null)
+        {
+            config.LandmarkPadHeights = null;
+            return;
+        }
+
+        var pads = new float[pois.Length][];
+        s_landmarkPadDepth++;
+        try
+        {
+            for (int i = 0; i < pois.Length; i++)
+            {
+                var anchors = GetLandmarkPoiAnchors(config, pois[i], i);
+                var row = new float[anchors.Length];
+                for (int k = 0; k < anchors.Length; k++)
+                {
+                    row[k] = SampleHeight(
+                        config, biomeMap, biomeNoises, erosionNoise, ridgeNoise, basinNoise, anchors[k]);
+                }
+                pads[i] = row;
+            }
+        }
+        finally
+        {
+            s_landmarkPadDepth--;
+        }
+        config.LandmarkPadHeights = pads;
     }
 
     /// <summary>Samples geyser basin depression mask in [0, 1] and pool depth.</summary>
@@ -1371,8 +1461,14 @@ public static class PlanetSurfaceUtility
                 continue;
 
             float lakeR = config.Radius + hit.CenterBaseHeight + lakeAdd;
+            float floorR = config.Radius + hit.CenterBaseHeight + floorAdd;
 
             if (terrainRadius > 1f && terrainRadius >= lakeR - 0.05f)
+                continue;
+
+            // The bowl was leveled away (a building pad, or anything else that
+            // removed the cone). Don't leave a lava disk floating in the air.
+            if (terrainRadius > 1f && MathF.Abs(terrainRadius - floorR) > MathF.Max(8f, v.Height * 0.22f))
                 continue;
 
             float inner = 1f - t / MathF.Max(1e-4f, caldera * 0.92f);
@@ -1390,6 +1486,57 @@ public static class PlanetSurfaceUtility
         lavaRadius = bestR > 1f ? bestR : config.Radius + 4f;
         lavaBiomeName = bestBiome;
         return true;
+    }
+
+    /// <summary>
+    /// The lava surface has to sit in a crater. If the cone was leveled away, the
+    /// rim is no higher than the disk and the lake would float in the air.
+    /// </summary>
+    public static bool CraterWallsHoldLava(
+        PlanetConfig config,
+        SN.Vector3 sphereDir,
+        float lavaRadius,
+        Func<SN.Vector3, float> surfaceRadius)
+    {
+        var n = config.GeologyNoise;
+        var volcanoes = config.Volcanoes;
+        if (n == null || volcanoes == null || volcanoes.Length == 0 || surfaceRadius == null)
+            return false;
+        if (sphereDir.LengthSquared() < 1e-12f || lavaRadius < 1f)
+            return false;
+        sphereDir = SN.Vector3.Normalize(sphereDir);
+
+        for (int i = 0; i < volcanoes.Length; i++)
+        {
+            var v = volcanoes[i];
+            float angR = FeatureAngularRadius(v.Radius, config.Radius);
+            float featOff = VolcanoFeatureOffset(i, v.Seed);
+            if (!TryNearestInlandVolcanoFeature(
+                    config, n, sphereDir, angR, v.Density, featOff, v.CalderaRadius, v.Radius,
+                    out _, out var center, out _))
+                continue;
+
+            float caldera = VolcanoCalderaFraction(v.CalderaRadius, v.Radius);
+            float rimAng = angR * Math.Clamp(caldera * 1.08f, 0.2f, 0.92f);
+            var seed = MathF.Abs(center.Y) < 0.9f ? SN.Vector3.UnitY : SN.Vector3.UnitX;
+            var t0 = SN.Vector3.Cross(seed, center);
+            if (t0.LengthSquared() < 1e-10f)
+                continue;
+            t0 = SN.Vector3.Normalize(t0);
+            var t1 = SN.Vector3.Cross(center, t0);
+            float cr = MathF.Cos(rimAng);
+            float sr = MathF.Sin(rimAng);
+            int held = 0;
+            for (int k = 0; k < 6; k++)
+            {
+                float a = k * (MathF.PI / 3f);
+                var rim = SN.Vector3.Normalize(center * cr + (t0 * MathF.Cos(a) + t1 * MathF.Sin(a)) * sr);
+                if (surfaceRadius(rim) > lavaRadius + 2f)
+                    held++;
+            }
+            return held >= 4;
+        }
+        return false;
     }
 
     /// <summary>

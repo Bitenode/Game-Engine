@@ -61,13 +61,13 @@ public static class ColliderQueries
     }
 
     public static bool CapsuleCast(Collider c, SN.Vector3 p0, SN.Vector3 p1, float radius, SN.Vector3 dir, float maxDist,
-        out CollisionWorld.RaycastHit hit)
+        out CollisionWorld.RaycastHit hit, SN.Vector3 slopeUp = default, float walkableSlopeDot = 0f)
     {
         hit = default;
         if (c is PlanetCollider) return false;
 
         if (c is MeshCollider mesh)
-            return CapsuleCastMesh(mesh, p0, p1, radius, dir, maxDist, out hit);
+            return CapsuleCastMesh(mesh, p0, p1, radius, dir, maxDist, out hit, slopeUp, walkableSlopeDot);
 
         var mid = (p0 + p1) * 0.5f;
         return SphereCast(c, mid, dir, radius + SN.Vector3.Distance(p0, p1) * 0.5f, maxDist, out hit);
@@ -167,18 +167,20 @@ public static class ColliderQueries
     }
 
     static bool CapsuleCastMesh(MeshCollider mesh, SN.Vector3 p0, SN.Vector3 p1, float radius, SN.Vector3 dir, float maxDist,
-        out CollisionWorld.RaycastHit hit)
+        out CollisionWorld.RaycastHit hit, SN.Vector3 slopeUp = default, float walkableSlopeDot = 0f)
     {
         hit = default;
         float best = maxDist;
         SN.Vector3 bestN = SN.Vector3.UnitY;
         bool found = false;
-        var mid = (p0 + p1) * 0.5f;
-        var end = mid + dir * maxDist;
-        float extra = SN.Vector3.Distance(p0, p1) * 0.5f + radius;
-        var pad = new SN.Vector3(Math.Max(0.01f, extra));
-        var qMin = SN.Vector3.Min(SN.Vector3.Min(p0, p1), end) - pad;
-        var qMax = SN.Vector3.Max(SN.Vector3.Max(p0, p1), end) + pad;
+        var delta = dir * maxDist;
+        var pad = new SN.Vector3(Math.Max(0.01f, radius) + 0.002f);
+        var qMin = SN.Vector3.Min(p0, p1) + SN.Vector3.Min(delta, SN.Vector3.Zero) - pad;
+        var qMax = SN.Vector3.Max(p0, p1) + SN.Vector3.Max(delta, SN.Vector3.Zero) + pad;
+        bool landmark = LandmarkSolid.IsOn(mesh.gameObject);
+        bool skipWalkable = walkableSlopeDot > 0.05f && slopeUp.LengthSquared() > 0.5f;
+        if (skipWalkable)
+            slopeUp = SN.Vector3.Normalize(slopeUp);
 
         foreach (var (m, world) in mesh.EnumerateTargetMeshesWorld())
         {
@@ -194,7 +196,17 @@ public static class ColliderQueries
                 var a = SN.Vector3.Transform(verts[tris[i]], world);
                 var b = SN.Vector3.Transform(verts[tris[i + 1]], world);
                 var c = SN.Vector3.Transform(verts[tris[i + 2]], world);
-                if (!GeometryQueries.CapsuleCastTriangle(p0, p1, radius, dir, a, b, c, best, out float t, out var nrm))
+                if (skipWalkable && !landmark)
+                {
+                    var face = SN.Vector3.Cross(b - a, c - a);
+                    float fl = face.LengthSquared();
+                    if (fl > 1e-12f && MathF.Abs(SN.Vector3.Dot(face / MathF.Sqrt(fl), slopeUp)) >= walkableSlopeDot)
+                        continue;
+                }
+                bool intersects = landmark
+                    ? CastCapsuleAgainstLandmarkTriangle(p0, p1, radius, dir, a, b, c, best, out float t, out var nrm)
+                    : GeometryQueries.CapsuleCastTriangle(p0, p1, radius, dir, a, b, c, best, out t, out nrm);
+                if (!intersects)
                     continue;
                 best = t;
                 bestN = nrm;
@@ -211,6 +223,66 @@ public static class ColliderQueries
             Collider = mesh
         };
         return true;
+    }
+
+    static bool CastCapsuleAgainstLandmarkTriangle(SN.Vector3 p0, SN.Vector3 p1, float radius, SN.Vector3 dir,
+        SN.Vector3 a, SN.Vector3 b, SN.Vector3 c, float maxDist, out float t, out SN.Vector3 normal)
+    {
+        t = 0f;
+        normal = default;
+        var face = SN.Vector3.Cross(b - a, c - a);
+        if (face.LengthSquared() < 1e-12f) return false;
+        face = SN.Vector3.Normalize(face);
+
+        // Advance against the closest-feature separating plane. This tests the entire
+        // capsule against the actual triangle edges, without inflating large door jambs.
+        for (int i = 0; i < 16; i++)
+        {
+            var start = p0 + dir * t;
+            var end = p1 + dir * t;
+            var separation = SegmentTriangleSeparation(start, end, a, b, c, face);
+            float dist = separation.Length();
+            normal = dist > 1e-5f ? separation / dist
+                : SN.Vector3.Dot((start + end) * 0.5f - a, face) < 0f ? -face : face;
+
+            float approach = -SN.Vector3.Dot(dir, normal);
+            // Existing contact must not block motion away or along the surface.
+            if (approach <= 1e-5f) return false;
+            float gap = dist - radius;
+            if (gap <= 0.001f) return true;
+            t += gap / approach;
+            if (t > maxDist) return false;
+        }
+        return false;
+    }
+
+    static SN.Vector3 SegmentTriangleSeparation(SN.Vector3 p, SN.Vector3 q,
+        SN.Vector3 a, SN.Vector3 b, SN.Vector3 c, SN.Vector3 face)
+    {
+        if (GeometryQueries.RayTriangle(p, q - p, a, b, c, out float s) && s <= 1f)
+            return SN.Vector3.Zero;
+
+        var closest = new SN.Vector3(float.PositiveInfinity);
+        float distanceSq = float.PositiveInfinity;
+        void Keep(SN.Vector3 offset)
+        {
+            float d = offset.LengthSquared();
+            if (d >= distanceSq) return;
+            closest = offset;
+            distanceSq = d;
+        }
+
+        var pOffset = face * SN.Vector3.Dot(p - a, face);
+        if (GeometryQueries.PointInTriangleExpanded(p - pOffset, a, b, c, 0f)) Keep(pOffset);
+        var qOffset = face * SN.Vector3.Dot(q - a, face);
+        if (GeometryQueries.PointInTriangleExpanded(q - qOffset, a, b, c, 0f)) Keep(qOffset);
+        ClosestPointsOnSegments(p, q, a, b, out var x, out var y);
+        Keep(x - y);
+        ClosestPointsOnSegments(p, q, b, c, out x, out y);
+        Keep(x - y);
+        ClosestPointsOnSegments(p, q, c, a, out x, out y);
+        Keep(x - y);
+        return closest;
     }
 
     /// <summary>

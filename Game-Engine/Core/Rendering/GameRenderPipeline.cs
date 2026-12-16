@@ -168,42 +168,42 @@ public static class GameRenderPipeline
         foreach (var c in go.Children) WalkMeshLod(c, cam);
     }
 
-    public static void RenderPlanetStack(
+    public static void RenderPlanetSurface(
         GL g, ViewRenderResources res,
         SN.Matrix4x4 view, SN.Matrix4x4 proj,
         SN.Vector3 camPos, SN.Vector3 lightDir, float diffuseK, float ambient,
         bool lightIsPoint, SN.Vector3 lightPosW, float lightRange,
         GPUFramebuffer? shadowFbo, SN.Matrix4x4 shadowVP, SN.Vector3 sunSD,
-        SN.Vector3 lightColor, Light? light, Skybox? sky, SN.Vector3 fallbackSun,
-        CascadedShadowMap? cascadedShadow = null)
+        SN.Vector3 lightColor, Light? light, SN.Vector3 fallbackSun,
+        CascadedShadowMap? cascadedShadow = null,
+        bool allowWholePlanetForestCanopies = false)
+    {
+        if (res.Cache == null || res.PlanetTerrain == null || res.Standard == null) return;
+
+        FrameProfile.Enter(FrameProfile.Part.PlanetGround);
+        foreach (var planet in PlanetTerrain.ActivePlanets)
+        {
+            if (planet?.Config == null) continue;
+            var tp = planet.gameObject?.Transform?.Position;
+            var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+            var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
+            SceneRenderer.RenderPlanetTerrain(g, res.PlanetTerrain, res.Cache, view, proj, planet, atmo,
+                lightDir, diffuseK, camPos, pc, shadowFbo, shadowVP, cascadedShadow: cascadedShadow);
+        }
+        FrameProfile.Enter(FrameProfile.Part.PlanetPlants);
+        SceneRenderer.RenderPlanetVegetationAfterTerrain(g, res.Standard, res.Cache, view, proj, camPos,
+            lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
+            shadowFbo, shadowVP, sunSD, isES: res.IsES, lightColor: lightColor, cascadedShadow: cascadedShadow,
+            allowWholePlanetForestCanopies: allowWholePlanetForestCanopies);
+    }
+
+    static void RenderWorldEffects(
+        GL g, ViewRenderResources res,
+        SN.Matrix4x4 view, SN.Matrix4x4 proj,
+        SN.Vector3 camPos, SN.Vector3 lightDir, float diffuseK, float ambient,
+        Light? light, Skybox? sky, SN.Vector3 fallbackSun)
     {
         if (res.Cache == null) return;
-        if (res.PlanetTerrain != null && res.Standard != null)
-        {
-            FrameProfile.Enter(FrameProfile.Part.PlanetGround);
-            foreach (var planet in PlanetTerrain.ActivePlanets)
-            {
-                if (planet?.Config == null) continue;
-                var tp = planet.gameObject?.Transform?.Position;
-                var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
-                var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
-                SceneRenderer.RenderPlanetTerrain(g, res.PlanetTerrain, res.Cache, view, proj, planet, atmo,
-                    lightDir, diffuseK, camPos, pc, shadowFbo, shadowVP, cascadedShadow: cascadedShadow);
-            }
-            FrameProfile.Enter(FrameProfile.Part.PlanetPlants);
-            SceneRenderer.RenderPlanetVegetationAfterTerrain(g, res.Standard, res.Cache, view, proj, camPos,
-                lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
-                shadowFbo, shadowVP, sunSD, isES: res.IsES, lightColor: lightColor, cascadedShadow: cascadedShadow);
-            // Forward re-draw of opaques exists only so meshes are not buried by the planet pass.
-            // Without active planets it would just overwrite deferred shading with forward shading.
-            if (PlanetTerrain.ActivePlanets.Count > 0)
-            {
-                FrameProfile.Enter(FrameProfile.Part.SceneAfterPlanet);
-                SceneRenderer.RenderForwardSceneOpaques(g, res.Standard, res.Cache, view, proj, camPos,
-                    lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
-                    shadowFbo, shadowVP, sunSD, isES: res.IsES, lightColor: lightColor, cascadedShadow: cascadedShadow);
-            }
-        }
 
         FrameProfile.Enter(FrameProfile.Part.Water);
         if (res.Water != null)
@@ -392,17 +392,22 @@ public static class GameRenderPipeline
             res.SceneFbo.Bind();
         }
 
+        var lightDir = SN.Vector3.Normalize(-L);
         if (res.Standard != null)
         {
+            // Dedicated planet geometry must be in the scene color and depth before
+            // glass blends against it. G-buffer wall depth already protects opaque meshes.
             SceneRenderer.RenderForwardOverlays(g, res.Standard, res.Cache, view, proj, camPos,
-                SN.Vector3.Normalize(-L), diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
+                lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
                 shadowFbo, shadowVP, sunSD, terrainShader: res.Terrain, isES: res.IsES, lightColor: lightColor,
-                cascadedShadow: cascadedShadow);
+                cascadedShadow: cascadedShadow,
+                drawWorldBeforeTransparency: PlanetTerrain.ActivePlanets.Count == 0 ? null : () =>
+                    RenderPlanetSurface(g, res, view, proj, camPos, lightDir, diffuseK, ambient,
+                        lightIsPoint, lightPosW, lightRange, shadowFbo, shadowVP, sunSD, lightColor,
+                        light, fallbackSun, cascadedShadow));
         }
 
-        RenderPlanetStack(g, res, view, proj, camPos, SN.Vector3.Normalize(-L), diffuseK, ambient,
-            lightIsPoint, lightPosW, lightRange, shadowFbo, shadowVP, sunSD, lightColor, light, sky, fallbackSun,
-            cascadedShadow: cascadedShadow);
+        RenderWorldEffects(g, res, view, proj, camPos, lightDir, diffuseK, ambient, light, sky, fallbackSun);
         }
         finally
         {
@@ -422,16 +427,19 @@ public static class GameRenderPipeline
         CascadedShadowMap? cascadedShadow = null)
     {
         if (res.Standard == null || res.Depth == null || res.Cache == null) return;
+        var lightDir = SN.Vector3.Normalize(-L);
         FrameProfile.Enter(FrameProfile.Part.Scene);
         SceneRenderer.RenderGPU(g, res.Standard, res.Depth, res.Cache,
-            view, proj, SN.Vector3.Normalize(-L), diffuseK, ambient,
+            view, proj, lightDir, diffuseK, ambient,
             lightIsPoint, lightPosW, lightRange,
             shadowFbo, shadowVP, camPos, sunSD,
             terrainShader: res.Terrain, isES: res.IsES, lightColor: lightColor,
-            cascadedShadow: cascadedShadow);
-        RenderPlanetStack(g, res, view, proj, camPos, SN.Vector3.Normalize(-L), diffuseK, ambient,
-            lightIsPoint, lightPosW, lightRange, shadowFbo, shadowVP, sunSD, lightColor, light, sky, fallbackSun,
-            cascadedShadow: cascadedShadow);
+            cascadedShadow: cascadedShadow,
+            drawWorldBeforeTransparency: PlanetTerrain.ActivePlanets.Count == 0 ? null : () =>
+                RenderPlanetSurface(g, res, view, proj, camPos, lightDir, diffuseK, ambient,
+                    lightIsPoint, lightPosW, lightRange, shadowFbo, shadowVP, sunSD, lightColor,
+                    light, fallbackSun, cascadedShadow));
+        RenderWorldEffects(g, res, view, proj, camPos, lightDir, diffuseK, ambient, light, sky, fallbackSun);
     }
 
     /// <summary>

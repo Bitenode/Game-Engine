@@ -95,7 +95,8 @@ namespace Game_Engine.Core.Physics
                     // under the planet root are real props and must stay in the mesh list.
                     if (mc.gameObject != null && IsUnderTerrain(mc.gameObject)
                         && !TreeTrunk.IsOn(mc.gameObject)
-                        && !IsUnderPlanetFauna(mc.gameObject))
+                        && !IsUnderPlanetFauna(mc.gameObject)
+                        && !LandmarkSolid.IsOn(mc.gameObject))
                         continue;
                     _meshColliders.Add(mc);
                 }

@@ -134,6 +134,20 @@ The importer tries multiple paths to find texture files:
 4. **Assets folder** — search in the project's `Assets/` directory (paths under `Icons/` or `Icon/` are deprioritized so UI inventory art is not bound as 3D albedo)
 5. **Embedded textures** — extract from the model file and save to disk as separate images
 
+### Multi-part buildings and glass (FBX landmarks)
+
+Architectural FBX files often split **opaque shells** (walls, floors) and **transparent panes** (glass) across sibling mesh nodes. Hierarchy import keeps one `MeshFilter` + `MeshRenderer` per Assimp mesh; biome **LandmarkPOI** streaming adds a `MeshCollider` on each mesh node (except nodes whose name contains `door`).
+
+During static import, `ModelImporter` applies extra render rules:
+
+| Material / mesh | Import behavior |
+|-----------------|-----------------|
+| Opaque shell | `AlphaCutoff` cleared; **`DoubleSided` enabled** so thin interior faces still occlude glass behind a wall |
+| Glass / window (`glas`, `window` in material name) | Transparent materials stay in the **transparent** queue; **`DoubleSided`** so panes read from inside and outside |
+| Assimp `TwoSided` flag | Honored when present on the source material |
+
+Streamed landmarks call `ModelImporter.ImportModel` at runtime — the same rules apply without requiring a manual prefab pass.
+
 ### Filename Pattern Guessing
 When Assimp metadata doesn't specify texture usage, the importer guesses from filename patterns:
 

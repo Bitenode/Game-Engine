@@ -433,6 +433,9 @@ public static class PlanetWholePlanetForest
                             if (probRoll >= prob) continue;
                         }
                     }
+                    if (config.LandmarkPois is { Length: > 0 }
+                        && PlanetSurfaceUtility.SampleLandmarkFootprint(config, dir) > 0.2f)
+                        continue;
                     var pos = dir * surfR;
 
                     seed = Hash32(seed ^ 0xC2B2AE35u);

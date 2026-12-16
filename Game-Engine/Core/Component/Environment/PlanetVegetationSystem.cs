@@ -2352,6 +2352,8 @@ public sealed class PlanetVegetationSystem : Behavior
             if (clear > 0.01f && !keepGrass)
                 d *= 1f - clear;
         }
+        if (d > 0.001f && _terrain.Config?.LandmarkPois is { Length: > 0 })
+            d *= 1f - PlanetSurfaceUtility.SampleLandmarkFootprint(_terrain.Config, dir);
         return d;
     }
 
@@ -2384,6 +2386,8 @@ public sealed class PlanetVegetationSystem : Behavior
             if (clear > 0.01f)
                 d *= 1f - clear;
         }
+        if (d > 0.001f && _terrain.Config?.LandmarkPois is { Length: > 0 })
+            d *= 1f - PlanetSurfaceUtility.SampleLandmarkFootprint(_terrain.Config, dir);
         return d;
     }
 
@@ -2482,8 +2486,9 @@ public sealed class PlanetVegetationSystem : Behavior
     void RefreshClearZones(float dt, float marginLocal)
     {
         _clearZoneRefreshSec -= dt;
+        bool landmarkPads = _terrain?.Config?.LandmarkPois is { Length: > 0 };
         var zones = VegetationClearZone.Active;
-        if (_clearZoneVersion == VegetationClearZone.Version && (_clearZoneRefreshSec > 0f || zones.Count == 0))
+        if (_clearZoneVersion == VegetationClearZone.Version && (_clearZoneRefreshSec > 0f || (zones.Count == 0 && !landmarkPads)))
             return;
         _clearZoneVersion = VegetationClearZone.Version;
         _clearZoneRefreshSec = 1f;
@@ -2510,7 +2515,7 @@ public sealed class PlanetVegetationSystem : Behavior
             for (int i = 0; i < _carpetBands.Length; i++)
                 ForgetCarpetDone(_carpetBands[i]);
         }
-        if (_clearZones.Count > 0)
+        if (_clearZones.Count > 0 || _terrain?.Config?.LandmarkPois is { Length: > 0 })
             ClearVegetationInZones();
     }
 
@@ -2548,6 +2553,9 @@ public sealed class PlanetVegetationSystem : Behavior
             if (SN.Vector3.Dot(dir, _clearZones[i].Dir) >= _clearZones[i].MinDot)
                 return true;
         }
+        if (_terrain?.Config?.LandmarkPois is { Length: > 0 }
+            && PlanetSurfaceUtility.SampleLandmarkFootprint(_terrain.Config, dir) > 0.2f)
+            return true;
         return false;
     }
 
@@ -8096,6 +8104,9 @@ public sealed class PlanetVegetationSystem : Behavior
     bool ShouldSpawnVegetationAt(SN.Vector3 dir)
     {
         if (_terrain?.Config == null) return true;
+        if (_terrain.Config.LandmarkPois is { Length: > 0 }
+            && PlanetSurfaceUtility.SampleLandmarkFootprint(_terrain.Config, dir) > 0.2f)
+            return false;
         if (!_terrain.EnableWater) return true;
         return IsDryLandForVegetation(dir);
     }

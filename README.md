@@ -50,7 +50,7 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 
 ### Tools & Profiling
 - **Profiler** — Real-time FPS, frame time, draw call, triangle/chunk counts, managed allocation/heap/GC gen stats, per-pass render breakdown (`FrameProfile`), and per-script timing (Game View HUD + Profiler panel); Xbox host logs the same pass buckets to `player.log`
-- **Automated tests** — `Engine.Tests` (xUnit) for core transport, serialization, and versioned asset formats
+- **Automated tests** — `Engine.Tests` (xUnit) for core transport, serialization, versioned asset formats, and planet landmark physics/rendering probes (`PlanetLandmarkWalkingTests`)
 - **Player file logging** — `FileLogger` async disk log + crash hooks on Editor, desktop, and Android players (Xbox uses `XboxPlayerLog` → `LocalState\player.log`)
 - **Build Settings** — Package games for Windows, macOS, Linux (x64/ARM64), Android, **Xbox Dev Mode** (UWP + ANGLE), and **Xbox GDK** (native XAudio2 / GameInput / XSAPI scaffold); scene- and script-aware asset collection with Xbox loose `Data/Assets` staging
 - **Wind System** — Global wind parameters driving tree and vegetation animation

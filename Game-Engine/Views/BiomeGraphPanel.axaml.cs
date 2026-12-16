@@ -1931,15 +1931,15 @@ public partial class BiomeGraphPanel : UserControl
             case BiomeLandmarkPoiNode n:
                 AddPropText("POI Id", n.PoiId, v => n.PoiId = v);
                 AddPropFilePicker(
-                    "Prefab",
+                    "Prefab / Model",
                     n.PrefabPath,
                     v => n.PrefabPath = v,
-                    "Select Prefab",
+                    "Select Landmark Prefab or Model",
                     new[]
                     {
-                        new Avalonia.Platform.Storage.FilePickerFileType("Prefabs")
+                        new Avalonia.Platform.Storage.FilePickerFileType("Landmark Assets")
                         {
-                            Patterns = new[] { "*.prefab" }
+                            Patterns = new[] { "*.prefab", "*.fbx", "*.obj", "*.gltf", "*.glb", "*.dae", "*.3ds" }
                         }
                     });
                 AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);

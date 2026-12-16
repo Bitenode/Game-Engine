@@ -6,6 +6,7 @@ using System.Linq;
 using Game_Engine.Core.Biome;
 using Game_Engine.Core.Biome.Graph;
 using Game_Engine.Core.Importers;
+using Game_Engine.Core.Physics;
 using Game_Engine.Core.Planet;
 using SN = System.Numerics;
 
@@ -655,16 +656,29 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                 if (speed != 0f && side.LengthSquared() > 1e-8f)
                 {
                     var tangent = speed > 0f ? side : -side;
+                    if (animal.AvoidTime > 0f)
+                    {
+                        var around = SN.Vector3.Cross(animal.Dir, tangent) * animal.AvoidSign;
+                        if (around.LengthSquared() > 1e-8f)
+                            tangent = SN.Vector3.Normalize(tangent + around * 1.35f);
+                    }
                     float step = MathF.Abs(speed) * dt / Math.Max(radius, 1f);
                     var next = SN.Vector3.Normalize(animal.Dir + tangent * step);
                     float nextWorldR = terrain.SampleStandWorldRadius(next);
                     bool nextWet = IsSubmerged(terrain, next, aquatic ? 0.8f : 0.35f, nextWorldR);
                     bool blocked = aquatic ? !nextWet : nextWet;
-                    if (!blocked)
+                    bool landmarkBlocked = !blocked && LandmarkBlocksAnimalMove(terrain, animal, next, nextWorldR);
+                    if (!blocked && !landmarkBlocked)
                     {
                         animal.Dir = next;
                         travel = tangent;
                         knownRadius = nextWorldR;
+                    }
+                    else if (landmarkBlocked)
+                    {
+                        if (animal.AvoidTime <= 0f)
+                            animal.AvoidSign = Hash01(animal.Species, (int)(animal.Heading * 97f)) < 0.5f ? -1f : 1f;
+                        animal.AvoidTime = 1.4f;
                     }
                 }
                 else if (inStrike && side.LengthSquared() > 1e-8f)
@@ -704,6 +718,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         }
 
         animal.IdleLeft -= dt;
+        animal.AvoidTime = Math.Max(0f, animal.AvoidTime - dt);
         bool walking = chasing || animal.IdleLeft <= 0f;
         if (!chasing && animal.IdleLeft < -4.5f)
             animal.IdleLeft = 2f + Hash01(animal.Species, (int)(animal.Heading * 8f) & 255) * 4f;
@@ -723,8 +738,21 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             float nextWorldR = terrain.SampleStandWorldRadius(next);
             bool nextWet = IsSubmerged(terrain, next, aquatic ? 0.8f : 0.35f, nextWorldR);
             bool blocked = aquatic ? !nextWet : nextWet;
-            if (blocked)
-                animal.Heading += dt * 1.2f;
+            bool landmarkBlocked = !blocked && LandmarkBlocksAnimalMove(terrain, animal, next, nextWorldR);
+            if (blocked || landmarkBlocked)
+            {
+                if (blocked)
+                    animal.Heading += dt * 1.2f;
+                if (landmarkBlocked)
+                {
+                    if (animal.AvoidTime <= 0f)
+                    {
+                        animal.AvoidSign = Hash01(animal.Species, (int)(animal.Heading * 97f)) < 0.5f ? -1f : 1f;
+                        animal.AvoidTime = 0.8f;
+                    }
+                    animal.Heading += animal.AvoidSign * dt * 2.4f;
+                }
+            }
             else
             {
                 animal.Dir = next;
@@ -736,6 +764,92 @@ public sealed class PlanetFaunaTableBehavior : Behavior
 
         Seat(terrain, animal, travel, knownRadius);
         PlayLocomotion(animal, walking || chasing);
+    }
+
+    static bool LandmarkBlocksAnimalMove(
+        PlanetTerrain terrain,
+        HerdAnimal animal,
+        SN.Vector3 nextDir,
+        float nextWorldRadius)
+    {
+        var center = terrain.GetWorldCenter();
+        var from = animal.WorldPos;
+        if (from.LengthSquared() < 1e-8f)
+        {
+            float currentRadius = animal.LastRadius > 1f
+                ? animal.LastRadius
+                : terrain.SampleStandWorldRadius(animal.Dir);
+            from = center + animal.Dir * currentRadius;
+        }
+        var to = center + nextDir * nextWorldRadius;
+        ResolveAnimalCapsule(animal, out float radius, out float height, out float centerHeight);
+        var up = animal.Dir + nextDir;
+        if (up.LengthSquared() < 1e-8f) up = animal.Dir;
+        up = SN.Vector3.Normalize(up);
+        return LandmarkBlocksMove(from, to, up, radius, height, centerHeight);
+    }
+
+    static bool LandmarkBlocksMove(
+        SN.Vector3 fromFeet,
+        SN.Vector3 toFeet,
+        SN.Vector3 up,
+        float radius,
+        float height,
+        float centerHeight)
+    {
+        var move = toFeet - fromFeet;
+        float distance = move.Length();
+        if (distance < 1e-5f) return false;
+
+        radius = Math.Clamp(radius, 0.12f, 1.6f);
+        height = Math.Clamp(height, radius * 2f, 4.5f);
+        centerHeight = Math.Clamp(centerHeight, radius * 0.65f, height);
+        float halfLine = MathF.Max(0f, height * 0.5f - radius);
+        var capsuleCenter = fromFeet + up * centerHeight;
+        var p0 = capsuleCenter + up * halfLine;
+        var p1 = capsuleCenter - up * halfLine;
+        return CollisionWorld.CapsuleCast(
+            p0, p1, radius,
+            move / distance, distance + 0.03f,
+            out _,
+            queryTriggers: QueryTriggerInteraction.Ignore,
+            skip: static c => !LandmarkSolid.IsOn(c.gameObject));
+    }
+
+    static void ResolveAnimalCapsule(HerdAnimal animal, out float radius, out float height, out float centerHeight)
+    {
+        radius = 0.4f;
+        height = 1.1f;
+        centerHeight = 0.5f;
+        var behaviors = animal.Go?.Behaviors;
+        if (behaviors != null)
+        {
+            for (int i = 0; i < behaviors.Count; i++)
+            {
+                if (behaviors[i] is not CapsuleCollider cap || !cap.Enabled) continue;
+                radius = MathF.Max(0.12f, cap.Radius);
+                height = MathF.Max(radius * 2f, cap.Height);
+                centerHeight = (float)cap.Center.Y;
+                return;
+            }
+        }
+
+        switch (animal.Species.ToLowerInvariant())
+        {
+            case "bear":
+            case "cattle":
+                radius = 1.1f; height = 3.2f; centerHeight = 1.4f; break;
+            case "deer":
+            case "ibex":
+            case "wolf":
+            case "wildboar":
+            case "pig":
+            case "goat":
+                radius = 0.75f; height = 2.4f; centerHeight = 1.1f; break;
+            case "crocodile":
+            case "shark":
+                radius = 0.9f; height = 1.6f; centerHeight = 0.55f; break;
+        }
     }
 
     static bool HasCombatAttack(HerdAnimal animal)
@@ -1803,6 +1917,8 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         public bool Seated;
         /// <summary>Seconds to keep distance after a strike so predators do not glue to the player.</summary>
         public float CombatCd;
+        public float AvoidTime;
+        public float AvoidSign = 1f;
     }
 
     sealed class SpeciesAssets

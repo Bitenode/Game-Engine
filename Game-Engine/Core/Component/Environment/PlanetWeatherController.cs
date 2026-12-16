@@ -492,6 +492,24 @@ public sealed class PlanetWeatherController : Behavior
             return;
         }
 
+        var cam = ResolveActiveCamera();
+        if (cam != null && cam.TryGetWorldLookRay(out var lookOrigin, out _))
+            cameraPos = lookOrigin;
+        else if (TryGetCameraLook(out var fallbackPos, out _, out _, out _, out _)
+                 && fallbackPos.LengthSquared() > 1e-6f)
+            cameraPos = fallbackPos;
+
+        // No rain/snow underground — emitters sit above the eye and were falling
+        // through cave roofs and dug tunnels.
+        if (IsPrecipitationSheltered(cameraPos))
+        {
+            _precipHiddenAccum += Math.Max(0.05f, UpdateIntervalSeconds);
+            ClearPrecipitationFrustum();
+            SetPrecipEmittersActive(false, clearParticles: true);
+            InvalidatePrecipDirty();
+            return;
+        }
+
         _precipHiddenAccum = 0f;
         EnsurePrecipEmitter();
         if (_precipObjects.Count == 0 || _precipEmitters.Count == 0) return;
@@ -500,12 +518,6 @@ public sealed class PlanetWeatherController : Behavior
         int layerCount = Math.Min(_precipObjects.Count, _precipEmitters.Count);
         int activeLayerCap = Math.Max(1, MaxActivePrecipitationLayers);
         var planetUp = ResolvePlanetUp(cameraPos);
-        var cam = ResolveActiveCamera();
-        if (cam != null && cam.TryGetWorldLookRay(out var lookOrigin, out _))
-            cameraPos = lookOrigin;
-        else if (TryGetCameraLook(out var fallbackPos, out _, out _, out _, out _)
-                 && fallbackPos.LengthSquared() > 1e-6f)
-            cameraPos = fallbackPos;
 
         if (!float.IsNaN(_lastPrecipCamPos.X))
             _precipCamMoving = SN.Vector3.DistanceSquared(cameraPos, _lastPrecipCamPos) > 0.35f * 0.35f;
@@ -658,6 +670,33 @@ public sealed class PlanetWeatherController : Behavior
     }
 
     static int RainSafeInt(int value) => Math.Max(1, value);
+
+    /// <summary>
+    /// True when the eye is under the crust / in a dug tunnel so outdoor precip
+    /// should not spawn. Open surface pits with sky above still get snow/rain.
+    /// </summary>
+    bool IsPrecipitationSheltered(SN.Vector3 worldCamPos)
+    {
+        if (_terrain == null)
+            return false;
+
+        // Dig tunnels / mouths with a roof.
+        if (_terrain.ContainsTunnelAir(worldCamPos))
+            return true;
+
+        // Deep under the heightfield shell (natural caves, deep chambers).
+        if (_terrain.Config != null && _terrain.Config.CameraBelowCrust)
+            return true;
+
+        // Immediate under-shell check (latch can lag a frame when entering a mouth).
+        if (_terrain.IsUnderShell(worldCamPos, margin: 1.75f))
+            return true;
+
+        if (PlanetLifeStreaming.BlocksPrecipitation(worldCamPos))
+            return true;
+
+        return false;
+    }
 
     void PollPrecipitationVisibility(float frameDt)
     {

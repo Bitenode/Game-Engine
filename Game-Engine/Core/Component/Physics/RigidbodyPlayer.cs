@@ -655,7 +655,10 @@ namespace Game_Engine.Core.Component
             else
                 ResetStandEase();
 
-            pos = SweepAgainstWorld(movedFrom, pos, center, radius, capsuleH);
+            pos = !_airborne && onContact
+                ? MoveGroundedOnPlanet(movedFrom, pos, center, radius, capsuleH)
+                : SweepAgainstWorld(movedFrom, pos, center, radius, capsuleH);
+            RefreshRadialUp(pos, center, ref up);
 
             var tan = wish.LengthSquared() > 1e-8f ? wish * speed : SN.Vector3.Zero;
             if (_rb != null)
@@ -932,11 +935,42 @@ namespace Game_Engine.Core.Component
             Transform.Position = new Vector3(pos.X, pos.Y, pos.Z);
         }
 
+        const float LandmarkFootClearance = 0.015f;
+
+        static bool SkipNonLandmarks(Collider c) => !LandmarkSolid.IsOn(c.gameObject);
+
+        SN.Vector3 MoveGroundedOnPlanet(SN.Vector3 from, SN.Vector3 terrainStand, SN.Vector3 center, float radius, float capsuleH)
+        {
+            var up = SN.Vector3.Normalize(from - center);
+            float half = MathF.Max(0f, capsuleH - radius);
+            float maxStep = MathF.Max(0f, StepUpMax);
+            float groundDelta = SN.Vector3.Dot(terrainStand - from, up);
+            var target = terrainStand;
+            if (groundDelta < 0f && CollisionWorld.CapsuleCast(from + up * half, from - up * half,
+                    radius, -up, 2f * LandmarkFootClearance, out var support,
+                    ignore: _capsule, skip: SkipNonLandmarks) && SN.Vector3.Dot(support.Normal, up) >= 0.65f)
+            {
+                // Walk across the floor before dropping back to the planet after the exit.
+                target -= up * groundDelta;
+            }
+
+            var pos = SweepAgainstWorld(from, target, center, radius, capsuleH, maxStep);
+            float drop = SN.Vector3.Dot(pos - terrainStand, up);
+            if (drop <= LandmarkFootClearance || (target == terrainStand && drop > maxStep + LandmarkFootClearance))
+                return pos;
+
+            if (CollisionWorld.CapsuleCast(pos + up * half, pos - up * half, radius, -up, drop,
+                    out var floor, ignore: _capsule, skip: SkipNonLandmarks))
+                drop = MathF.Max(0f, floor.Distance - LandmarkFootClearance);
+            return pos - up * drop;
+        }
+
         /// <summary>
         /// Planet motion writes the transform and returns before the rigidbody collider pass.
         /// Sweep the body with the same capsule cast the rest of the world uses.
         /// </summary>
-        SN.Vector3 SweepAgainstWorld(SN.Vector3 from, SN.Vector3 to, SN.Vector3 center, float radius, float capsuleH)
+        SN.Vector3 SweepAgainstWorld(SN.Vector3 from, SN.Vector3 to, SN.Vector3 center, float radius, float capsuleH,
+            float maxStep = 0f)
         {
             var remain = to - from;
             float len = remain.Length();
@@ -950,7 +984,7 @@ namespace Game_Engine.Core.Component
             var up = to - center;
             up = up.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(up) : SN.Vector3.UnitY;
 
-            for (int iter = 0; iter < 2; iter++)
+            for (int iter = 0; iter < 4; iter++)
             {
                 float step = remain.Length();
                 if (step < 1e-5f)
@@ -958,15 +992,37 @@ namespace Game_Engine.Core.Component
                 var dir = remain / step;
                 var a = pos + up * half;
                 var b = pos - up * half;
-                if (!CollisionWorld.CapsuleCast(a, b, bodyR, dir, step + skin, out var hit, ignore: _capsule))
+                // Landmark casts respect the real capsule and all faces, including door lintels.
+                if (!CollisionWorld.CapsuleCast(a, b, bodyR, dir, step + skin, out var hit,
+                        ignore: _capsule,
+                        slopeUp: up,
+                        walkableSlopeDot: 0.82f))
                 {
                     pos += remain;
                     break;
                 }
 
-                float advance = hit.Distance - skin;
-                if (advance < 0f) advance = 0f;
-                if (advance > step) advance = step;
+                bool building = hit.Collider != null && LandmarkSolid.IsOn(hit.Collider.gameObject);
+                float clearance = building ? LandmarkFootClearance : skin;
+                float advance = Math.Clamp(hit.Distance - clearance, 0f, step);
+                if (building && maxStep > LandmarkFootClearance
+                    && TryStepOntoLandmark(pos, remain, up, bodyR, half, capsuleH, maxStep, hit.Distance, out var stepped))
+                    return stepped;
+
+                if (advance <= 0.001f && !building)
+                {
+                    // Already inside the hull. Shove out along the wall instead of freezing.
+                    var push = hit.Normal - up * SN.Vector3.Dot(hit.Normal, up);
+                    if (push.LengthSquared() < 1e-8f)
+                        push = -dir;
+                    else
+                        push = SN.Vector3.Normalize(push);
+                    pos += push * (skin + 0.06f);
+                    RefreshRadialUp(pos, center, ref up);
+                    remain = to - pos;
+                    continue;
+                }
+
                 pos += dir * advance;
                 RefreshRadialUp(pos, center, ref up);
 
@@ -982,6 +1038,41 @@ namespace Game_Engine.Core.Component
             }
 
             return pos;
+        }
+
+        bool TryStepOntoLandmark(SN.Vector3 pos, SN.Vector3 move, SN.Vector3 up, float radius, float half,
+            float capsuleH, float maxStep, float hitDistance, out SN.Vector3 stepped)
+        {
+            stepped = pos;
+            var horizontal = move - up * SN.Vector3.Dot(move, up);
+            float travel = horizontal.Length();
+            if (travel < 1e-5f) return false;
+            var dir = horizontal / travel;
+
+            // Look just beyond the capsule's leading edge, where the sill is, even
+            // when the player's centre cannot reach it during this physics tick.
+            var probe = pos + dir * (MathF.Min(hitDistance, travel) + radius + LandmarkFootClearance)
+                + up * (maxStep - capsuleH + LandmarkFootClearance);
+            var hits = CollisionWorld.RaycastAll(probe, -up, maxStep + LandmarkFootClearance,
+                queryTriggers: QueryTriggerInteraction.Ignore);
+            float rise = float.PositiveInfinity;
+            foreach (var hit in hits)
+            {
+                if (!LandmarkSolid.IsOn(hit.Collider.gameObject) || SN.Vector3.Dot(hit.Normal, up) < 0.65f)
+                    continue;
+                rise = MathF.Min(rise, maxStep + 2f * LandmarkFootClearance - hit.Distance);
+            }
+            if (!float.IsFinite(rise)) return false;
+
+            if (CollisionWorld.CapsuleCast(pos + up * half, pos - up * half, radius, up, rise,
+                    out _, ignore: _capsule))
+                return false;
+            var raised = pos + up * rise;
+            if (CollisionWorld.CapsuleCast(raised + up * half, raised - up * half, radius, dir, travel,
+                    out _, ignore: _capsule))
+                return false;
+            stepped = raised + horizontal;
+            return true;
         }
 
         float SampleCollisionRadiusCached(PlanetTerrain planet, SN.Vector3 dir)

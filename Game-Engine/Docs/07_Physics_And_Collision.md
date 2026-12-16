@@ -83,7 +83,12 @@ Uses the actual mesh geometry for precise triangle-based collision detection.
 
 **Fallback:** If no targets are specified, uses all `MeshFilter` components on the same GameObject.
 
-**Planet exception:** `MeshCollider` instances under a `PlanetTerrain` ancestor are **omitted** from the physics broadphase (the planet heightfield / crust APIs own grounding). The exception is hosts marked with **`TreeTrunk`** — streamed tree trunks keep mesh collision so players can walk into bark.
+**Planet exception:** `MeshCollider` instances under a `PlanetTerrain` ancestor are **omitted** from the physics broadphase (the planet heightfield / crust APIs own grounding). Exceptions:
+
+- **`TreeTrunk`** — streamed tree trunk meshes block the player capsule.
+- **`LandmarkSolid`** — biome-streamed landmark buildings (walls, floors, window glass) parented under the planet keep **every** child `MeshCollider` in the static BVH. Register/unregister invalidates the BVH for that frame.
+
+`ColliderQueries` uses full triangle tests on landmark meshes (walkable-slope skipping does not apply to `LandmarkSolid` hosts).
 
 **Use cases:** Complex static geometry (buildings, terrain, irregular shapes, level architecture).
 
@@ -459,7 +464,7 @@ An alternative to `PlayerMovement` that uses Rigidbody physics for a momentum-ba
 - **Swimming physics** — automatic 3D movement when in a water column (land caves stay dry). On planets, **`SwimOnPlanet()`** runs from `TryGetWaterColumn`: surface float on the waterline, tangent WASD, **Space** up, **Ctrl** dive (look-down + W is not dive). Releasing Ctrl hovers at depth
 - **Jump impulse** — physics-driven jumping with buffered input
 - **Natural push interactions** — momentum transfer between objects
-- **Planet movement** — tangent-plane walk, jump along `LocalUp`, camera `WorldUp` smoothing. Walking uses **`SweepAgainstWorld`**: one or two **`CollisionWorld.CapsuleCast`** slides along the tangent move, ignoring the player capsule, instead of a separate per-triangle trunk solver
+- **Planet movement** — tangent-plane walk, jump along `LocalUp`, camera `WorldUp` smoothing. On the outer crust, **`MoveGroundedOnPlanet`** keeps the capsule on landmark interior floors (landmark-only downward probes) before rejoining the heightfield. Walking uses **`SweepAgainstWorld`**: iterative **`CollisionWorld.CapsuleCast`** slides along the tangent move; landmark hits use tighter skin and **`TryStepOntoLandmark`** for door sills up to **`StepUpMax`**
 - **Cave-aware grounding** — short `SpherecastGameplay` / `RaycastDensityGameplay` probe along `-LocalUp` after penetration resolve (32 steps / 4 refine). Outer crust uses **surface mode** + `SampleStandWorldRadius` (height cubemap + dig deltas)
 - **Heightfield dig walls** — `ResolveDigWallCapsule` probes world points around the capsule (feet/waist/head) via `HeightfieldGap` and shoves laterally until neighbor columns no longer pierce the body. Smooth uphill slopes use a **fitted gradient** so natural hills are not mistaken for dig walls (only excess above the local slope plane is corrected). **Stand easing** smooths chunk LOD / seam jumps on the visible shell mesh. `InvalidateCollisionCache()` clears the stand-radius cache (call after digs; `PlanetTool` does this automatically)
 - **First-person eye clearance** — `ResolveHeightfieldEyeClearance` keeps the near plane above dig rims and crater walls using the same heightfield gap tests (not volumetric `ResolveDensityPenetration`, which only pushes radially)
