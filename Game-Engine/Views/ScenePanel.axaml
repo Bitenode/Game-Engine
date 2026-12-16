@@ -209,8 +209,12 @@
 										  IsChecked="{Binding ElementName=Scene, Path=ShowWire, Mode=TwoWay}" />
 								<CheckBox Content="Gizmos"
 										  IsChecked="{Binding ElementName=Scene, Path=GizmoLocal, Mode=TwoWay}" />
-								<CheckBox Content="Light"
+								<CheckBox Content="Lighting"
 										  IsChecked="{Binding ElementName=Scene, Path=ShowLight, Mode=TwoWay}" />
+								<CheckBox Content="Camera Icons"
+										  IsChecked="{Binding ElementName=Scene, Path=ShowCameras, Mode=TwoWay}" />
+								<CheckBox Content="Light Icons"
+										  IsChecked="{Binding ElementName=Scene, Path=ShowLightIcons, Mode=TwoWay}" />
 								<CheckBox Content="Shadows"
 										  IsChecked="{Binding ElementName=Scene, Path=ShowShadows, Mode=TwoWay}" />
 								<CheckBox Content="Selection Outline"

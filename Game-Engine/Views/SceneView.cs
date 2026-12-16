@@ -62,6 +62,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     private readonly List<float> _terrainOuter = new();
     private readonly List<float> _terrainInner = new();
     private readonly List<float> _terrainCross = new();
+    private readonly List<float> _iconCamWorld = new();
+    private readonly List<float> _iconLightWorld = new();
+    private readonly List<float> _iconNdc = new();
     #endregion
 
     #region Camera & selection
@@ -279,6 +282,10 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         AvaloniaProperty.Register<SceneView, bool>(nameof(ShowCameras), true);
     public bool ShowCameras { get => GetValue(ShowCamerasProperty); set => SetValue(ShowCamerasProperty, value); }
 
+    public static readonly StyledProperty<bool> ShowLightIconsProperty =
+        AvaloniaProperty.Register<SceneView, bool>(nameof(ShowLightIcons), true);
+    public bool ShowLightIcons { get => GetValue(ShowLightIconsProperty); set => SetValue(ShowLightIconsProperty, value); }
+
     public static readonly StyledProperty<bool> ShowSelectionOutlineProperty =
         AvaloniaProperty.Register<SceneView, bool>(nameof(ShowSelectionOutline), true);
     public bool ShowSelectionOutline { get => GetValue(ShowSelectionOutlineProperty); set => SetValue(ShowSelectionOutlineProperty, value); }
@@ -307,6 +314,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         public bool ShowTerrainGizmos { get; set; } = true;
         public bool ShowShadows { get; set; } = true;
         public bool ShowCameras { get; set; } = true;
+        public bool ShowLightIcons { get; set; } = true;
         public bool ShowSelectionOutline { get; set; } = true;
         public bool ShowStatsOverlay { get; set; } = true;
     }
@@ -348,6 +356,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 ShowTerrainGizmos = ShowTerrainGizmos,
                 ShowShadows = ShowShadows,
                 ShowCameras = ShowCameras,
+                ShowLightIcons = ShowLightIcons,
                 ShowSelectionOutline = ShowSelectionOutline,
                 ShowStatsOverlay = ShowStatsOverlay
             };
@@ -384,6 +393,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             ShowTerrainGizmos = dto.ShowTerrainGizmos;
             ShowShadows = dto.ShowShadows;
             ShowCameras = dto.ShowCameras;
+            ShowLightIcons = dto.ShowLightIcons;
             ShowSelectionOutline = dto.ShowSelectionOutline;
             ShowStatsOverlay = dto.ShowStatsOverlay;
         }
@@ -409,6 +419,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         Supersample2xProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         GizmoLocalProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         ShowCamerasProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
+        ShowLightIconsProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         ShowTerrainGizmosProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         ShowShadowsProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         ShowSelectionOutlineProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
@@ -2174,6 +2185,10 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         // --- CANVAS UI RECTRANSFORM GIZMO PASS (GL lines — shows UI element bounds) ---
         RenderRectTransformGizmosGL(g, view, proj);
 
+        // Camera / light icons live in the GL pass. Avalonia DrawingContext overlays
+        // are not composited over OpenGlControlBase.
+        RenderBehaviorIconsGL(g, view, proj, new Size(W, H), active.Cam);
+
         // Periodic GPU resource eviction (avoid unbounded cache growth)
         if (++_evictCounter > 300) // roughly every ~5s at 60fps
         {
@@ -2240,20 +2255,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         base.Render(ctx);
         _lastCompositMs = compSw.Elapsed.TotalMilliseconds;
 
-        // Now draw 2D overlays on top
+        // Now draw 2D overlays on top. Camera and light icons are in the GL pass.
         compSw.Restart();
-        var size = Bounds.Size;
-        var active = GetActiveViewProj(size);
-        var view = active.View;
-        var proj = active.Proj;
-        var vp = view * proj;
-
-        // Camera frustum overlays
-        if (ShowCameras)
-            CameraOverlay.DrawCameraFrustums(ctx, view, proj, size, active.Cam);
-
-        // Wireframe, collider gizmos, and terrain gizmos are now rendered in the GL pass
-        // (RenderWireframeGL / RenderColliderGizmosGL / RenderTerrainGizmosGL).
         _lastOverlayMs = compSw.Elapsed.TotalMilliseconds;
     }
 
@@ -3320,6 +3323,37 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
         g.BindVertexArray(0);
         g.Disable(EnableCap.Blend);
+    }
+
+    unsafe void RenderBehaviorIconsGL(GL g, SN.Matrix4x4 view, SN.Matrix4x4 proj, Size viewport, Camera? skipCamera)
+    {
+        if (_wireShader == null || _colliderVao == 0) return;
+        if (!ShowCameras && !ShowLightIcons) return;
+
+        _iconCamWorld.Clear();
+        _iconLightWorld.Clear();
+        _iconNdc.Clear();
+        BehaviorIconGizmos.Collect(viewport, in view, in proj, skipCamera,
+            ShowCameras, ShowLightIcons, _iconCamWorld, _iconLightWorld, _iconNdc);
+        if (_iconCamWorld.Count == 0 && _iconLightWorld.Count == 0 && _iconNdc.Count == 0) return;
+
+        _wireShader.Use();
+        g.Disable(EnableCap.DepthTest);
+        g.Disable(EnableCap.CullFace);
+        g.LineWidth(2f);
+        g.BindVertexArray(_colliderVao);
+        g.BindBuffer(BufferTargetARB.ArrayBuffer, _colliderVbo);
+
+        var mvp = view * proj;
+        _wireShader.SetMatrix4("uMVP", mvp);
+        DrawColliderLineBatch(g, _iconCamWorld, 1f, 0.78f, 0.15f, 1f);
+        DrawColliderLineBatch(g, _iconLightWorld, 1f, 0.92f, 0.35f, 1f);
+
+        _wireShader.SetMatrix4("uMVP", SN.Matrix4x4.Identity);
+        DrawColliderLineBatch(g, _iconNdc, 1f, 0.95f, 0.55f, 1f);
+
+        g.BindVertexArray(0);
+        g.Enable(EnableCap.DepthTest);
     }
 
     unsafe void RenderSelectionOutlineGL(GL g, SN.Matrix4x4 view, SN.Matrix4x4 proj)

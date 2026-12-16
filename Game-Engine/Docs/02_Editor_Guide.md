@@ -99,7 +99,7 @@ The theme-aware toolbar strip provides segmented icon+label tool pills and viewp
 | **Scale**  | Scale selected object along axes                  |
 | **AA ×2**  | Supersample render at 2× and downsample           |
 | **Debug View** | `ComboBox` between **AA ×2** and **View ▾** — live `RenderDebugMode` (`Lit`, `Wireframe`, `Albedo`, `Normals`, `Roughness`, `Metallic`, `Depth`, `SSAO`, `CsmCascades`, `ToneMapCompare`) |
-| **View ▾** | View options menu (Grid, Wire, Gizmos, Light, Shadows, Selection Outline, Stats Overlay, 2D) |
+| **View ▾** | View options menu (Grid, Wire, Gizmos, Lighting, Camera Icons, Light Icons, Shadows, Selection Outline, Stats Overlay, 2D). Camera / light icons are Scene View–only: little glyphs at each `Camera` / `Light` with look or shine direction (frustum wires for cameras; range ring / spot cone for point / spot lights) |
 | **Stats**  | Live stats text readout                           |
 
 **Debug View** sets `SceneRenderer.DebugViewMode` for Scene View and Game View. Modes map to `uDebugViewMode` in lit passes and `uToneMapCompare` in post. **ToneMap Compare** forces the post stack and shows three horizontal bands in one frame (left = no tone map, middle = Reinhard, right = ACES) with thin vertical dividers. See [04 — Rendering Pipeline](04_Rendering_Pipeline.md#rendering-debug-views-renderdebugmode).
