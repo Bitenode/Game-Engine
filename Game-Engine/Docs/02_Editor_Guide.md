@@ -41,6 +41,7 @@ These work when the main editor window has focus (with a project open where note
 
 | Shortcut | Action |
 |----------|--------|
+| **F1** | **Guide** — in-editor how-to browser (**Help → Guide**, top-bar **Guide**, palette **Help: Guide**). **Basics** / **Advanced** topics with search; content exists only in that window. |
 | **Ctrl+Shift+P** | **Command palette** — fuzzy filter over every command in `CommandRegistry` (editor built-ins such as new panel tabs, save/load scene, compile scripts, plus any commands registered by `EditorExtension` scripts). **Enter** or double-click runs the selection; **Esc** closes; **↓** moves focus from the search box to the list. Matching built-in commands show their global shortcut on the right when one exists. |
 | **Ctrl+P** | **Quick open** — fuzzy search project files under the current project root (`.scene`, `.cs`, `.material`, `.mat`, `.prefab`, `.boneanim`, `.shader`, `.shadergraph`, `.biomegraph`, `.blueprint`, common model extensions, and image/texture types including `.psd` / `.psb`; `bin` / `obj` / `.git` are skipped). **Enter** runs the same dispatcher as Project **Open** (see **Selecting vs opening** under Project Panel): Script Editor for `.cs`, unsaved-scene prompt for `.scene`, Inspector for materials / prefabs / models / textures, dedicated tabs for shaders, biome graphs, blueprints, and bone clips; unhandled types may fall through to the OS default handler. Requires an open project. |
 | **Ctrl+S** | **Save scene** — same as **Project > Save Scene** (silent save when the scene already has a path). Skipped while keyboard focus is in a **TextBox** or **NumericUpDown** on the main editor window so filters and inspector fields keep normal typing. Requires an open project. |
@@ -68,6 +69,8 @@ When **Show this hub when the editor starts** is enabled (default), a **Project 
 The same dialog is available anytime via **Project > Project hub…** or the command palette entry **Project: Project hub…**.
 
 Checkboxes at the bottom persist to AppData (`editor_settings.json`): whether to show the hub on startup, and the default for including standard assets (that default also applies when you use **Project > New Project…** from the menu bar).
+
+**Documentation split:** Press **F1** (or **Help → Guide**) for the in-editor **Guide**—short searchable **Basics** / **Advanced** topics meant to be used inside the app. **`02_Editor_Guide.md`** (this file) is the full editor reference: panels, menus, and workflows below.  developers edit copy in `Views/EditorGuideContent.cs` only.
 
 ---
 

@@ -113,6 +113,9 @@ public partial class MainWindow : Window
         if (this.FindControl<MenuItem>("InputRemappingMenu") is { } settings)
             settings.Click += async (_, __) => await InputRemappingAsync();
 
+        if (this.FindControl<MenuItem>("MI_Guide") is { } guideItem)
+            guideItem.Click += (_, __) => EditorGuideWindow.ShowOrActivate(this);
+
         if (this.FindControl<MenuItem>("MI_About") is { } aboutItem)
             aboutItem.Click += (_, __) => ShowAboutDialogAsync();
 
@@ -255,6 +258,7 @@ public partial class MainWindow : Window
     {
         bool HasProject() => ProjectService.Current is not null;
 
+        CommandRegistry.Register("editor.guide", "Help: Guide", () => EditorGuideWindow.ShowOrActivate(this), () => true);
         CommandRegistry.Register("editor.commandPalette", "Editor: Command Palette", ShowCommandPalette, () => true);
         CommandRegistry.Register("editor.quickOpen", "Editor: Quick Open", ShowQuickOpen, HasProject);
 
@@ -342,6 +346,9 @@ public partial class MainWindow : Window
 
         RefreshProjectUI();
     }
+
+    private void OnTopBarGuide_Click(object? sender, RoutedEventArgs e)
+        => EditorGuideWindow.ShowOrActivate(this);
 
     private void OnTopBarBuild_Click(object? sender, RoutedEventArgs e)
     {
@@ -749,6 +756,13 @@ public partial class MainWindow : Window
     {
         var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+        if (e.Key == Key.F1 && !ctrl && !shift && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+        {
+            EditorGuideWindow.ShowOrActivate(this);
+            e.Handled = true;
+            return;
+        }
 
         if (e.Key == Key.F5 && !ctrl && !shift && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
         {

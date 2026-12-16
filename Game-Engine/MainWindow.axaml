@@ -264,6 +264,7 @@
 					</MenuItem>
 
 					<MenuItem Header="_Help" x:Name="MI_HelpRoot">
+						<MenuItem Header="_Guide" x:Name="MI_Guide" InputGesture="F1"/>
 						<MenuItem Header="_About Engine 1.0 Orrery..." x:Name="MI_About"/>
 					</MenuItem>
 				</Menu>
@@ -304,6 +305,13 @@
 							</Border>
 						</StackPanel>
 					</Border>
+
+					<Button x:Name="TopBarGuideButton"
+							Classes="topbar-action"
+							ToolTip.Tip="How to use the editor (F1)"
+							Click="OnTopBarGuide_Click">
+						<TextBlock Text="Guide" VerticalAlignment="Center"/>
+					</Button>
 
 					<Button x:Name="TopBarBuildButton"
 							Classes="topbar-action"
