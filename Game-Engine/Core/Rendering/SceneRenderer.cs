@@ -4134,7 +4134,10 @@ namespace Game_Engine.Core
             float fallbackAmbient)
         {
             var atmo = planet.Atmosphere;
-            float radius = planet.Config?.Radius ?? planet.Radius;
+            // Match terrain / rings: world crust radius, not raw Config.Radius (WorldRadiusScale).
+            float radius = planet.Config?.EffectiveWorldRadius ?? planet.Radius;
+            if (radius < 1f)
+                radius = planet.Config?.Radius ?? planet.Radius;
             if (atmo != null && atmo.GroundRadiusOverride > 0.01f)
                 radius = atmo.GroundRadiusOverride;
 
@@ -5573,28 +5576,17 @@ namespace Game_Engine.Core
             atmoShader.SetVector3("uZenithTint", atmo.ZenithTint);
             atmoShader.SetVector3("uHorizonTint", atmo.HorizonTint);
 
-            //  Polar nightside aurora uniforms
+            // Haze shell first (no aurora). Curtains draw on a second shell at AuroraAltitude.
             var atmoComp = planet.Atmosphere;
             bool auroraOn = atmoComp != null && atmoComp.EnableAurora && atmoComp.AuroraIntensity > 0.001f;
-            atmoShader.SetFloat("uAuroraEnabled", auroraOn ? 1f : 0f);
-            if (auroraOn && atmoComp != null)
-            {
-                atmoShader.SetFloat("uAuroraMinLat", Math.Clamp(atmoComp.AuroraMinLatitude, 0f, 0.98f));
-                atmoShader.SetFloat("uAuroraIntensity", Math.Clamp(atmoComp.AuroraIntensity, 0f, 2f));
-                atmoShader.SetFloat("uAuroraSpeed", MathF.Max(0.01f, atmoComp.AuroraSpeed));
-                atmoShader.SetFloat("uAuroraScale", MathF.Max(0.5f, atmoComp.AuroraCurtainScale));
-                atmoShader.SetVector3("uAuroraColorA", new SN.Vector3(atmoComp.AuroraColorAR, atmoComp.AuroraColorAG, atmoComp.AuroraColorAB));
-                atmoShader.SetVector3("uAuroraColorB", new SN.Vector3(atmoComp.AuroraColorBR, atmoComp.AuroraColorBG, atmoComp.AuroraColorBB));
-            }
-            else
-            {
-                atmoShader.SetFloat("uAuroraMinLat", 0.68f);
-                atmoShader.SetFloat("uAuroraIntensity", 0f);
-                atmoShader.SetFloat("uAuroraSpeed", 0.35f);
-                atmoShader.SetFloat("uAuroraScale", 4.5f);
-                atmoShader.SetVector3("uAuroraColorA", new SN.Vector3(0.15f, 0.95f, 0.55f));
-                atmoShader.SetVector3("uAuroraColorB", new SN.Vector3(0.45f, 0.25f, 0.95f));
-            }
+            atmoShader.SetFloat("uAuroraOnlyPass", 0f);
+            atmoShader.SetFloat("uAuroraEnabled", 0f);
+            atmoShader.SetFloat("uAuroraMinLat", 0.68f);
+            atmoShader.SetFloat("uAuroraIntensity", 0f);
+            atmoShader.SetFloat("uAuroraSpeed", 0.35f);
+            atmoShader.SetFloat("uAuroraScale", 4.5f);
+            atmoShader.SetVector3("uAuroraColorA", new SN.Vector3(0.15f, 0.95f, 0.55f));
+            atmoShader.SetVector3("uAuroraColorB", new SN.Vector3(0.45f, 0.25f, 0.95f));
 
             gl.Enable(EnableCap.Blend);
             gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
@@ -5604,19 +5596,43 @@ namespace Game_Engine.Core
             var go = planet.gameObject;
             var parentWorld = TransformUtil.WorldFromTransform(go.Transform);
             var shellMf = planet.WaterGO?.Behaviors.OfType<MeshFilter>().FirstOrDefault();
-            if (shellMf?.Mesh != null && planet.WaterGO != null)
-            {
-                var world = TransformUtil.WorldFromTransform(planet.WaterGO.Transform) * parentWorld;
-                atmoShader.SetMatrix4("uModel", world);
-                var gpuMesh = cache.GetMesh(shellMf.Mesh);
-                gpuMesh.Draw();
-            }
-            else
+            if (shellMf?.Mesh == null || planet.WaterGO == null)
             {
                 gl.DepthMask(true);
                 gl.Enable(EnableCap.CullFace);
                 gl.Disable(EnableCap.Blend);
                 return;
+            }
+
+            var world = TransformUtil.WorldFromTransform(planet.WaterGO.Transform) * parentWorld;
+            atmoShader.SetMatrix4("uModel", world);
+            var gpuMesh = cache.GetMesh(shellMf.Mesh);
+            gpuMesh.Draw();
+
+            if (auroraOn && atmoComp != null)
+            {
+                // Curtain shell = GroundRadius + altitude. Keep above haze + ~3% of planet radius
+                // so mountains / scaled worlds do not bury the ribbons in the crust.
+                float groundR = MathF.Max(1f, atmo.GroundRadius);
+                float auroraAlt = MathF.Max(10f, atmoComp.AuroraAltitude);
+                float minClear = MathF.Max(atmo.AtmosphereHeight + 40f, groundR * 0.03f);
+                if (auroraAlt < minClear)
+                    auroraAlt = minClear;
+
+                atmoShader.SetFloat("uPlanetRadius", groundR);
+                atmoShader.SetFloat("uAtmosphereHeight", auroraAlt);
+                atmoShader.SetFloat("uAuroraOnlyPass", 1f);
+                atmoShader.SetFloat("uAuroraEnabled", 1f);
+                atmoShader.SetFloat("uAuroraMinLat", Math.Clamp(atmoComp.AuroraMinLatitude, 0f, 0.98f));
+                atmoShader.SetFloat("uAuroraIntensity", Math.Clamp(atmoComp.AuroraIntensity, 0f, 2f));
+                atmoShader.SetFloat("uAuroraSpeed", MathF.Max(0.01f, atmoComp.AuroraSpeed));
+                atmoShader.SetFloat("uAuroraScale", MathF.Max(0.5f, atmoComp.AuroraCurtainScale));
+                atmoShader.SetVector3("uAuroraColorA", new SN.Vector3(atmoComp.AuroraColorAR, atmoComp.AuroraColorAG, atmoComp.AuroraColorAB));
+                atmoShader.SetVector3("uAuroraColorB", new SN.Vector3(atmoComp.AuroraColorBR, atmoComp.AuroraColorBG, atmoComp.AuroraColorBB));
+
+                // Additive nightside glow; depth test on so dayside crust still occludes.
+                gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.One);
+                gpuMesh.Draw();
             }
 
             gl.DepthMask(true);

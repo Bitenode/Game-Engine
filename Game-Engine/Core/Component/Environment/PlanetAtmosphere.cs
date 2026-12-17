@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using SN = System.Numerics;
 
 namespace Game_Engine.Core.Component;
@@ -172,8 +173,12 @@ public sealed class PlanetAtmosphere : Behavior
         }
     }
 
+    GameObject? _auroraHierarchyGo;
+
     public override void Update()
     {
+        SyncAuroraHierarchyNode();
+
         if (!EnableDayNightCycle) return;
 
         if (!_dayNightInitialized)
@@ -191,6 +196,67 @@ public sealed class PlanetAtmosphere : Behavior
         }
 
         ApplyDayNightState();
+    }
+
+    /// <summary>
+    /// Keeps a selectable <c>PlanetAurora</c> child in the Hierarchy so authors can find
+    /// and tune curtain settings without digging through PlanetAtmosphere fields.
+    /// </summary>
+    void SyncAuroraHierarchyNode()
+    {
+        if (gameObject == null) return;
+
+        if (_auroraHierarchyGo == null || _auroraHierarchyGo.Parent != gameObject)
+        {
+            _auroraHierarchyGo = null;
+            foreach (var child in gameObject.Children)
+            {
+                if (child == null) continue;
+                if (child.Name == "PlanetAurora" || child.Behaviors.OfType<PlanetAurora>().Any())
+                {
+                    _auroraHierarchyGo = child;
+                    break;
+                }
+            }
+        }
+
+        if (_auroraHierarchyGo == null)
+        {
+            _auroraHierarchyGo = new GameObject("PlanetAurora") { IsRuntimeGenerated = true };
+            _auroraHierarchyGo.AddBehavior(new PlanetAurora());
+            gameObject.AddChild(_auroraHierarchyGo);
+        }
+        else if (!_auroraHierarchyGo.Behaviors.OfType<PlanetAurora>().Any())
+        {
+            _auroraHierarchyGo.AddBehavior(new PlanetAurora());
+        }
+
+        if (_auroraHierarchyGo.Name != "PlanetAurora")
+            _auroraHierarchyGo.Name = "PlanetAurora";
+
+        // Sit the marker at the north pole on the curtain shell so F-frame / gizmos
+        // are above the crust (not buried at the planet origin).
+        float groundR = GroundRadiusOverride > 0.01f ? GroundRadiusOverride : 0f;
+        var planet = gameObject.Behaviors.OfType<PlanetTerrain>().FirstOrDefault()
+                     ?? gameObject.Parent?.Behaviors.OfType<PlanetTerrain>().FirstOrDefault();
+        if (groundR < 1f && planet?.Config != null)
+            groundR = MathF.Max(1f, planet.Config.EffectiveWorldRadius);
+        if (groundR < 1f)
+            groundR = 1000f;
+
+        float alt = MathF.Max(10f, AuroraAltitude);
+        float minClear = MathF.Max(AtmosphereHeight + 40f, groundR * 0.03f);
+        if (alt < minClear) alt = minClear;
+
+        // Local offset along +Y (planet pole). Divide out parent uniform scale if present.
+        float parentScale = 1f;
+        if (planet != null)
+            parentScale = MathF.Max(1e-4f, planet.GetWorldRadiusScale());
+        float localR = (groundR + alt) / parentScale;
+        _auroraHierarchyGo.Transform.Position = new Vector3(0f, localR, 0f);
+
+        // Red Hierarchy text when aurora is off; still findable under the planet.
+        _auroraHierarchyGo.Enabled = EnableAurora;
     }
 
     public void ApplyPreset(PlanetAtmospherePreset preset)
@@ -308,6 +374,7 @@ public sealed class PlanetAtmosphere : Behavior
             ApplyPreset(Preset);
         if (EnableDayNightCycle)
             ApplyDayNightState();
+        SyncAuroraHierarchyNode();
     }
 
     public override void PostDeserialize()
@@ -316,6 +383,7 @@ public sealed class PlanetAtmosphere : Behavior
             ApplyPreset(Preset);
         if (EnableDayNightCycle)
             ApplyDayNightState();
+        SyncAuroraHierarchyNode();
     }
 
     void ApplyDayNightState()

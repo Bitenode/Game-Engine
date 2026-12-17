@@ -1309,6 +1309,7 @@ namespace Game_Engine.Views
                 if (b is Camera || b is Camera2D) return CameraGeom;
                 if (b is Light) return LightGeom;
                 if (b is Terrain || b is PlanetTerrain) return TerrainGeom;
+                if (b is PlanetAurora) return ParticleGeom; // star-like glyph for aurora curtains
                 if (b is AudioSource || b is AudioListener) hasAudio = true;
                 else if (b is ParticleEmitter) hasParticle = true;
                 else if (b is Game_Engine.Core.Component.UI.Canvas || b is Game_Engine.Core.Component.UI.UIElement) hasUi = true;

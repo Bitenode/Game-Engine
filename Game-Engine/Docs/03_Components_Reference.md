@@ -2149,7 +2149,7 @@ Graph **Aurora** / **PlanetaryRings** nodes push defaults onto these inspector f
 
 | Property group | Key fields | Notes |
 |----------------|------------|-------|
-| **Aurora** | `EnableAurora`, `AuroraMinLatitude`, `AuroraIntensity`, `AuroraAltitude`, `AuroraSpeed`, `AuroraCurtainScale`, `AuroraColorA/B` RGB | Nightside polar ribbons in `PlanetAtmosphere.frag.glsl` |
+| **Aurora** | `EnableAurora`, `AuroraMinLatitude`, `AuroraIntensity`, `AuroraAltitude`, `AuroraSpeed`, `AuroraCurtainScale`, `AuroraColorA/B` RGB | Nightside polar curtains on a **second** atmosphere shell at `GroundRadius + AuroraAltitude` (additive; haze shell stays at `AtmosphereHeight`). A runtime Hierarchy child **`PlanetAurora`** (component `PlanetAurora`) is created under the atmosphere object so you can select and edit these fields; row is disabled (red) when `EnableAurora` is off. |
 | **Rings** | `EnableRings`, `RingInnerRadiusMul`, `RingOuterRadiusMul`, `RingTiltDeg`, `RingRollDeg`, `RingBandFrequency`, `RingOpacity`, `RingColorR/G/B` | Rendered by `PlanetRings.vert/frag.glsl` after the atmosphere pass (alpha, planet shadow) |
 
 ---
