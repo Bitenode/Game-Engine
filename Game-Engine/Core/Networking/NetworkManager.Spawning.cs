@@ -25,7 +25,21 @@ namespace Game_Engine.Core.Networking
         {
             OnPlayerConnected?.Invoke(peer);
             if (IsServer)
+            {
+                OnSessionPeerConnected(peer);
                 SyncSpawnsToPeer(peer.PeerId);
+                SyncSyncVarsToPeer(peer.PeerId);
+            }
+        }
+
+        static void SyncSyncVarsToPeer(int peerId)
+        {
+            foreach (var (netId, identity) in _networkedObjects)
+            {
+                var go = identity.gameObject;
+                if (go != null && go.Behaviors.OfType<NetworkSyncVars>().Any())
+                    ServerSendSyncVarsSnapshot(peerId, netId);
+            }
         }
 
         /// <summary>
@@ -146,6 +160,7 @@ namespace Game_Engine.Core.Networking
             bw.Write((float)tr.Scale.X);
             bw.Write((float)tr.Scale.Y);
             bw.Write((float)tr.Scale.Z);
+            bw.Write(identity.OwnerPeerId);
         }
 
         static void BroadcastDespawnPacket(uint netId)
@@ -169,6 +184,9 @@ namespace Game_Engine.Core.Networking
                 float px = br.ReadSingle(), py = br.ReadSingle(), pz = br.ReadSingle();
                 float rx = br.ReadSingle(), ry = br.ReadSingle(), rz = br.ReadSingle();
                 float sx = br.ReadSingle(), sy = br.ReadSingle(), sz = br.ReadSingle();
+                int ownerPeerId = -1;
+                if (br.BaseStream.Position + sizeof(int) <= br.BaseStream.Length)
+                    ownerPeerId = br.ReadInt32();
 
                 if (_networkedObjects.ContainsKey(netId))
                 {
@@ -194,8 +212,9 @@ namespace Game_Engine.Core.Networking
                 go.Transform.Rotation = new Vector3(rx, ry, rz);
                 go.Transform.Scale = new Vector3(sx, sy, sz);
 
-                var ni = new NetworkIdentity { NetworkId = netId };
+                var ni = new NetworkIdentity { NetworkId = netId, OwnerPeerId = ownerPeerId };
                 go.AddBehavior(ni);
+                ApplyLocalPlayerFlag(ni);
                 SceneService.Add(go);
             }
             catch (Exception ex)

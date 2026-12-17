@@ -10,6 +10,7 @@ using Game_Engine.Core.Component;
 using Game_Engine.Core.Editor;
 using Game_Engine.Core.Extensibility;
 using Game_Engine.Core.Input;
+using Game_Engine.Core.Physics;
 using Game_Engine.Core.Rendering.GPU;
 using Game_Engine.Docking;
 using Game_Engine.Views;
@@ -112,6 +113,9 @@ public partial class MainWindow : Window
 
         if (this.FindControl<MenuItem>("InputRemappingMenu") is { } settings)
             settings.Click += async (_, __) => await InputRemappingAsync();
+
+        if (this.FindControl<MenuItem>("PhysicsLayersMenu") is { } physLayers)
+            physLayers.Click += (_, __) => new PhysicsLayersWindow().Show(this);
 
         if (this.FindControl<MenuItem>("MI_Guide") is { } guideItem)
             guideItem.Click += (_, __) => EditorGuideWindow.ShowOrActivate(this);
@@ -222,12 +226,15 @@ public partial class MainWindow : Window
             ExtensionService.RefreshForCurrentProject();
             Input.ResetToEngineDefaults();
             Input.TryLoadBindingsFromProject();
+            PhysicsLayers.EnsureProjectHooks();
+            PhysicsLayers.TryLoadFromProject();
         };
         ProjectService.ProjectClosed += () =>
         {
             EditorShortcutBindings.ReloadForCurrentProject();
             ExtensionService.RefreshForCurrentProject();
             Input.ResetToEngineDefaults();
+            PhysicsLayers.ResetToDefaults();
         };
 
         // Final: window title etc.

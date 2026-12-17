@@ -98,6 +98,10 @@ namespace Game_Engine.Core.Networking
             _loggedSharedWorldSnapshot = false;
             ClearSpawnState();
             ResetReplicationState();
+            ResetSessionState();
+            ResetSyncVarState();
+            NetworkLagCompensation.Clear();
+            NetworkInterest.Clear();
             PlanetTerrain.ResetPlanetNetworkStatics();
             Log.Info("[NetworkManager] Network stopped.");
         }
@@ -108,6 +112,8 @@ namespace Game_Engine.Core.Networking
         public static void Update()
         {
             _transport?.Poll();
+            TickSession();
+            FlushDirtySyncVars();
 
             if (IsActive && !_loggedSharedWorldSnapshot && SceneService.Root.Count > 0)
             {
@@ -125,6 +131,9 @@ namespace Game_Engine.Core.Networking
                     BroadcastState();
                 }
             }
+
+            if (IsServer && NetworkLagCompensation.Enabled)
+                NetworkLagCompensation.Record(Game_Engine.Core.Time.time);
         }
 
         // ── Object registration ──
@@ -258,6 +267,10 @@ namespace Game_Engine.Core.Networking
                     if (IsClient)
                         HandleDespawnMessage(br);
                     break;
+                case NetMessageType.Ownership:
+                    if (IsClient)
+                        HandleOwnershipMessage(br);
+                    break;
                 case NetMessageType.ClientInput:
                     if (IsServer && !TryConsumeInboundRate(peer.PeerId, true)) return;
                     if (IsServer)
@@ -271,6 +284,13 @@ namespace Game_Engine.Core.Networking
                 case NetMessageType.SurfaceChunkData:
                     if (IsClient)
                         HandleSurfaceChunkData(br);
+                    break;
+                case NetMessageType.Session:
+                    HandleSessionMessage(peer.PeerId, br);
+                    break;
+                case NetMessageType.SyncVars:
+                    if (IsServer && !TryConsumeInboundRate(peer.PeerId, false)) return;
+                    HandleSyncVarsMessage(peer.PeerId, data, br);
                     break;
             }
         }
@@ -309,15 +329,20 @@ namespace Game_Engine.Core.Networking
             try
             {
                 int count = br.ReadInt32();
+                var visible = NetworkInterest.ClientVisibilityEnabled ? new HashSet<uint>(count) : null;
                 for (int i = 0; i < count; i++)
                 {
                     uint netId = br.ReadUInt32();
                     int len = br.ReadInt32();
                     byte[] state = br.ReadBytes(len);
 
+                    visible?.Add(netId);
                     if (_networkedObjects.TryGetValue(netId, out var identity))
                         identity.DeserializeState(state);
                 }
+
+                if (visible != null)
+                    NetworkInterest.ApplyClientVisibility(visible);
             }
             catch (Exception ex)
             {
@@ -333,7 +358,10 @@ namespace Game_Engine.Core.Networking
             Despawn = 4,
             ClientInput = 5,
             SurfaceChunkRequest = 6,
-            SurfaceChunkData = 7
+            SurfaceChunkData = 7,
+            Ownership = 8,
+            Session = 9,
+            SyncVars = 10
         }
     }
 }

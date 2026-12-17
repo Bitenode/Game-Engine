@@ -109,6 +109,9 @@ public sealed class TriggerVolume : Behavior
         if (other?.gameObject == null) return false;
         var go = other.gameObject;
         if (LayerMask != 0 && !LayerMaskUtility.Contains(LayerMask, go.Layer)) return false;
+        // Respect project collision matrix (same rules as Rigidbody / CharacterController).
+        if (gameObject != null && !PhysicsLayers.GetCollide(gameObject.Layer, go.Layer))
+            return false;
         if (!string.IsNullOrEmpty(TagFilter) && !string.Equals(go.Tag, TagFilter, StringComparison.Ordinal))
             return false;
         return true;

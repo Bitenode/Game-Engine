@@ -391,7 +391,7 @@ namespace Game_Engine.Core.Component
             {
                 var rb = Rigidbody.All[i];
                 if (rb.IsKinematic || rb.gameObject == gameObject) continue;
-                if (!PhysicsLayerMask.Includes(CollisionLayerMask, rb.gameObject.Layer)) continue;
+                if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, rb.gameObject.Layer)) continue;
 
                 var rbCollider = rb.gameObject?.Behaviors?.OfType<Collider>().FirstOrDefault();
                 if (rbCollider == null) continue;
@@ -437,7 +437,7 @@ namespace Game_Engine.Core.Component
             {
                 var trigger = PhysicsCache.TriggerColliders[i];
                 if (trigger.gameObject == gameObject) continue;
-                if (!PhysicsLayerMask.Includes(CollisionLayerMask, trigger.gameObject.Layer)) continue;
+                if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, trigger.gameObject.Layer)) continue;
 
                 var trigAABB = trigger.GetWorldAABB();
                 if (OverlapsAABB(playerMin, playerMax, trigAABB.Min, trigAABB.Max))
@@ -562,7 +562,7 @@ namespace Game_Engine.Core.Component
             for (int ti = 0; ti < terrains.Count; ti++)
             {
                 var terrain = terrains[ti];
-                if (!PhysicsLayerMask.Includes(CollisionLayerMask, terrain.gameObject.Layer)) continue;
+                if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, terrain.gameObject.Layer)) continue;
                 for (int r2 = 0; r2 < starts.Length; r2++)
                 {
                     if (terrain.SampleHeightWorld(starts[r2].X, starts[r2].Z, out float hY, out SN.Vector3 hN))
@@ -592,7 +592,7 @@ namespace Game_Engine.Core.Component
                 {
                     var col = nonMeshColliders[ci];
                     if (col.gameObject == this.gameObject) continue;
-                    if (!PhysicsLayerMask.Includes(CollisionLayerMask, col.gameObject.Layer)) continue;
+                    if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, col.gameObject.Layer)) continue;
                     var aabb = col.GetWorldAABB();
                     for (int r2 = 0; r2 < starts.Length; r2++)
                     {
@@ -659,7 +659,7 @@ namespace Game_Engine.Core.Component
                 {
                     var col = nonMeshColliders[ci];
                     if (col.gameObject == this.gameObject) continue;
-                    if (!PhysicsLayerMask.Includes(CollisionLayerMask, col.gameObject.Layer)) continue;
+                    if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, col.gameObject.Layer)) continue;
                     var aabb = col.GetWorldAABB();
                     for (int r2 = 0; r2 < starts.Length; r2++)
                     {
@@ -703,7 +703,7 @@ namespace Game_Engine.Core.Component
             {
                 var mc = meshColliders[mi];
                 if (mc.gameObject == null) continue;
-                if (!PhysicsLayerMask.Includes(CollisionLayerMask, mc.gameObject.Layer)) continue;
+                if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, mc.gameObject.Layer)) continue;
                 var aabb = mc.GetWorldAABB();
                 if (!OverlapsAabb(query.min, query.max, aabb.Min, aabb.Max)) continue;
 
@@ -818,7 +818,7 @@ namespace Game_Engine.Core.Component
             {
                 var col = nonMeshColliders[ci];
                 if (col.gameObject == this.gameObject) continue;
-                if (!PhysicsLayerMask.Includes(CollisionLayerMask, col.gameObject.Layer)) continue;
+                if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, col.gameObject.Layer)) continue;
                 var aabb = col.GetWorldAABB();
 
                 // ignore "world hulls"
@@ -914,7 +914,7 @@ namespace Game_Engine.Core.Component
             {
                 var c = nonMeshColliders[ci];
                 if (c.gameObject == this.gameObject) continue;
-                if (!PhysicsLayerMask.Includes(CollisionLayerMask, c.gameObject.Layer)) continue;
+                if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, c.gameObject.Layer)) continue;
                 var a2 = c.GetWorldAABB();
                 if (a2.Max.Y < bandMinY || a2.Min.Y > bandMaxY) continue;
 

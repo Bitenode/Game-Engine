@@ -213,7 +213,7 @@ Implement gameplay by overriding these virtual methods on your scripts, or add a
 
 ### `GameObject.Tag` and `GameObject.Layer`
 
-**Tag** is a string (default `Untagged`). **Layer** is an integer **0–31**. `TriggerVolume` can filter with **`LayerMask`** (bit mask) and optional **`TagFilter`**.
+**Tag** is a string (default `Untagged`). **Layer** is an integer **0–31**. Named layers and the **collision matrix** live in **`PhysicsLayers`** (Settings → **Physics Layers…**, file `ProjectSettings/physics.layers.json`). `TriggerVolume` can filter with **`LayerMask`** (bit mask) and optional **`TagFilter`**, and also respects the collision matrix.
 
 ### `TriggerVolume` component
 
@@ -335,7 +335,21 @@ The `RayAABB()` method uses the **slab method** for ray-box intersection:
 
 Each `GameObject` has **`Layer`** (0–31), editable in the Inspector next to **Tag**. For physics:
 
-- **`Physics.Raycast`**, **`RaycastAll`**, **`SphereCast`**, **`CapsuleCast`**, **`OverlapSphere`**, and **`CollisionWorld.QueryAABB`** accept an optional **`layerMask`** (`int`) and **`QueryTriggerInteraction`**. Set bit `1 << layer` to include that layer; **`-1`** means all layers (default). Use `PhysicsLayerMask.Includes(mask, layer)` if you build masks in code.
+### Named layers + collision matrix (`PhysicsLayers`)
+
+| API | Role |
+|-----|------|
+| **`PhysicsLayers.GetName` / `SetName` / `NameToLayer` / `GetMask`** | Layer names (defaults: Default, TransparentFX, Ignore Raycast, Player, Environment, Water, UI, Projectile, Enemy, Trigger, …) |
+| **`PhysicsLayers.GetCollide` / `IgnoreLayerCollision` / `SetCollide`** | Bidirectional matrix — whether two layers generate body/trigger contacts |
+| **`PhysicsLayers.TryLoadFromProject` / `TrySaveToProject`** | `ProjectSettings/physics.layers.json` (editor Settings menu + player bootstrap) |
+
+Default matrix: almost everything collides; **Ignore Raycast (2)** collides with nothing; **UI (6)** ignores Default/Player/Projectile/Enemy. Edit names in **Settings → Physics Layers…**; change pairs in code via **`IgnoreLayerCollision`**.
+
+### Query masks vs matrix
+
+- **`Physics.Raycast`**, **`RaycastAll`**, **`SphereCast`**, **`CapsuleCast`**, **`OverlapSphere`**, and **`CollisionWorld.QueryAABB`** accept an optional **`layerMask`** (`int`) and **`QueryTriggerInteraction`**. Set bit `1 << layer` to include that layer; **`-1`** means all layers (default). Prefer **`Physics.DefaultRaycastLayers`** (excludes Ignore Raycast) for gameplay rays. Use `PhysicsLayerMask.Includes(mask, layer)` if you build masks in code.
+- **`Rigidbody` / `CharacterController`** use **`PhysicsLayerMask.PassesCollision(CollisionLayerMask, myLayer, otherLayer)`** = per-body mask **and** the project matrix.
+- **`TriggerVolume`** still uses its **`LayerMask`** field (`0` = do not filter by mask); it also requires **`PhysicsLayers.GetCollide`** between the volume and the other object.
 - **`CollisionWorld.CapsuleCast`** also accepts optional **`ignore: Collider?`** to skip one collider (for example the caster's own `CapsuleCollider` during planet locomotion sweeps).
 - Broadphase uses a **static / dynamic BVH split** (`CollisionWorld.RebuildBroadphaseIfNeeded`): `_staticBvh` caches static/kinematic colliders and their world AABBs and only rebuilds when the static set changes or any static AABB moves beyond `1e-4` (or via `CollisionWorld.MarkStaticBroadphaseDirty()`), while `_dynamicBvh` rebuilds per frame for active non-kinematic `Rigidbody` and `CharacterController` colliders. All queries (`Raycast`, `RaycastAll`, `SphereCast`, `CapsuleCast`, `OverlapSphere`, `QueryAABB`, `AnyOverlap`) search both trees. Narrow phase: **mesh colliders** run Möller–Trumbore triangle tests; other colliders use AABB. **`PlanetCollider`** is skipped — use `PlanetTerrain` density casts.
 - **`Rigidbody.CollisionLayerMask`** and **`CharacterController.CollisionLayerMask`** (default **`-1`**) restrict which layers that body collides against when resolving overlaps, mesh tests, and triggers.

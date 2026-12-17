@@ -92,7 +92,7 @@ Game-Engine/
 │   │   │   └── PlanetPlayerSpawner.cs # Play-mode player spawn on PlanetTerrain
 │   │   ├── Navigation/          # [ComponentCategory("Navigation")]
 │   │   │   └── NavMeshAgent.cs  # Navigation agent
-│   │   ├── Networking/          # [ComponentCategory("Networking")] — only these 3 are Inspector behaviors
+│   │   ├── Networking/          # [ComponentCategory("Networking")] — Inspector behaviors (Identity/Transform/Animator/SyncVars)
 │   │   │   ├── NetworkIdentity.cs   # Network object identity
 │   │   │   ├── NetworkTransform.cs  # Network transform sync
 │   │   │   └── NetworkAnimator.cs   # Network animation sync
@@ -221,6 +221,12 @@ Game-Engine/
 │   │   ├── NetworkManager.cs           # Static server/client, RPC, registry, message dispatch
 │   │   ├── NetworkManager.Spawning.cs  # Runtime spawn/despawn, late-join sync, client input channel
 │   │   ├── NetworkManager.Replication.cs # Rate limits, interest filter, disconnect policy, reliable state snap
+│   │   ├── NetworkManager.Session.cs  # Scene-ready handshake, reconnect grace
+│   │   ├── NetworkManager.SyncVars.cs # Reliable NetworkSyncVars replication
+│   │   ├── NetworkJoinFlow.cs         # Host/Join helpers (scene + ready)
+│   │   ├── LanDiscovery.cs            # LAN UDP advertise / browse
+│   │   ├── NetworkLagCompensation.cs  # Server pose history for rewind checks
+│   │   ├── NetworkInterest.cs         # Distance/layer interest + client visibility
 │   │   ├── NetworkTransport.cs        # Low-level UDP transport layer
 │   │   ├── NetworkGameplayRules.cs    # IsAuthoritativePeer, IsRemoteProxy, IsLocallyControlledPlayer
 │   │   └── NetworkWorldDiagnostics.cs # Terrain/planet asset fingerprint log for multiplayer

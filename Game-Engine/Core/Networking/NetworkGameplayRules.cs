@@ -30,5 +30,14 @@ namespace Game_Engine.Core.Networking
         /// </summary>
         public static bool IsLocallyControlledPlayer(NetworkIdentity identity) =>
             NetworkManager.IsActive && identity.IsLocalPlayer && identity.HasAuthority;
+
+        /// <summary>
+        /// True when the local peer owns this identity (<see cref="NetworkIdentity.OwnerPeerId"/> matches
+        /// <see cref="NetworkManager.LocalPeerId"/>), including after <see cref="NetworkManager.ServerTransferOwnership"/>.
+        /// </summary>
+        public static bool IsOwnedByLocalPeer(NetworkIdentity identity) =>
+            NetworkManager.IsActive
+            && NetworkManager.LocalPeerId >= 0
+            && identity.OwnerPeerId == NetworkManager.LocalPeerId;
     }
 }

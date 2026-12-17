@@ -406,7 +406,7 @@ namespace Game_Engine.Core.Component
                     if (ReferenceEquals(other, myCollider) || !other.IsActiveAndEnabled) continue;
                     if (other.gameObject == gameObject) continue; // skip own colliders
                     if (IsOwnedCollider(other.gameObject)) continue;
-                    if (!PhysicsLayerMask.Includes(CollisionLayerMask, other.gameObject.Layer)) continue;
+                    if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, other.gameObject.Layer)) continue;
 
                     // Trunks are capsules tilted with the planet. Their world AABB is a large box,
                     // so a tree beside you would shove you from metres away. Test the capsule itself.
@@ -480,7 +480,7 @@ namespace Game_Engine.Core.Component
                     var mc = PhysicsCache.MeshColliders[mi];
                     if (mc.gameObject == gameObject) continue;
                     if (IsOwnedCollider(mc.gameObject)) continue;
-                    if (!PhysicsLayerMask.Includes(CollisionLayerMask, mc.gameObject.Layer)) continue;
+                    if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, mc.gameObject.Layer)) continue;
 
                     var mcAABB = mc.GetWorldAABB();
                     if (!Overlaps(queryMin, queryMax, mcAABB.Min, mcAABB.Max))
@@ -547,7 +547,7 @@ namespace Game_Engine.Core.Component
                     var trigger = PhysicsCache.TriggerColliders[i];
                     if (ReferenceEquals(trigger, myCollider)) continue;
                     if (trigger.gameObject == gameObject) continue;
-                    if (!PhysicsLayerMask.Includes(CollisionLayerMask, trigger.gameObject.Layer)) continue;
+                    if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, trigger.gameObject.Layer)) continue;
 
                     var trigAABB = trigger.GetWorldAABB();
                     if (Overlaps(finalMin, finalMax, trigAABB.Min, trigAABB.Max))

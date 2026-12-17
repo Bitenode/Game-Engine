@@ -135,11 +135,13 @@ namespace Game_Engine.Core.Networking
                     case NetMessageType.StateSync:
                     case NetMessageType.Spawn:
                     case NetMessageType.Despawn:
+                    case NetMessageType.Ownership:
                         Log.Warning($"[Network] Ignoring {msgType} from peer {peer.PeerId} (server does not accept these from clients)");
                         return true;
                     case NetMessageType.SurfaceChunkData:
                         Log.Warning($"[Network] Ignoring SurfaceChunkData from peer {peer.PeerId} (only server sends surface payloads)");
                         return true;
+                    // Session + SyncVars: server accepts ClientReady / Reclaim / owner SyncVars (handled in handlers).
                 }
             }
 
@@ -154,8 +156,12 @@ namespace Game_Engine.Core.Networking
 
         static void HandleTransportPeerDisconnected(NetworkPeer peer, string reason)
         {
-            if (IsServer && DespawnOwnedRuntimeSpawnsOnDisconnect)
+            OnSessionPeerDisconnected(peer);
+            if (IsServer
+                && DespawnOwnedRuntimeSpawnsOnDisconnect
+                && !ShouldDeferDisconnectDespawn(peer))
                 TryDespawnRuntimeObjectsOwnedBy(peer.PeerId);
+            NetworkInterest.ClearPeerObserverPosition(peer.PeerId);
             OnPlayerDisconnected?.Invoke(peer, reason);
         }
 

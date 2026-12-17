@@ -30,6 +30,14 @@ namespace Game_Engine.Core.Component
         /// <summary>Peer ID of the owner (-1 = server).</summary>
         [Persist] public int OwnerPeerId { get; set; } = -1;
 
+        /// <summary>
+        /// When &gt; 0 and <see cref="NetworkInterest.EnableDistanceFilter"/> is active, overrides the default interest radius for this object.
+        /// </summary>
+        [Persist] public float InterestRadius { get; set; }
+
+        /// <summary>When true, always included in interest-filtered broadcasts (UI, global managers, etc.).</summary>
+        [Persist] public bool AlwaysReplicate { get; set; }
+
         /// <summary>Has authority to make changes (server, local player flag, or owning peer).</summary>
         public bool HasAuthority
         {

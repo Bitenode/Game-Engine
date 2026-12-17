@@ -20,7 +20,7 @@ Components are assigned to categories using the `[ComponentCategory("Name")]` at
 | **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, PlanetAmbientAudio, VegetationClearZone, LandmarkSolid, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
 | **Gameplay** | PlanetPlayerSpawner, PlanetTool | `Core/Component/Gameplay/` (PlanetTool ships in Standard Assets) |
 | **Navigation** | NavMeshAgent | `Core/Component/Navigation/` |
-| **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator | `Core/Component/Networking/` |
+| **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator, NetworkSyncVars | `Core/Component/Networking/` |
 | **2D** | Camera2D, SpriteRenderer, Tilemap | `Core/Component/2D/` |
 | **UI** | Canvas, RectTransform, UIElement, UIText, UIImage, UIButton, UIPanel, UISlider, UIToggle, UIInputField, UIProgressBar | `Core/Component/UI/` |
 | **AI** | BehaviorTreeRunner | `Core/AI/` |
@@ -52,7 +52,7 @@ Custom script components compiled from `Assets/` or `Packages/` appear in a sepa
 
 ## GameObject identity
 
-Each scene object has a **`Name`**, **`Enabled`** flag, **`Tag`** (string, default `Untagged`), and **`Layer`** (integer **0–31**). `Tag` and `Layer` are serialized in `.scene` JSON when not at their defaults and appear under the Inspector **Object** section. They are used by **`TriggerVolume`** filtering and are intended for gameplay / physics queries.
+Each scene object has a **`Name`**, **`Enabled`** flag, **`Tag`** (string, default `Untagged`), and **`Layer`** (integer **0–31**). `Tag` and `Layer` are serialized in `.scene` JSON when not at their defaults and appear under the Inspector **Object** section. Layers use named entries and a collision matrix via **`PhysicsLayers`** (Settings → Physics Layers); they filter **`TriggerVolume`**, raycasts, and body contacts.
 
 ---
 
@@ -1519,13 +1519,14 @@ See [Planet System — Surface sculpting](13_Planet_System.md#surface-sculpting-
 
 ## Networking components
 
-The **Add Component → Networking** submenu lists exactly three behaviors in `Core/Component/Networking/`:
+The **Add Component → Networking** submenu lists behaviors in `Core/Component/Networking/`:
 
 | Component | Purpose |
 |-----------|---------|
 | **NetworkIdentity** | Registers a GameObject with the network registry; **required** for any replicated object. |
 | **NetworkTransform** | Optional — syncs transform (depends on `NetworkIdentity`). |
 | **NetworkAnimator** | Optional — syncs `Animator` state (depends on `NetworkIdentity` + `Animator`). |
+| **NetworkSyncVars** | Optional — reliable key/value sync (`int` / `float` / `bool` / `string`; depends on `NetworkIdentity`). |
 
 ### Core networking API (not Inspector components)
 
@@ -1533,10 +1534,13 @@ The **Add Component → Networking** submenu lists exactly three behaviors in `C
 
 | Type | Namespace / path | Role |
 |------|------------------|------|
-| `NetworkManager` | `Game_Engine.Core.Networking` | `StartServer` / `StartClient`, `Stop`, `Update`; RPCs; `BroadcastState` (optional **`ShouldReplicateToPeer`**, **`OmitUnchangedStateInBroadcast`**); registry; spawn/despawn; client input; rate limits; **`BroadcastReliableStateSnapshotFor`**; **`NetworkWorldDiagnostics`** (see [09 — Scene & Project](09_Scene_And_Project_Management.md#networking)) |
+| `NetworkManager` | `Game_Engine.Core.Networking` | `StartServer` / `StartClient`, `Stop`, `Update`; RPCs; session ready / reconnect grace; sync vars; `BroadcastState` (optional **`ShouldReplicateToPeer`**, **`OmitUnchangedStateInBroadcast`**); **`NetworkInterest`** distance/layer/visibility helpers; **`ServerTransferOwnership`**; registry; spawn/despawn; client input; rate limits; **`BroadcastReliableStateSnapshotFor`**; **`NetworkWorldDiagnostics`** (see [09 — Scene & Project](09_Scene_And_Project_Management.md#networking)) |
 | `NetworkTransport` | `Game_Engine.Core.Networking` | UDP transport (reliable + unreliable); ping keepalive, idle timeouts; **`SimulatedIncomingPacketLossChance`** (dev testing); used internally by `NetworkManager` |
 | `NetworkGameplayRules` | `Game_Engine.Core.Networking` | Static: `IsAuthoritativePeer`, `IsRemoteProxy`, `IsLocallyControlledPlayer` — use in gameplay code with `NetworkIdentity` |
 | `NetworkWorldDiagnostics` | `Game_Engine.Core.Networking` | `LogSharedWorldSnapshot()` — logs terrain/planet asset paths and seeds (called automatically once per scene while networking is active; see [09 — Scene & Project](09_Scene_And_Project_Management.md#networking)) |
+| `NetworkJoinFlow` | `Game_Engine.Core.Networking` | `Host` / `Join` / `Leave` — connect, load play scene, send ready, optional reconnect claim |
+| `LanDiscovery` | `Game_Engine.Core.Networking` | LAN UDP advertise / browse (default port 17777) |
+| `NetworkLagCompensation` | `Game_Engine.Core.Networking` | Server pose history for rewind hit checks |
 
 ### Server host UI (Standard Assets)
 
@@ -1559,7 +1563,9 @@ Network identity component that identifies a GameObject for multiplayer synchron
 |----------------|---------|---------|--------------------------------------|
 | `NetworkId`    | `uint`  | `0`     | Unique ID for replication. **Prefer a stable non-zero value** saved in the scene so server and clients map the same object. If `0` while networking is active, `NetworkManager` may auto-assign (with a warning — registration order can differ between peers). Duplicate IDs on two objects are rejected at registration. |
 | `IsLocalPlayer`| `bool`  | `false` | True if owned by the local player    |
-| `OwnerPeerId`  | `int`   | `-1`    | Peer ID of the owner (-1 = server). Set by **`ServerSpawn(..., ownerPeerId)`** for runtime objects; used with **`DespawnOwnedRuntimeSpawnsOnDisconnect`**. |
+| `OwnerPeerId`  | `int`   | `-1`    | Peer ID of the owner (-1 = server). Set by **`ServerSpawn(..., ownerPeerId)`** for runtime objects; used with **`DespawnOwnedRuntimeSpawnsOnDisconnect`** / reconnect grace. |
+| `InterestRadius` | `float` | `0`  | When &gt; 0 with **`NetworkInterest.EnableDistanceFilter`**, overrides the default interest radius. |
+| `AlwaysReplicate` | `bool` | `false` | Always included in interest filters / never hidden by client visibility. |
 
 **Static:** `StatePayloadFormatVersion` — `1` = float state (default), `2` = quantized (see [09 — Security & limits](09_Scene_And_Project_Management.md#security-limits-and-trust)).
 
@@ -1569,6 +1575,20 @@ Network identity component that identifies a GameObject for multiplayer synchron
 **Methods:**
 - `SerializeState()` — serialize transform and component state to bytes
 - `DeserializeState(data)` — apply network state (with interpolation via NetworkTransform)
+
+---
+
+## NetworkSyncVars
+
+Reliable key/value bag for gameplay fields that are not part of the transform state stream. Requires **`NetworkIdentity`**.
+
+| API | Description |
+|-----|-------------|
+| `SetInt` / `SetFloat` / `SetBool` / `SetString` | Mark dirty and queue from the authoritative peer (server, or owning client via server relay) |
+| `TryGetInt` / `TryGetFloat` / `TryGetBool` / `TryGetString` | Read local cached values |
+| Caps | Max **64** keys; strings capped at **256** chars |
+
+Late-joining clients receive a full snapshot after connect. See [09 — Networking](09_Scene_And_Project_Management.md#networking).
 
 ---
 

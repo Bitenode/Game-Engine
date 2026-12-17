@@ -521,6 +521,9 @@ Companion types in `Core/Networking/` (also not Inspector components):
 |------|------|
 | **`NetworkGameplayRules`** | Static helpers: `IsAuthoritativePeer`, `IsRemoteProxy`, `IsLocallyControlledPlayer` — use in gameplay code to separate server simulation, client proxies, and local input. |
 | **`NetworkWorldDiagnostics`** | `LogSharedWorldSnapshot()` — logs terrain/planet asset paths and seeds once per loaded scene while networking is active (compare server vs client logs to verify identical world data). Invoked automatically from `NetworkManager.Update` after a scene is present; resets when the scene is replaced or networking stops. |
+| **`NetworkJoinFlow`** | `Host` / `Join` / `Leave` — start server or client, load play scene after connect, optional ready + reconnect claim. |
+| **`LanDiscovery`** | UDP broadcast advertise / browse for LAN games (default discovery port **17777**). Not NAT/matchmaking. |
+| **`NetworkLagCompensation`** | Server pose history + `TryGetRewoundPosition` for rewind-style hit checks (`Enabled` records each `Update`). |
 
 ### Game loop integration
 
@@ -536,7 +539,11 @@ If you add a **custom** host or client entry point without going through those v
 |---------|-------------|
 | **Server/Client** | `StartServer` / `StartClient` |
 | **Object Registry** | Tracks all `NetworkIdentity` objects. **`RegisterObject`** rejects a **duplicate `NetworkId`** (two different objects with the same ID) and logs an error. **`UnregisterObject`** removes only if the instance matches the registry entry (safe if registration failed). If **`NetworkId` is `0`** while networking is **active**, a **warning** is logged and an ID is auto-assigned — prefer **stable non-zero IDs** in the scene so every peer maps the same object. Auto-assigned IDs skip collisions with existing registry keys. |
-| **State Broadcast** | Server pushes `NetworkIdentity` state (`SerializeState` / `DeserializeState`) ~20×/s via `BroadcastState`. **Clients** apply incoming state; the **server** ignores inbound `StateSync`. Optional **`ShouldReplicateToPeer(netId, peerId)`** filters which objects each client receives (per-peer sends). Optional **`OmitUnchangedStateInBroadcast`** skips objects whose serialized state is unchanged since the last tick (bandwidth saver; not true delta encoding). |
+| **State Broadcast** | Server pushes `NetworkIdentity` state (`SerializeState` / `DeserializeState`) ~20×/s via `BroadcastState`. **Clients** apply incoming state; the **server** ignores inbound `StateSync`. Optional **`ShouldReplicateToPeer(netId, peerId)`** filters which objects each client receives (per-peer sends). Built-in **`NetworkInterest.EnableDistanceFilter(radius)`** / **`EnableLayerFilter(mask)`** install that callback (per-object **`InterestRadius`**, **`AlwaysReplicate`**; observer = owned identity or **`SetPeerObserverPosition`**). Optional **`NetworkInterest.EnableClientVisibility()`** disables local proxies missing from the last interest-filtered sync. Optional **`OmitUnchangedStateInBroadcast`** skips objects whose serialized state is unchanged since the last tick (bandwidth saver; not true delta encoding). |
+| **Ownership** | **`NetworkManager.ServerTransferOwnership(identity, peerId)`** (server) sets **`OwnerPeerId`**, sends reliable **Ownership** to clients, then a reliable state snapshot. **`NetworkGameplayRules.IsOwnedByLocalPeer`** helps gameplay scripts after transfer. |
+| **Session / ready** | Server sends **Session Assign** (reconnect token, **`ExpectedSceneName`**, **`RequireClientReady`**) on connect. Clients call **`SendClientReady`**. Events: **`OnSessionAssigned`**, **`OnPeerReadyChanged`**, **`OnAllClientsReady`**. |
+| **Reconnect grace** | **`ReconnectGraceSeconds`** keeps owned runtime spawns after disconnect; client **`SendReconnectClaim(token)`** (or **`SetPendingReconnectClaim`**) remaps ownership. Independent of immediate **`DespawnOwnedRuntimeSpawnsOnDisconnect`**. |
+| **Sync vars** | **`NetworkSyncVars`** component — reliable dirty key/value replication (`int` / `float` / `bool` / `string`). Owner→server→all; late join gets a full snapshot. |
 | **RPC System** | `RegisterRPC`, `SendRPC` / `SendRPCAll` |
 | **Surface streaming** | **`SurfaceChunkRequest`** (client→server) and fragmented **`SurfaceChunkData`** (server→client) for large meshes/tiles. **`RequestSurfaceChunk`**, **`SendSurfaceChunkResponse`**, **`SurfaceChunkRequestHandler`**. Kinds: **`SurfaceKindPlanetChunk`**, **`SurfaceKindTerrainTile`**. Server attaches **`NetworkSurfaceDispatch`** in **`StartServer`**. |
 | **Peer Management** | Connected peers and connect/disconnect events |
@@ -559,7 +566,7 @@ Standalone **Engine.Player** calls **`NetworkManager.Stop()`** when the game win
 
 | Mechanism | Description |
 |-----------|-------------|
-| **Role checks** | **Clients** ignore inbound **`ClientInput`** and **`SurfaceChunkRequest`**. **Servers** ignore inbound **`StateSync`**, **Spawn**, **Despawn**, and **`SurfaceChunkData`** (only the server sends surface payloads). |
+| **Role checks** | **Clients** ignore inbound **`ClientInput`** and **`SurfaceChunkRequest`**. **Servers** ignore inbound **`StateSync`**, **Spawn**, **Despawn**, **Ownership**, and **`SurfaceChunkData`** (only the server sends surface payloads). **Session** / **SyncVars** are role-checked inside their handlers. |
 | **Rate limits** | Server inbound **RPC**, **ClientInput**, and **`SurfaceChunkRequest`** messages are capped per peer per second (`MaxRpcMessagesPerPeerPerSecond`, `MaxClientInputMessagesPerPeerPerSecond`, `MaxSurfaceChunkRequestsPerPeerPerSecond`). |
 | **Payload caps** | RPC payloads max **`MaxRpcPayloadBytes`** (512 KiB); method names max **`MaxRpcMethodNameChars`**; client input max 1 MiB per message; assembled surface payloads max **`MaxSurfaceChunkAssembledBytes`** (fragmented **`SurfaceChunkData`**). |
 | **Trust** | **LAN** assumes friendly peers. **Internet** games should use a platform/SDK for authentication, encryption, and NAT traversal — not provided in core. |
@@ -581,6 +588,7 @@ Use the same contract as editor play: call **`NetworkManager.StartServer`**, run
 | `NetworkIdentity` | Identifies a networked GameObject (required for any replicated object) |
 | `NetworkTransform` | Synchronizes position/rotation/scale with interpolation |
 | `NetworkAnimator` | Synchronizes animation state and parameters |
+| `NetworkSyncVars` | Reliable key/value sync bag (`SetInt` / `SetFloat` / `SetBool` / `SetString`) |
 
 ### Client join → gameplay scene
 
@@ -612,7 +620,7 @@ For multiplayer, you can either treat **terrain/planet files** as shared level d
 
 See [Components Reference — Networking components](03_Components_Reference.md#networking-components) for full property details.
 
-**Not included (build your own or extend):** LAN discovery, matchmaking, **NAT traversal / relay / TURN**, end-to-end **encryption**, full **rollback** netcode — the engine exposes transport + `NetworkManager` (including spawn/despawn, interest filter, optional unchanged omission, client input, rate limits) and the three Inspector networking components.
+**Not included (build your own or extend):** matchmaking, **NAT traversal / relay / TURN**, end-to-end **encryption**, voice/chat channels, full **host migration / rollback** netcode — the engine exposes transport + `NetworkManager` (session ready, reconnect grace, spawn/despawn, **`NetworkInterest`** + client visibility, **`NetworkSyncVars`**, **`NetworkLagCompensation`**, **`LanDiscovery`**, **`NetworkJoinFlow`**, ownership, client input, rate limits) and the Inspector networking components.
 
 ---
 

@@ -344,7 +344,7 @@ The compact header bar shows the active selection summary (object name, multi-se
 ### Object (Tag & Layer)
 Below **Name**, the foldable **Object** section edits:
 - **Tag** — string label (default `Untagged`), saved with the scene. Used by **`TriggerVolume`** filters, gameplay queries, and scripting.
-- **Layer** — integer **0–31**, saved with the scene. Used with **`TriggerVolume.LayerMask`** and future physics filtering.
+- **Layer** — integer **0–31**, saved with the scene. Used with **`TriggerVolume.LayerMask`**, raycast masks, **`Rigidbody`/`CharacterController.CollisionLayerMask`**, and the project **collision matrix** (**Settings → Physics Layers…** / `PhysicsLayers`).
 
 ### Components
 Each component (Behavior) on the selected object shows:
@@ -420,7 +420,7 @@ Click **"+ Add Component"** to open a hierarchical popup menu. Components are or
 | **Environment** | Skybox, Terrain, TerrainStreamer, Tree, TreeLOD, VegetationPainter, Water |
 | **Misc** | Any components without a category annotation |
 | **Navigation** | NavMeshAgent |
-| **Networking** | NetworkAnimator, NetworkIdentity, NetworkTransform — hosting uses static `Game_Engine.Core.Networking.NetworkManager` (or Standard Assets `ServerHostController`), not a fourth Inspector component. Helpers `NetworkGameplayRules` and `NetworkWorldDiagnostics` live in the same namespace but are code-only (see [09 — Scene & Project](09_Scene_And_Project_Management.md#networking)). |
+| **Networking** | NetworkAnimator, NetworkIdentity, NetworkTransform, NetworkSyncVars — hosting uses static `Game_Engine.Core.Networking.NetworkManager` (or Standard Assets `ServerHostController` / `NetworkJoinFlow`). Helpers `NetworkGameplayRules`, `NetworkWorldDiagnostics`, `LanDiscovery`, `NetworkLagCompensation` live in the same namespace but are code-only (see [09 — Scene & Project](09_Scene_And_Project_Management.md#networking)). |
 | **Physics** | BoxCollider, CapsuleCollider, CharacterController, MeshCollider, PlayerMovement, Rigidbody, RigidbodyPlayer, TriggerVolume |
 | **Rendering** | Camera, Light, MeshFilter, MeshRenderer, MeshLodGroup, ReflectionProbe, SkinnedMeshRenderer |
 | **Timeline** | TimelinePlayer |

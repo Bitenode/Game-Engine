@@ -1730,7 +1730,7 @@ public partial class InspectorPanel : UserControl
         };
         SyncControlToProperty(go, nameof(GameObject.Layer), layerTb, () => layerTb.Text = go.Layer.ToString());
         var layerRow = InspectorLabeledRow("Layer (0–31)", layerTb);
-        ToolTip.SetTip(layerTb, "Each collider uses its GameObject’s layer. Combine with Physics.Raycast(..., layerMask) and CollisionLayerMask on Rigidbody / CharacterController.");
+        ToolTip.SetTip(layerTb, "Layer 0–31 (names in Settings → Physics Layers). Raycasts use layerMask; bodies also use the collision matrix (PhysicsLayers.GetCollide) plus CollisionLayerMask.");
         sp.Children.Add(layerRow);
         return sp;
     }

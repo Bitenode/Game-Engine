@@ -275,7 +275,7 @@ static class EditorGuideContent
                 "**CharacterController**: height, radius, step offset — pairs with **PlayerMovement** on flat worlds.",
                 "**Rigidbody** + **RigidbodyPlayer**: momentum, planet surface alignment, swim bands.",
                 "**TriggerVolume** (component) + trigger collider: built-in reactions (load scene, damage, enable object, publish channel).",
-                "Tags/Layers filter triggers (`TriggerVolume.LayerMask`, tag strings).",
+                "Tags/Layers filter triggers; Settings → Physics Layers names the matrix (`PhysicsLayers`).",
                 "Green gizmo wireframes in Scene View when **View ▾ → Gizmos** enabled.",
             ],
             [
@@ -767,25 +767,25 @@ static class EditorGuideContent
         new(true, "Networking",
             "UDP transport with networked identities, transform sync, and optional animator state. Designed for listen-server prototypes.",
             [
-                "NetworkIdentity assigns netId and ownership; spawn only objects with identity + relevant sync components.",
-                "NetworkTransform replicates position/rotation (tune send rate and interpolation).",
-                "NetworkManager is static — no Inspector component; call StartHost / Connect from your UI scripts.",
+                "NetworkIdentity: NetworkId, OwnerPeerId, InterestRadius, AlwaysReplicate.",
+                "NetworkInterest.EnableDistanceFilter / EnableLayerFilter for bandwidth; ServerTransferOwnership for possession.",
+                "NetworkManager is static — StartServer / StartClient from UI scripts (MainMenuController).",
             ],
             [
                 "Open Assets/Standard Assets/Scenes/Main Menu.scene — read MainMenuController for address/port UI and host vs join.",
                 "Server.scene demonstrates ServerHostController keeping a dedicated host process alive while clients join.",
                 "On the player prefab: NetworkIdentity + NetworkTransform (+ NetworkAnimator if animated). Local player often disables camera on remote peers.",
-                "Subscribe to connection events on NetworkManager partials before calling spawn APIs — order matters for first spawn.",
-                "Test with two Game View tabs is not supported — run editor host + built player, or two player builds on LAN.",
-                "Serialize only [Persist] gameplay fields you need across stop/start in editor; net state resets on Stop like everything else.",
+                "After StartServer, optionally call NetworkInterest.EnableDistanceFilter(150f) so far objects skip per-peer state.",
+                "ServerTransferOwnership(identity, peerId) when handing vehicles / pickups — clients get Ownership + reliable snapshot.",
+                "Test with editor host + built player (two Game Views are not supported).",
             ],
             "Xbox Live (XSAPI) runs only in the GDK native host — ship gameplay RPCs through the same NetworkManager patterns in Assets.dll.",
             [
                 "Missing NetworkIdentity on spawned object — clients never see it.",
-                "Testing UDP across internet without port forward — LAN works, WAN needs infrastructure.",
+                "Distance interest with no owned observer for a peer — filter fails open (sends everything) until a player spawns.",
             ],
             [
-                "Basics: Game View & Play",
+                "Basics: Game View & Play, Physics layers (Settings → Physics Layers)",
                 "Docs: 09 Scene & Project — networking section",
             ]),
 

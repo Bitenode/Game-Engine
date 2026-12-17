@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Runtime.Loader;
 using System.Text.Json;
+using Game_Engine.Core.Physics;
 
 namespace Game_Engine.Core
 {
@@ -127,6 +128,7 @@ namespace Game_Engine.Core
             SetupProject(TempRoot, cfg.ProductName);
             TryInstallInputBindings(cfg.DataDir, TempRoot);
             TryInstallRenderingSettings(cfg.DataDir, TempRoot);
+            TryInstallPhysicsLayers(cfg.DataDir, TempRoot);
 
             LastScriptError = null;
             var scriptsDll = Path.Combine(cfg.DataDir, "GameScripts.dll");
@@ -307,6 +309,29 @@ namespace Game_Engine.Core
             catch (Exception ex)
             {
                 Log.Warning($"[Player] Could not load rendering settings: {ex.Message}");
+            }
+        }
+
+        public static void TryInstallPhysicsLayers(string dataDir, string? projectRoot)
+        {
+            if (string.IsNullOrEmpty(projectRoot)) return;
+            var src = Path.Combine(dataDir, "ProjectSettings", PhysicsLayers.SettingsFileName);
+            if (!File.Exists(src)) return;
+            try
+            {
+                var dstDir = Path.Combine(projectRoot, "ProjectSettings");
+                var dst = Path.Combine(dstDir, PhysicsLayers.SettingsFileName);
+                if (!string.Equals(Path.GetFullPath(src), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
+                {
+                    Directory.CreateDirectory(dstDir);
+                    File.Copy(src, dst, overwrite: true);
+                }
+                PhysicsLayers.EnsureProjectHooks();
+                PhysicsLayers.TryLoadFromProject();
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Player] Could not load physics layers: {ex.Message}");
             }
         }
     }

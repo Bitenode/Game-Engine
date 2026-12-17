@@ -118,4 +118,28 @@ public sealed class SaveAndPhysicsTests : IDisposable
         var far = Physics.OverlapSphere(new SN.Vector3(100, 100, 100), 2f);
         Assert.DoesNotContain(box, far);
     }
+
+    [Fact]
+    public void PhysicsLayers_MatrixAndNames_RoundTripIgnoreAndMask()
+    {
+        PhysicsLayers.ResetToDefaults();
+        Assert.Equal("Player", PhysicsLayers.GetName(3));
+        Assert.Equal(3, PhysicsLayers.NameToLayer("Player"));
+        Assert.True(PhysicsLayers.GetCollide(0, 3));
+
+        PhysicsLayers.IgnoreLayerCollision(3, 8, ignore: true);
+        Assert.False(PhysicsLayers.GetCollide(3, 8));
+        Assert.False(PhysicsLayers.GetCollide(8, 3));
+
+        PhysicsLayers.SetCollide(3, 8, collide: true);
+        Assert.True(PhysicsLayers.GetCollide(3, 8));
+
+        int mask = PhysicsLayers.GetMask("Player", "Enemy");
+        Assert.True(PhysicsLayerMask.Includes(mask, 3));
+        Assert.True(PhysicsLayerMask.Includes(mask, 8));
+        Assert.False(PhysicsLayerMask.Includes(mask, 0));
+
+        Assert.False(PhysicsLayerMask.PassesCollision(-1, 2, 0)); // Ignore Raycast vs Default
+        Assert.True(PhysicsLayerMask.PassesCollision(-1, 0, 3));
+    }
 }

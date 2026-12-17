@@ -12,6 +12,12 @@ namespace Game_Engine.Core.Physics
     public static class Physics
     {
         /// <summary>
+        /// Recommended raycast mask: all layers except <c>Ignore Raycast</c> (layer 2).
+        /// Pass explicitly — the <c>layerMask: -1</c> default still means every layer.
+        /// </summary>
+        public static int DefaultRaycastLayers { get; set; } = unchecked((int)~(1 << 2));
+
+        /// <summary>
         /// Cast a ray and return true if any collider is hit.
         /// </summary>
         public static bool Raycast(SN.Vector3 origin, SN.Vector3 direction, float maxDistance = 1000f, int layerMask = -1,
