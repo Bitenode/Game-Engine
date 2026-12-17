@@ -136,6 +136,8 @@ namespace Game_Engine.Core.Networking
                     case NetMessageType.Spawn:
                     case NetMessageType.Despawn:
                     case NetMessageType.Ownership:
+                    case NetMessageType.Interest:
+                    case NetMessageType.HostMigration:
                         Log.Warning($"[Network] Ignoring {msgType} from peer {peer.PeerId} (server does not accept these from clients)");
                         return true;
                     case NetMessageType.SurfaceChunkData:
@@ -162,6 +164,12 @@ namespace Game_Engine.Core.Networking
                 && !ShouldDeferDisconnectDespawn(peer))
                 TryDespawnRuntimeObjectsOwnedBy(peer.PeerId);
             NetworkInterest.ClearPeerObserverPosition(peer.PeerId);
+            NetworkInterest.ClearPeerAoi(peer.PeerId);
+
+            // Client lost the server (peer 0) — optional host migration.
+            if (IsClient && peer.PeerId == 0)
+                NetworkHostMigration.HandleServerLost();
+
             OnPlayerDisconnected?.Invoke(peer, reason);
         }
 

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 
 namespace Game_Engine.Core.Networking
@@ -178,6 +179,25 @@ namespace Game_Engine.Core.Networking
         /// </summary>
         public double SimulatedIncomingPacketLossChance { get; set; }
 
+        /// <summary>Optional encrypt hook applied to application payloads before packing MSG_DATA (see <see cref="NetworkSecurity"/>).</summary>
+        public Func<byte[], byte[]?>? EncryptOutbound { get; set; }
+
+        /// <summary>Optional decrypt hook applied after unpacking MSG_DATA. Return null to drop.</summary>
+        public Func<byte[], byte[]?>? DecryptInbound { get; set; }
+
+        /// <summary>Optional connect auth token (16 bytes) appended to MSG_CONNECT when set.</summary>
+        public byte[]? ConnectAuthToken { get; set; }
+
+        /// <summary>When set on the server, validates inbound CONNECT tokens.</summary>
+        public Func<ReadOnlySpan<byte>, bool>? ValidateConnectToken { get; set; }
+
+        // ── Optional UDP relay tunnel (NAT assist) ──
+        IPEndPoint? _relayEndPoint;
+        string? _relaySession;
+        const byte RelayMsgJoin = 1;
+        const byte RelayMsgJoined = 2;
+        const byte RelayMsgForward = 3;
+
         /// <summary>
         /// Start as a server, listening on the specified port.
         /// </summary>
@@ -197,13 +217,26 @@ namespace Game_Engine.Core.Networking
         /// Start as a client and connect to a server.
         /// </summary>
         public void StartClient(string host, int port)
+            => StartClientCore(host, port, relayHost: null, relayPort: 0, relaySession: null);
+
+        /// <summary>
+        /// Connect through a <see cref="NetworkRelayServer"/> session (both peers must use the same session id).
+        /// Game packets are forwarded by the relay; <paramref name="host"/>/<paramref name="port"/> identify the logical server for peer 0 bookkeeping.
+        /// </summary>
+        public void StartClientViaRelay(string relayHost, int relayPort, string sessionId, string logicalHost = "0.0.0.0", int logicalPort = 7777)
+            => StartClientCore(logicalHost, logicalPort, relayHost, relayPort, sessionId);
+
+        void StartClientCore(string host, int port, string? relayHost, int relayPort, string? relaySession)
         {
             if (_running) return;
             _isServer = false;
             _udp = new UdpClient(0); // Bind to any available port
             _localPort = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
 
-            var serverEP = NormalizeEndPoint(new IPEndPoint(IPAddress.Parse(host), port));
+            IPAddress addr;
+            if (!IPAddress.TryParse(host, out addr!))
+                addr = IPAddress.Loopback;
+            var serverEP = NormalizeEndPoint(new IPEndPoint(addr, port));
             var peer = new NetworkPeer
             {
                 PeerId = 0, // Server is always peer 0 for clients
@@ -214,11 +247,56 @@ namespace Game_Engine.Core.Networking
             };
             _peers[0] = peer;
 
+            if (!string.IsNullOrWhiteSpace(relayHost) && !string.IsNullOrWhiteSpace(relaySession) && relayPort > 0)
+            {
+                if (!IPAddress.TryParse(relayHost, out var relayAddr))
+                    relayAddr = Dns.GetHostAddresses(relayHost)[0];
+                _relayEndPoint = NormalizeEndPoint(new IPEndPoint(relayAddr, relayPort));
+                _relaySession = relaySession.Trim();
+            }
+
             StartReceiveThread();
 
-            // Send connection request
-            SendRaw(serverEP, new[] { MSG_CONNECT });
-            Log.Info($"[Network] Client connecting to {host}:{port}...");
+            if (_relayEndPoint != null && _relaySession != null)
+            {
+                using var jms = new MemoryStream();
+                using var jbw = new BinaryWriter(jms, Encoding.UTF8);
+                jbw.Write(RelayMsgJoin);
+                jbw.Write(_relaySession);
+                SendRawDirect(_relayEndPoint, jms.ToArray());
+            }
+
+            // Send connection request (optional 16-byte auth token)
+            byte[] connectPkt;
+            if (ConnectAuthToken != null && ConnectAuthToken.Length >= 16)
+            {
+                connectPkt = new byte[1 + 16];
+                connectPkt[0] = MSG_CONNECT;
+                Buffer.BlockCopy(ConnectAuthToken, 0, connectPkt, 1, 16);
+            }
+            else
+                connectPkt = new[] { MSG_CONNECT };
+
+            SendRaw(serverEP, connectPkt);
+            Log.Info(_relayEndPoint != null
+                ? $"[Network] Client connecting via relay {_relayEndPoint} session '{_relaySession}'..."
+                : $"[Network] Client connecting to {host}:{port}...");
+        }
+
+        /// <summary>Server: also join a relay session so clients can reach this host through NAT.</summary>
+        public void JoinRelaySession(string relayHost, int relayPort, string sessionId)
+        {
+            if (_udp == null || string.IsNullOrWhiteSpace(sessionId)) return;
+            if (!IPAddress.TryParse(relayHost, out var relayAddr))
+                relayAddr = Dns.GetHostAddresses(relayHost)[0];
+            _relayEndPoint = NormalizeEndPoint(new IPEndPoint(relayAddr, relayPort));
+            _relaySession = sessionId.Trim();
+            using var jms = new MemoryStream();
+            using var jbw = new BinaryWriter(jms, Encoding.UTF8);
+            jbw.Write(RelayMsgJoin);
+            jbw.Write(_relaySession);
+            SendRawDirect(_relayEndPoint, jms.ToArray());
+            Log.Info($"[Network] Server joined relay {_relayEndPoint} session '{_relaySession}'.");
         }
 
         /// <summary>
@@ -289,6 +367,14 @@ namespace Game_Engine.Core.Networking
             if (!_peers.TryGetValue(peerId, out var peer) || peer.State != ConnectionState.Connected)
                 return;
 
+            byte[] payload = data ?? Array.Empty<byte>();
+            if (EncryptOutbound != null)
+            {
+                var enc = EncryptOutbound(payload);
+                if (enc == null) return;
+                payload = enc;
+            }
+
             uint seq;
             lock (_lock)
             {
@@ -301,7 +387,7 @@ namespace Game_Engine.Core.Networking
                 };
             }
 
-            var packet = BuildDataPacket(channel, delivery, seq, data);
+            var packet = BuildDataPacket(channel, delivery, seq, payload);
 
             if (delivery != DeliveryMode.Unreliable)
             {
@@ -428,6 +514,28 @@ namespace Game_Engine.Core.Networking
 
         private void ProcessPacket(byte[] data, IPEndPoint from)
         {
+            // Unwrap relay forward frames (payload is the original game datagram).
+            // Only when tunneled — RelayMsg* values collide with MSG_CONNECT_ACK / MSG_DATA.
+            if (_relayEndPoint != null && data.Length > 1)
+            {
+                if (data[0] == RelayMsgJoined)
+                    return;
+                if (data[0] == RelayMsgForward)
+                {
+                    try
+                    {
+                        using var ms = new MemoryStream(data, 1, data.Length - 1);
+                        using var br = new BinaryReader(ms, Encoding.UTF8);
+                        br.ReadString(); // session
+                        int len = br.ReadInt32();
+                        if (len < 1 || len > 64 * 1024) return;
+                        data = br.ReadBytes(len);
+                        from = _peers.TryGetValue(0, out var serverPeer) ? serverPeer.EndPoint : from;
+                    }
+                    catch { return; }
+                }
+            }
+
             byte type = data[0];
 
             // Refresh last-seen for any packet except a brand-new server-side connect handshake.
@@ -437,7 +545,7 @@ namespace Game_Engine.Core.Networking
             switch (type)
             {
                 case MSG_CONNECT:
-                    HandleConnect(from);
+                    HandleConnect(from, data);
                     break;
 
                 case MSG_CONNECT_ACK:
@@ -466,9 +574,19 @@ namespace Game_Engine.Core.Networking
             }
         }
 
-        private void HandleConnect(IPEndPoint from)
+        private void HandleConnect(IPEndPoint from, byte[] data)
         {
             if (!_isServer) return;
+
+            if (ValidateConnectToken != null)
+            {
+                ReadOnlySpan<byte> token = data.Length >= 17 ? data.AsSpan(1, 16) : ReadOnlySpan<byte>.Empty;
+                if (!ValidateConnectToken(token))
+                {
+                    Log.Warning($"[Network] Rejected CONNECT from {from} (auth token).");
+                    return;
+                }
+            }
 
             int peerId = _nextPeerId++;
             var ep = NormalizeEndPoint(from);
@@ -535,6 +653,13 @@ namespace Game_Engine.Core.Networking
                 ack[0] = MSG_ACK;
                 BitConverter.TryWriteBytes(ack.AsSpan(1, 4), seq);
                 SendRaw(from, ack);
+            }
+
+            if (DecryptInbound != null)
+            {
+                var dec = DecryptInbound(payload);
+                if (dec == null) return;
+                payload = dec;
             }
 
             var msg = new NetworkMessage(peerId, channel, payload, delivery);
@@ -842,6 +967,26 @@ namespace Game_Engine.Core.Networking
         }
 
         private void SendRaw(IPEndPoint target, byte[] data)
+        {
+            if (_relayEndPoint != null && !string.IsNullOrEmpty(_relaySession))
+            {
+                try
+                {
+                    using var ms = new MemoryStream();
+                    using var bw = new BinaryWriter(ms, Encoding.UTF8);
+                    bw.Write(RelayMsgForward);
+                    bw.Write(_relaySession);
+                    bw.Write(data.Length);
+                    bw.Write(data);
+                    SendRawDirect(_relayEndPoint, ms.ToArray());
+                }
+                catch { /* ignore */ }
+                return;
+            }
+            SendRawDirect(target, data);
+        }
+
+        private void SendRawDirect(IPEndPoint target, byte[] data)
         {
             try { _udp?.Send(data, data.Length, target); } catch { }
         }

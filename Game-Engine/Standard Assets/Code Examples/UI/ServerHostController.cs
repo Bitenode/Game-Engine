@@ -10,12 +10,11 @@ using Game_Engine.Core.SaveSystem;
 namespace Game_Engine.Core.Component.UI
 {
     /// <summary>
-    /// Host UI for a multiplayer game server — start/stop listening, optional game scene + save slot,
-    /// and a rolling log console (mirrors <see cref="Log"/> while active).
+    /// Host UI — start/stop via <see cref="NetworkJoinFlow"/>, optional LAN advertise, session ready,
+    /// reconnect grace, host migration, shared-secret security, and chat lines in the console.
     /// </summary>
     public sealed class ServerHostController : Behavior
     {
-        /// <summary>Applied after <see cref="SceneManager"/> finishes loading a game scene (when a save slot was requested).</summary>
         static int? _pendingSaveSlotAfterSceneLoad;
 
         [Persist] public int Port { get; set; } = 7777;
@@ -29,6 +28,28 @@ namespace Game_Engine.Core.Component.UI
         [Persist] public string ConsoleTextName { get; set; } = "Console Text";
 
         [Persist] public int MaxConsoleLines { get; set; } = 40;
+
+        /// <summary>Advertise this session on the LAN discovery port.</summary>
+        [Persist] public bool AdvertiseLan { get; set; } = true;
+
+        [Persist] public string LanGameName { get; set; } = "Game Server";
+
+        /// <summary>Require clients to call ready after loading the play scene.</summary>
+        [Persist] public bool RequireClientReady { get; set; }
+
+        /// <summary>Seconds to keep owned spawns after disconnect for reclaim (0 = off).</summary>
+        [Persist] public float ReconnectGraceSeconds { get; set; } = 30f;
+
+        /// <summary>Enable listen-server host migration roster broadcasts.</summary>
+        [Persist] public bool EnableHostMigration { get; set; }
+
+        /// <summary>Optional shared secret (<see cref="NetworkSecurity"/>).</summary>
+        [Persist] public string SharedSecret { get; set; } = "";
+
+        /// <summary>Enable distance interest + client visibility helpers when hosting.</summary>
+        [Persist] public bool EnableInterestFilter { get; set; }
+
+        [Persist] public float InterestRadius { get; set; } = 150f;
 
         static ServerHostController()
         {
@@ -46,6 +67,8 @@ namespace Game_Engine.Core.Component.UI
 
         private readonly List<string> _consoleLines = new();
         private EventHandler<LogItem>? _logHandler;
+        private LanDiscovery? _lan;
+        private Action<int, string>? _chatHandler;
 
         public override void Start()
         {
@@ -73,8 +96,11 @@ namespace Game_Engine.Core.Component.UI
 
             NetworkManager.OnPlayerConnected += OnPlayerConnected;
             NetworkManager.OnPlayerDisconnected += OnPlayerDisconnected;
+            NetworkManager.OnAllClientsReady += OnAllReady;
+            _chatHandler = (peer, msg) => AppendConsole($"[Chat P{peer}] {msg}");
+            NetworkChat.OnMessage += _chatHandler;
 
-            AppendConsole("[Server] Console ready. Set game scene name and/or save slot, then Start Server.");
+            AppendConsole("[Server] Console ready. Set game scene / save slot, then Start Server.");
 
             if (AutoStartOnPlay && !NetworkManager.IsActive)
                 TryStartServer();
@@ -84,6 +110,7 @@ namespace Game_Engine.Core.Component.UI
 
         public override void Update()
         {
+            _lan?.Update();
             if (_canvas == null) return;
 
             bool mouseIsDown = Input.Input.GetMouse(MouseButton.Left);
@@ -121,29 +148,58 @@ namespace Game_Engine.Core.Component.UI
         {
             NetworkManager.OnPlayerConnected -= OnPlayerConnected;
             NetworkManager.OnPlayerDisconnected -= OnPlayerDisconnected;
+            NetworkManager.OnAllClientsReady -= OnAllReady;
+            if (_chatHandler != null)
+                NetworkChat.OnMessage -= _chatHandler;
 
             if (_logHandler != null)
                 Log.Logged -= _logHandler;
 
+            StopLan();
             if (NetworkManager.IsServer)
-                NetworkManager.Stop();
+                NetworkJoinFlow.Leave();
         }
 
         private void TryStartServer()
         {
-            NetworkManager.StartServer(Port);
+            if (!string.IsNullOrWhiteSpace(SharedSecret))
+                NetworkSecurity.SharedSecret = SharedSecret.Trim();
+            else
+                NetworkSecurity.Clear();
+
+            NetworkManager.ReconnectGraceSeconds = Math.Max(0f, ReconnectGraceSeconds);
+            NetworkHostMigration.Enabled = EnableHostMigration;
+
+            if (EnableInterestFilter)
+            {
+                NetworkInterest.EnableDistanceFilter(InterestRadius);
+                NetworkInterest.EnableClientVisibility();
+                NetworkInterest.EnableAoiEnterLeave();
+            }
 
             var scene = _sceneInput?.Text?.Trim() ?? "";
             var slotStr = _saveSlotInput?.Text?.Trim() ?? "";
             int? slot = int.TryParse(slotStr, out var si) ? si : null;
 
+            NetworkJoinFlow.Host(Port, string.IsNullOrEmpty(scene) ? null : scene, RequireClientReady);
+
+            if (AdvertiseLan)
+            {
+                _lan ??= new LanDiscovery();
+                _lan.Advertise(
+                    string.IsNullOrWhiteSpace(LanGameName) ? "Game Server" : LanGameName.Trim(),
+                    Port,
+                    players: 1,
+                    maxPlayers: 8,
+                    scene: scene);
+            }
+
             if (!string.IsNullOrEmpty(scene))
             {
                 _pendingSaveSlotAfterSceneLoad = slot;
-                SceneManager.LoadScene(scene);
                 Log.Info(slot.HasValue
-                    ? $"[ServerHost] Game scene '{scene}' queued; will apply save slot {slot.Value} after load."
-                    : $"[ServerHost] Game scene '{scene}' queued (no save slot).");
+                    ? $"[ServerHost] Game scene '{scene}' via NetworkJoinFlow; save slot {slot.Value} after load."
+                    : $"[ServerHost] Game scene '{scene}' via NetworkJoinFlow.");
             }
             else if (slot.HasValue)
             {
@@ -170,18 +226,43 @@ namespace Game_Engine.Core.Component.UI
         private void TryStopServer()
         {
             _pendingSaveSlotAfterSceneLoad = null;
-            if (NetworkManager.IsActive)
-                NetworkManager.Stop();
+            StopLan();
+            NetworkInterest.Disable();
+            NetworkInterest.DisableClientVisibility();
+            NetworkHostMigration.Enabled = false;
+            NetworkJoinFlow.Leave();
+        }
+
+        void StopLan()
+        {
+            _lan?.Dispose();
+            _lan = null;
         }
 
         private void OnPlayerConnected(NetworkPeer peer)
         {
             Log.Info($"[Server] Peer {peer.PeerId} connected.");
+            if (_lan != null && AdvertiseLan && NetworkManager.IsServer)
+            {
+                int peers = NetworkManager.Transport?.Peers.Count ?? 1;
+                var scene = _sceneInput?.Text?.Trim() ?? NetworkManager.ExpectedSceneName;
+                _lan.Advertise(
+                    string.IsNullOrWhiteSpace(LanGameName) ? "Game Server" : LanGameName.Trim(),
+                    Port,
+                    players: Math.Max(1, peers),
+                    maxPlayers: 8,
+                    scene: scene);
+            }
         }
 
         private void OnPlayerDisconnected(NetworkPeer peer, string reason)
         {
             Log.Info($"[Server] Peer {peer.PeerId} disconnected ({reason}).");
+        }
+
+        private void OnAllReady()
+        {
+            Log.Success("[Server] All clients ready.");
         }
 
         private void AppendConsole(string line)
@@ -206,8 +287,11 @@ namespace Game_Engine.Core.Component.UI
 
             int peers = NetworkManager.Transport?.Peers.Count ?? 0;
             int listenPort = NetworkManager.Transport?.LocalPort ?? Port;
+            string extra = RequireClientReady ? " (awaiting ready)" : "";
+            if (AdvertiseLan) extra += " LAN";
+            if (NetworkSecurity.IsConfigured) extra += " sec";
             _statusText.Text = NetworkManager.IsServer
-                ? $"Listening on UDP {listenPort} - {peers} peer(s) connected."
+                ? $"Listening on UDP {listenPort} - {peers} peer(s){extra}."
                 : "Networking active (not server).";
         }
 

@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using Game_Engine.Core.Component;
 using Game_Engine.Core.Physics;
 using SN = System.Numerics;
@@ -17,8 +19,11 @@ namespace Game_Engine.Core.Networking
     {
         static readonly Dictionary<int, SN.Vector3> _peerObservers = new();
         static readonly HashSet<uint> _clientHiddenByInterest = new();
+        static readonly Dictionary<int, HashSet<uint>> _peerAoi = new();
         static bool _ownsFilter;
         static bool _clientVisibility;
+        static bool _aoiEnterLeave;
+        static float _aoiAccum;
 
         /// <summary>Default radius when an identity has <see cref="NetworkIdentity.InterestRadius"/> ≤ 0.</summary>
         public static float DefaultRadius { get; set; } = 150f;
@@ -34,19 +39,33 @@ namespace Game_Engine.Core.Networking
         public static bool ClientVisibilityEnabled => _clientVisibility;
 
         /// <summary>Clear observer overrides (called when networking stops via <see cref="Clear"/>).</summary>
+        /// <summary>
+        /// When true with an interest filter, server sends reliable Interest enter/leave packets
+        /// so clients can show/hide proxies without waiting for the next state sync.
+        /// </summary>
+        public static bool AoiEnterLeaveEnabled => _aoiEnterLeave;
+
         public static void Clear()
         {
             RestoreClientVisibility();
             _peerObservers.Clear();
+            _peerAoi.Clear();
             DefaultRadius = 150f;
             ReplicationLayerMask = -1;
             _clientVisibility = false;
+            _aoiEnterLeave = false;
+            _aoiAccum = 0f;
             if (_ownsFilter)
             {
                 NetworkManager.ShouldReplicateToPeer = null;
                 _ownsFilter = false;
             }
         }
+
+        public static void ClearPeerAoi(int peerId) => _peerAoi.Remove(peerId);
+
+        /// <summary>Enable server AOI enter/leave messages (call after <see cref="EnableDistanceFilter"/>).</summary>
+        public static void EnableAoiEnterLeave() => _aoiEnterLeave = true;
 
         /// <summary>Enable client-side hide of proxies outside the last interest-filtered state sync.</summary>
         public static void EnableClientVisibility() => _clientVisibility = true;
@@ -203,6 +222,100 @@ namespace Game_Engine.Core.Networking
             var go = identity.gameObject;
             if (go == null) return;
             go.Enabled = enabled;
+        }
+
+        /// <summary>Server: diff interest sets and send enter/leave (~4 Hz).</summary>
+        internal static void TickAoi(float dt)
+        {
+            if (!_aoiEnterLeave || !NetworkManager.IsServer) return;
+            var filter = NetworkManager.ShouldReplicateToPeer;
+            if (filter == null) return;
+            var transport = NetworkManager.Transport;
+            if (transport == null) return;
+
+            _aoiAccum += dt;
+            if (_aoiAccum < 0.25f) return;
+            _aoiAccum = 0f;
+
+            foreach (var peer in transport.Peers.Values)
+            {
+                if (peer.State != ConnectionState.Connected || peer.PeerId == 0) continue;
+                if (!_peerAoi.TryGetValue(peer.PeerId, out var prev))
+                {
+                    prev = new HashSet<uint>();
+                    _peerAoi[peer.PeerId] = prev;
+                }
+
+                var next = new HashSet<uint>();
+                foreach (var netId in NetworkManager.NetworkedObjects.Keys)
+                {
+                    try
+                    {
+                        if (filter(netId, peer.PeerId))
+                            next.Add(netId);
+                    }
+                    catch { /* ignore */ }
+                }
+
+                var entered = new List<uint>();
+                var left = new List<uint>();
+                foreach (var id in next)
+                    if (!prev.Contains(id)) entered.Add(id);
+                foreach (var id in prev)
+                    if (!next.Contains(id)) left.Add(id);
+
+                if (entered.Count > 0 || left.Count > 0)
+                    SendInterestDelta(peer.PeerId, entered, left);
+
+                _peerAoi[peer.PeerId] = next;
+            }
+        }
+
+        static void SendInterestDelta(int peerId, List<uint> entered, List<uint> left)
+        {
+            var transport = NetworkManager.Transport;
+            if (transport == null) return;
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms, Encoding.UTF8);
+            bw.Write((byte)11); // NetMessageType.Interest
+            bw.Write(entered.Count);
+            foreach (var id in entered) bw.Write(id);
+            bw.Write(left.Count);
+            foreach (var id in left) bw.Write(id);
+            transport.Send(peerId, ms.ToArray(), 1, DeliveryMode.ReliableOrdered);
+        }
+
+        internal static void HandleInterestWire(BinaryReader br)
+        {
+            try
+            {
+                int enterCount = br.ReadInt32();
+                var entered = new List<uint>(Math.Max(0, enterCount));
+                for (int i = 0; i < enterCount; i++)
+                    entered.Add(br.ReadUInt32());
+                int leaveCount = br.ReadInt32();
+                var left = new List<uint>(Math.Max(0, leaveCount));
+                for (int i = 0; i < leaveCount; i++)
+                    left.Add(br.ReadUInt32());
+
+                foreach (var id in left)
+                {
+                    if (!NetworkManager.NetworkedObjects.TryGetValue(id, out var identity)) continue;
+                    if (identity.AlwaysReplicate || identity.IsLocalPlayer) continue;
+                    if (_clientHiddenByInterest.Add(id))
+                        TrySetEnabled(identity, false);
+                }
+                foreach (var id in entered)
+                {
+                    if (!NetworkManager.NetworkedObjects.TryGetValue(id, out var identity)) continue;
+                    if (_clientHiddenByInterest.Remove(id))
+                        TrySetEnabled(identity, true);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[NetworkInterest] Interest wire: {ex.Message}");
+            }
         }
     }
 }

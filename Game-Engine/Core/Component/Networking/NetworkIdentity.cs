@@ -15,7 +15,10 @@ namespace Game_Engine.Core.Component
     [ComponentCategory("Networking")]
     public sealed class NetworkIdentity : Behavior
     {
-        /// <summary>1 = full float payload; 2 = quantized int16 (smaller bandwidth). Must match on server and clients.</summary>
+        /// <summary>
+        /// 1 = full floats; 2 = quantized int16; 3 = delta flags + floats (only changed channels).
+        /// Must match on server and clients.
+        /// </summary>
         public static byte StatePayloadFormatVersion { get; set; } = 1;
 
         /// <summary>
@@ -81,15 +84,45 @@ namespace Game_Engine.Core.Component
             using var bw = new BinaryWriter(ms);
 
             byte ver = StatePayloadFormatVersion;
-            if (ver != 1 && ver != 2) ver = 1;
+            if (ver != 1 && ver != 2 && ver != 3) ver = 1;
             bw.Write(ver);
 
             if (ver == 1)
                 SerializeStateV1(bw);
-            else
+            else if (ver == 2)
                 SerializeStateV2Quantized(bw);
+            else
+                SerializeStateV3Delta(bw);
 
             return ms.ToArray();
+        }
+
+        void SerializeStateV3Delta(BinaryWriter bw)
+        {
+            var t = Transform;
+            var nt = GetComponent<NetworkTransform>();
+            byte flags = nt?.ComputeDeltaFlags() ?? (byte)(1 | 2 | 4);
+            bw.Write(flags);
+            if ((flags & 1) != 0)
+            {
+                bw.Write((float)t.Position.X);
+                bw.Write((float)t.Position.Y);
+                bw.Write((float)t.Position.Z);
+            }
+            if ((flags & 2) != 0)
+            {
+                bw.Write((float)t.Rotation.X);
+                bw.Write((float)t.Rotation.Y);
+                bw.Write((float)t.Rotation.Z);
+            }
+            if ((flags & 4) != 0)
+            {
+                bw.Write((float)t.Scale.X);
+                bw.Write((float)t.Scale.Y);
+                bw.Write((float)t.Scale.Z);
+            }
+            if (nt != null)
+                nt.MarkSerialized(t.Position, t.Rotation, t.Scale);
         }
 
         void SerializeStateV1(BinaryWriter bw)
@@ -150,7 +183,9 @@ namespace Game_Engine.Core.Component
         /// </summary>
         public void DeserializeState(byte[] data)
         {
-            if (HasAuthority) return; // Don't overwrite our own state
+            var nt = GetComponent<NetworkTransform>();
+            bool predictOwner = HasAuthority && nt != null && nt.EnableClientPrediction && NetworkManager.IsClient;
+            if (HasAuthority && !predictOwner) return; // Don't overwrite our own state
 
             using var ms = new MemoryStream(data);
             using var br = new BinaryReader(ms);
@@ -159,9 +194,11 @@ namespace Game_Engine.Core.Component
             {
                 byte ver = br.ReadByte();
                 if (ver == 1)
-                    DeserializeV1(br);
+                    DeserializeV1(br, predictOwner);
                 else if (ver == 2)
-                    DeserializeV2(br);
+                    DeserializeV2(br, predictOwner);
+                else if (ver == 3)
+                    DeserializeV3(br, predictOwner);
                 else
                     Log.Warning($"[NetworkIdentity] Unknown state format {ver}");
             }
@@ -171,16 +208,16 @@ namespace Game_Engine.Core.Component
             }
         }
 
-        void DeserializeV1(BinaryReader br)
+        void DeserializeV1(BinaryReader br, bool predictOwner)
         {
             float px = br.ReadSingle(), py = br.ReadSingle(), pz = br.ReadSingle();
             float rx = br.ReadSingle(), ry = br.ReadSingle(), rz = br.ReadSingle();
             float sx = br.ReadSingle(), sy = br.ReadSingle(), sz = br.ReadSingle();
-            ApplyNetworkTransformOrDirect(px, py, pz, rx, ry, rz, sx, sy, sz);
+            ApplyNetworkTransformOrDirect(px, py, pz, rx, ry, rz, sx, sy, sz, predictOwner);
             ReadNetworkTransformTail(br);
         }
 
-        void DeserializeV2(BinaryReader br)
+        void DeserializeV2(BinaryReader br, bool predictOwner)
         {
             double px = ReadDequantized(br);
             double py = ReadDequantized(br);
@@ -191,27 +228,52 @@ namespace Game_Engine.Core.Component
             double sx = ReadDequantized(br);
             double sy = ReadDequantized(br);
             double sz = ReadDequantized(br);
-            ApplyNetworkTransformOrDirect(px, py, pz, rx, ry, rz, sx, sy, sz);
+            ApplyNetworkTransformOrDirect(px, py, pz, rx, ry, rz, sx, sy, sz, predictOwner);
             ReadNetworkTransformTail(br);
+        }
+
+        void DeserializeV3(BinaryReader br, bool predictOwner)
+        {
+            byte flags = br.ReadByte();
+            var t = Transform;
+            double px = t.Position.X, py = t.Position.Y, pz = t.Position.Z;
+            double rx = t.Rotation.X, ry = t.Rotation.Y, rz = t.Rotation.Z;
+            double sx = t.Scale.X, sy = t.Scale.Y, sz = t.Scale.Z;
+            if ((flags & 1) != 0)
+            {
+                px = br.ReadSingle(); py = br.ReadSingle(); pz = br.ReadSingle();
+            }
+            if ((flags & 2) != 0)
+            {
+                rx = br.ReadSingle(); ry = br.ReadSingle(); rz = br.ReadSingle();
+            }
+            if ((flags & 4) != 0)
+            {
+                sx = br.ReadSingle(); sy = br.ReadSingle(); sz = br.ReadSingle();
+            }
+            ApplyNetworkTransformOrDirect(px, py, pz, rx, ry, rz, sx, sy, sz, predictOwner);
         }
 
         static double ReadDequantized(BinaryReader br) => br.ReadInt16() / 1000.0;
 
-        void ApplyNetworkTransformOrDirect(double px, double py, double pz, double rx, double ry, double rz, double sx, double sy, double sz)
+        void ApplyNetworkTransformOrDirect(double px, double py, double pz, double rx, double ry, double rz, double sx, double sy, double sz, bool predictOwner)
         {
             var netTransform = GetComponent<NetworkTransform>();
-            if (netTransform != null)
+            var pos = new Vector3(px, py, pz);
+            var rot = new Vector3(rx, ry, rz);
+            var scale = new Vector3(sx, sy, sz);
+            if (predictOwner && netTransform != null)
             {
-                netTransform.SetTargetState(
-                    new Vector3(px, py, pz),
-                    new Vector3(rx, ry, rz),
-                    new Vector3(sx, sy, sz));
+                netTransform.ReconcileFromServer(pos, rot, scale);
+                return;
             }
+            if (netTransform != null)
+                netTransform.SetTargetState(pos, rot, scale);
             else
             {
-                Transform.Position = new Vector3(px, py, pz);
-                Transform.Rotation = new Vector3(rx, ry, rz);
-                Transform.Scale = new Vector3(sx, sy, sz);
+                Transform.Position = pos;
+                Transform.Rotation = rot;
+                Transform.Scale = scale;
             }
         }
 

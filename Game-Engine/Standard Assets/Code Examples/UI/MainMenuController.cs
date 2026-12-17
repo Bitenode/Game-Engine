@@ -7,10 +7,8 @@ using Game_Engine.Core.Networking;
 namespace Game_Engine.Core.Component.UI
 {
     /// <summary>
-    /// Controls main-menu navigation — switches between the main menu and settings panel,
-    /// loads a scene when Play is clicked, and connects as a multiplayer client when Join is clicked.
-    /// Uses the Input API directly for click detection and RectTransform hit testing.
-    /// Attach to the root Canvas GameObject.
+    /// Main-menu navigation — Play, Join (via <see cref="NetworkJoinFlow"/>), Settings, Quit.
+    /// Optional LAN browse uses the first discovered game when <see cref="PreferLanDiscovery"/> is set.
     /// </summary>
     public sealed class MainMenuController : Behavior
     {
@@ -23,16 +21,24 @@ namespace Game_Engine.Core.Component.UI
         [Persist] public string QuitButtonName { get; set; } = "Quit Button";
 
         /// <summary>
-        /// Play: load this scene immediately. Join: load after <see cref="NetworkManager.OnPlayerConnected"/> (handshake complete).
-        /// Example: <c>Game</c> → <c>Scenes/Game.scene</c>.
+        /// Play: load immediately. Join: passed to <see cref="NetworkJoinFlow.Join"/> (loads after connect + sends ready).
         /// </summary>
         [Persist] public string PlaySceneName { get; set; } = "";
 
-        /// <summary>Server hostname or IP for <see cref="NetworkManager.StartClient"/>.</summary>
         [Persist] public string JoinHost { get; set; } = "127.0.0.1";
-
-        /// <summary>Server port for Join.</summary>
         [Persist] public int JoinPort { get; set; } = 7777;
+
+        /// <summary>When true, Join prefers the first LAN advertisement (falls back to JoinHost/JoinPort).</summary>
+        [Persist] public bool PreferLanDiscovery { get; set; }
+
+        /// <summary>Optional shared secret for <see cref="NetworkSecurity"/> (must match server).</summary>
+        [Persist] public string JoinSharedSecret { get; set; } = "";
+
+        /// <summary>Optional reconnect token from a prior session (<see cref="NetworkManager.LocalReconnectToken"/>).</summary>
+        [Persist] public string ReconnectToken { get; set; } = "";
+
+        /// <summary>Send client-ready after the play scene loads (session handshake).</summary>
+        [Persist] public bool SendReadyAfterJoin { get; set; } = true;
 
         private GameObject? _mainMenuGroup;
         private GameObject? _settingsPanel;
@@ -44,7 +50,7 @@ namespace Game_Engine.Core.Component.UI
         private Canvas? _canvas;
         private bool _wasMouseDown;
         private bool _showingSettings;
-        private string? _joinPendingScene;
+        private LanDiscovery? _lan;
 
         public override void Start()
         {
@@ -70,28 +76,24 @@ namespace Game_Engine.Core.Component.UI
             _showingSettings = false;
             SetGroupVisible(_mainMenuGroup, true);
             SetGroupVisible(_settingsPanel, false);
+
+            if (PreferLanDiscovery)
+            {
+                _lan = new LanDiscovery();
+                _lan.Start();
+            }
         }
 
         public override void OnDestroy()
         {
-            NetworkManager.OnPlayerConnected -= OnJoinHandshakeComplete;
+            _lan?.Dispose();
+            _lan = null;
             base.OnDestroy();
-        }
-
-        /// <summary>After the client receives CONNECT_ACK, load the game scene so NetworkIdentity objects exist while the session is active.</summary>
-        void OnJoinHandshakeComplete(NetworkPeer _)
-        {
-            NetworkManager.OnPlayerConnected -= OnJoinHandshakeComplete;
-            if (string.IsNullOrWhiteSpace(_joinPendingScene))
-                return;
-            string name = _joinPendingScene.Trim();
-            _joinPendingScene = null;
-            SceneManager.LoadScene(name);
-            Log.Info($"[MainMenuController] Join: loading '{name}' after connect.");
         }
 
         public override void Update()
         {
+            _lan?.Update();
             if (_canvas == null) return;
 
             bool mouseIsDown = Input.Input.GetMouse(MouseButton.Left);
@@ -122,25 +124,7 @@ namespace Game_Engine.Core.Component.UI
 
                 if (_joinBtnRT != null && _joinBtnRT.ContainsScreenPoint(canvasPoint, in canvasRect))
                 {
-                    if (NetworkManager.IsActive)
-                    {
-                        Log.Warning("[MainMenuController] Join ignored — networking already active.");
-                        return;
-                    }
-
-                    string host = string.IsNullOrWhiteSpace(JoinHost) ? "127.0.0.1" : JoinHost.Trim();
-                    NetworkManager.OnPlayerConnected -= OnJoinHandshakeComplete;
-                    _joinPendingScene = null;
-
-                    if (!string.IsNullOrWhiteSpace(PlaySceneName))
-                    {
-                        _joinPendingScene = PlaySceneName.Trim();
-                        NetworkManager.OnPlayerConnected += OnJoinHandshakeComplete;
-                    }
-                    else
-                        Log.Warning("[MainMenuController] Join: set PlaySceneName to the gameplay scene (e.g. Game) so the client loads after connect.");
-
-                    NetworkManager.StartClient(host, JoinPort);
+                    TryJoin();
                     return;
                 }
 
@@ -170,6 +154,42 @@ namespace Game_Engine.Core.Component.UI
                     SetGroupVisible(_settingsPanel, false);
                 }
             }
+        }
+
+        void TryJoin()
+        {
+            if (NetworkManager.IsActive)
+            {
+                Log.Warning("[MainMenuController] Join ignored — networking already active.");
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(JoinSharedSecret))
+                NetworkSecurity.SharedSecret = JoinSharedSecret.Trim();
+
+            string host = string.IsNullOrWhiteSpace(JoinHost) ? "127.0.0.1" : JoinHost.Trim();
+            int port = JoinPort;
+            string? scene = string.IsNullOrWhiteSpace(PlaySceneName) ? null : PlaySceneName.Trim();
+
+            if (PreferLanDiscovery && _lan != null)
+            {
+                var games = _lan.Games;
+                if (games.Count > 0)
+                {
+                    var g = games[0];
+                    host = g.Host;
+                    port = g.Port;
+                    if (string.IsNullOrWhiteSpace(scene) && !string.IsNullOrWhiteSpace(g.Scene))
+                        scene = g.Scene;
+                    Log.Info($"[MainMenuController] LAN join → {g.Name} at {host}:{port}");
+                }
+                else
+                    Log.Warning("[MainMenuController] PreferLanDiscovery set but no LAN games found; using JoinHost/JoinPort.");
+            }
+
+            string? reclaim = string.IsNullOrWhiteSpace(ReconnectToken) ? null : ReconnectToken.Trim();
+            NetworkJoinFlow.Join(host, port, scene, SendReadyAfterJoin, reclaim);
+            Log.Info($"[MainMenuController] Join via NetworkJoinFlow → {host}:{port} scene='{scene}'.");
         }
 
         private static void SetGroupVisible(GameObject? go, bool visible)

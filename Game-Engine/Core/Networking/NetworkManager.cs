@@ -63,6 +63,7 @@ namespace Game_Engine.Core.Networking
         {
             if (IsActive) return;
             _transport = new NetworkTransport();
+            ApplySecurityToTransport(_transport);
             _transport.OnPeerConnected += OnTransportPeerConnected;
             _transport.OnPeerDisconnected += HandleTransportPeerDisconnected;
             _transport.OnDataReceived += HandleNetworkData;
@@ -78,6 +79,7 @@ namespace Game_Engine.Core.Networking
         {
             if (IsActive) return;
             _transport = new NetworkTransport();
+            ApplySecurityToTransport(_transport);
             _transport.OnPeerConnected += OnTransportPeerConnected;
             _transport.OnPeerDisconnected += HandleTransportPeerDisconnected;
             _transport.OnDataReceived += HandleNetworkData;
@@ -101,6 +103,7 @@ namespace Game_Engine.Core.Networking
             ResetSessionState();
             ResetSyncVarState();
             NetworkLagCompensation.Clear();
+            NetworkHostMigration.Reset();
             NetworkInterest.Clear();
             PlanetTerrain.ResetPlanetNetworkStatics();
             Log.Info("[NetworkManager] Network stopped.");
@@ -114,6 +117,9 @@ namespace Game_Engine.Core.Networking
             _transport?.Poll();
             TickSession();
             FlushDirtySyncVars();
+            NetworkHostMigration.Tick(Game_Engine.Core.Time.deltaTime);
+            if (IsServer)
+                NetworkInterest.TickAoi(Game_Engine.Core.Time.deltaTime);
 
             if (IsActive && !_loggedSharedWorldSnapshot && SceneService.Root.Count > 0)
             {
@@ -292,6 +298,18 @@ namespace Game_Engine.Core.Networking
                     if (IsServer && !TryConsumeInboundRate(peer.PeerId, false)) return;
                     HandleSyncVarsMessage(peer.PeerId, data, br);
                     break;
+                case NetMessageType.Interest:
+                    if (IsClient)
+                        HandleInterestMessage(br);
+                    break;
+                case NetMessageType.HostMigration:
+                    if (IsClient)
+                        HandleHostMigrationMessage(br);
+                    break;
+                case NetMessageType.Chat:
+                    if (IsServer && !TryConsumeInboundRate(peer.PeerId, false)) return;
+                    HandleChatMessage(peer.PeerId, br);
+                    break;
             }
         }
 
@@ -361,7 +379,10 @@ namespace Game_Engine.Core.Networking
             SurfaceChunkData = 7,
             Ownership = 8,
             Session = 9,
-            SyncVars = 10
+            SyncVars = 10,
+            Interest = 11,
+            HostMigration = 12,
+            Chat = 13
         }
     }
 }

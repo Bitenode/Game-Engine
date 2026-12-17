@@ -620,7 +620,9 @@ For multiplayer, you can either treat **terrain/planet files** as shared level d
 
 See [Components Reference — Networking components](03_Components_Reference.md#networking-components) for full property details.
 
-**Not included (build your own or extend):** matchmaking, **NAT traversal / relay / TURN**, end-to-end **encryption**, voice/chat channels, full **host migration / rollback** netcode — the engine exposes transport + `NetworkManager` (session ready, reconnect grace, spawn/despawn, **`NetworkInterest`** + client visibility, **`NetworkSyncVars`**, **`NetworkLagCompensation`**, **`LanDiscovery`**, **`NetworkJoinFlow`**, ownership, client input, rate limits) and the Inspector networking components.
+**Built-in (extend for production):** client prediction (`NetworkTransform.EnableClientPrediction`), state format **v3** deltas, AOI enter/leave (`NetworkInterest.EnableAoiEnterLeave`), **`NetworkSecurity`** shared-secret auth + AES-GCM payloads, **`NetworkRelayServer`** / `StartClientViaRelay` (host+1; set **`NetworkNat.PlatformRelayConnect`** for Steam/EOS), **`NetworkHostMigration`**, **`NetworkChat`** text (voice stub only — **`NetworkVoice`**).
+
+**Still not included:** matchmaking, full ICE/TURN, platform identity, production voice mixers, deterministic rollback.
 
 ---
 

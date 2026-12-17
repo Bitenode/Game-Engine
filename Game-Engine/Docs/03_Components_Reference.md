@@ -1541,6 +1541,10 @@ The **Add Component → Networking** submenu lists behaviors in `Core/Component/
 | `NetworkJoinFlow` | `Game_Engine.Core.Networking` | `Host` / `Join` / `Leave` — connect, load play scene, send ready, optional reconnect claim |
 | `LanDiscovery` | `Game_Engine.Core.Networking` | LAN UDP advertise / browse (default port 17777) |
 | `NetworkLagCompensation` | `Game_Engine.Core.Networking` | Server pose history for rewind hit checks |
+| `NetworkSecurity` | `Game_Engine.Core.Networking` | Shared-secret CONNECT auth + optional AES-GCM DATA encryption |
+| `NetworkRelayServer` / `NetworkNat` | `Game_Engine.Core.Networking` | Built-in UDP relay (host+1) + `PlatformRelayConnect` hook |
+| `NetworkHostMigration` | `Game_Engine.Core.Networking` | Listen-server roster + promote/reconnect on host loss |
+| `NetworkChat` / `NetworkVoice` | `Game_Engine.Core.Networking` | Text chat; voice stub only |
 
 ### Server host UI (Standard Assets)
 
@@ -1548,7 +1552,7 @@ The **Add Component → Networking** submenu lists behaviors in `Core/Component/
 |-------|------|
 | **ServerHostController** | `Standard Assets/Code Examples/UI/ServerHostController.cs` — Canvas UI: Start/Stop server, optional game scene name and save slot (`SceneManager` / `SaveManager`), rolling log lines via `Log.Logged`. |
 | **Server.scene** | `Standard Assets/UI/Server.scene` — example layout using that controller. |
-| **MainMenuController** | `Standard Assets/Code Examples/UI/MainMenuController.cs` — Play, **Join** (`StartClient`), Settings, Quit. **`PlaySceneName`**: optional gameplay scene loaded **after** `OnPlayerConnected` when using Join. **`JoinHost`** / **`JoinPort`**: client target (defaults `127.0.0.1` / `7777`). |
+| **MainMenuController** | `Standard Assets/Code Examples/UI/MainMenuController.cs` — Play, **Join** via **`NetworkJoinFlow`**, Settings, Quit. Optional **`PreferLanDiscovery`**, **`JoinSharedSecret`**, **`ReconnectToken`**, **`SendReadyAfterJoin`**. |
 | **Main Menu.scene** | `Standard Assets/UI/Main Menu.scene` — template menu scene (includes Join). Copy into your project’s `Scenes/` or open from Standard Assets after install. |
 
 A listen-only server with no replicated entities needs only `NetworkManager` and optionally `ServerHostController`. Put **NetworkIdentity** (and **NetworkTransform** / **NetworkAnimator** when needed) on GameObjects that must replicate to clients.
