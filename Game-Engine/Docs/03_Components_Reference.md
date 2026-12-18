@@ -1545,15 +1545,21 @@ The **Add Component → Networking** submenu lists behaviors in `Core/Component/
 | `NetworkRelayServer` / `NetworkNat` | `Game_Engine.Core.Networking` | Built-in UDP relay (host+1) + `PlatformRelayConnect` hook |
 | `NetworkHostMigration` | `Game_Engine.Core.Networking` | Listen-server roster + promote/reconnect on host loss |
 | `NetworkChat` / `NetworkVoice` | `Game_Engine.Core.Networking` | Text chat; voice stub only |
+| `NetworkServerAdmin` | `Game_Engine.Core.Networking` | Max players, kick, IP ban (`NetworkManager.KickPeer` / `BanPeer` / `MaxPlayers`) |
+| `DedicatedServerHost` | `Game_Engine.Core.Networking` | Headless host (`Engine.Player --dedicated`); stdin: status/kick/ban/say/quit |
 
 ### Server host UI (Standard Assets)
 
 | Asset | Path |
 |-------|------|
-| **ServerHostController** | `Standard Assets/Code Examples/UI/ServerHostController.cs` — Canvas UI: Start/Stop server, optional game scene name and save slot (`SceneManager` / `SaveManager`), rolling log lines via `Log.Logged`. |
+| **ServerHostController** | `Standard Assets/Code Examples/UI/ServerHostController.cs` — Canvas UI: Start/Stop server, optional game scene name and save slot (`SceneManager` / `SaveManager`), **`MaxPlayers`**, rolling log lines via `Log.Logged`. |
 | **Server.scene** | `Standard Assets/UI/Server.scene` — example layout using that controller. |
-| **MainMenuController** | `Standard Assets/Code Examples/UI/MainMenuController.cs` — Play, **Join** via **`NetworkJoinFlow`**, Settings, Quit. Optional **`PreferLanDiscovery`**, **`JoinSharedSecret`**, **`ReconnectToken`**, **`SendReadyAfterJoin`**. |
+| **MainMenuController** | `Standard Assets/Code Examples/UI/MainMenuController.cs` — Play, **Join** via **`NetworkJoinFlow`**, Settings, Quit. Optional **`PreferLanDiscovery`** + lobby list (`Lobby List` / prev/next), **`JoinSharedSecret`**, **`ReconnectToken`**, **`SendReadyAfterJoin`**. |
 | **Main Menu.scene** | `Standard Assets/UI/Main Menu.scene` — template menu scene (includes Join). Copy into your project’s `Scenes/` or open from Standard Assets after install. |
+| **DedicatedServerBootstrap** | `Standard Assets/Code Examples/Networking/DedicatedServerBootstrap.cs` — auto-host without Server Host UI. Prefab: `Prefabs/Networking/DedicatedServer.prefab`. |
+| **NetworkPlayerSpawner** | `Standard Assets/Code Examples/Networking/NetworkPlayerSpawner.cs` — spawn owned player prefabs on connect/ready. Prefab: `Prefabs/Networking/NetworkPlayerSpawner.prefab` (uses `NetworkPlayer.prefab`). |
+| **NetworkChatHud** | `Standard Assets/Code Examples/Networking/NetworkChatHud.cs` — chat log + input → **`NetworkChat`**. Prefab: `Prefabs/Networking/NetworkChatHud.prefab`. |
+| **NetworkedHealth** | `Standard Assets/Code Examples/Networking/NetworkedHealth.cs` — server HP via **`NetworkSyncVars`** (on `NetworkPlayer.prefab`). |
 
 A listen-only server with no replicated entities needs only `NetworkManager` and optionally `ServerHostController`. Put **NetworkIdentity** (and **NetworkTransform** / **NetworkAnimator** when needed) on GameObjects that must replicate to clients.
 

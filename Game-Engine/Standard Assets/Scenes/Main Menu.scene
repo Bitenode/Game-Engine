@@ -168,6 +168,13 @@
             "PlaySceneName": "test 5",
             "JoinHost": "127.0.0.1",
             "JoinPort": 7777,
+            "PreferLanDiscovery": true,
+            "LobbyListTextName": "Lobby List",
+            "LobbyPrevButtonName": "Lobby Prev Button",
+            "LobbyNextButtonName": "Lobby Next Button",
+            "JoinSharedSecret": "",
+            "ReconnectToken": "",
+            "SendReadyAfterJoin": true,
             "Enabled": true,
             "LogLifecycle": false
           }
@@ -585,8 +592,302 @@
                     {
                       "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
                       "properties": {
-                        "Text": "JOIN GAME",
+                        "Text": "JOIN / LAN",
                         "FontSize": 26,
+                        "FontPath": null,
+                        "Alignment": 1,
+                        "WordWrap": false,
+                        "LineSpacing": 1,
+                        "Raycastable": false,
+                        "Color": "#FFFFFFFF",
+                        "Opacity": 1,
+                        "Enabled": true,
+                        "LogLifecycle": false
+                      }
+                    }
+                  ],
+                  "children": [],
+                  "prefabId": null,
+                  "prefabPath": null
+                }
+              ],
+              "prefabId": null,
+              "prefabPath": null
+            },
+            {
+              "name": "Lobby List",
+              "transform": {
+                "localPosition": [0, 0, 0],
+                "localRotationEuler": [0, 0, 0],
+                "localScale": [1, 1, 1]
+              },
+              "behaviors": [
+                {
+                  "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "AnchorMinX": 0.5,
+                    "AnchorMinY": 0.5,
+                    "AnchorMaxX": 0.5,
+                    "AnchorMaxY": 0.5,
+                    "PivotX": 0,
+                    "PivotY": 0.5,
+                    "AnchoredPositionX": 200,
+                    "AnchoredPositionY": 20,
+                    "SizeDeltaX": 440,
+                    "SizeDeltaY": 200,
+                    "Rotation2D": 0,
+                    "ScaleX": 1,
+                    "ScaleY": 1,
+                    "Enabled": true,
+                    "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIPanel, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "Raycastable": false,
+                    "Color": "#C8141C28",
+                    "Opacity": 1,
+                    "Focusable": false,
+                    "OpacityTransitionSpeed": 0,
+                    "OpacityTargetEnabled": false,
+                    "OpacityTarget": 1,
+                    "Enabled": true,
+                    "LogLifecycle": false,
+                    "SpritePath": null
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "Text": "LAN: searching…",
+                    "FontSize": 16,
+                    "FontPath": null,
+                    "Alignment": 0,
+                    "WordWrap": true,
+                    "LineSpacing": 1.15,
+                    "Raycastable": false,
+                    "Color": "#FFE8ECF0",
+                    "Opacity": 1,
+                    "Focusable": false,
+                    "OpacityTransitionSpeed": 0,
+                    "OpacityTargetEnabled": false,
+                    "OpacityTarget": 1,
+                    "Enabled": true,
+                    "LogLifecycle": false
+                  }
+                }
+              ],
+              "children": [],
+              "prefabId": null,
+              "prefabPath": null
+            },
+            {
+              "name": "Lobby Prev Button",
+              "transform": {
+                "localPosition": [0, 0, 0],
+                "localRotationEuler": [0, 0, 0],
+                "localScale": [1, 1, 1]
+              },
+              "behaviors": [
+                {
+                  "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "AnchorMinX": 0.5,
+                    "AnchorMinY": 0.5,
+                    "AnchorMaxX": 0.5,
+                    "AnchorMaxY": 0.5,
+                    "PivotX": 0,
+                    "PivotY": 0.5,
+                    "AnchoredPositionX": 200,
+                    "AnchoredPositionY": -100,
+                    "SizeDeltaX": 140,
+                    "SizeDeltaY": 40,
+                    "Rotation2D": 0,
+                    "ScaleX": 1,
+                    "ScaleY": 1,
+                    "Enabled": true,
+                    "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIImage, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "SpritePath": null,
+                    "ImageType": 0,
+                    "FillAmount": 1,
+                    "PreserveAspect": false,
+                    "Raycastable": true,
+                    "Color": "#FF2A5CAA",
+                    "Opacity": 1,
+                    "Enabled": true,
+                    "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIButton, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "Interactable": true,
+                    "NormalColor": "#FF2A5CAA",
+                    "HighlightedColor": "#FF3A7CDA",
+                    "PressedColor": "#FF1A3C7A",
+                    "DisabledColor": "#FF505050",
+                    "FadeDuration": 0.1,
+                    "Raycastable": true,
+                    "Color": "#FFFFFFFF",
+                    "Opacity": 1,
+                    "Enabled": true,
+                    "LogLifecycle": false
+                  }
+                }
+              ],
+              "children": [
+                {
+                  "name": "Lobby Prev Label",
+                  "transform": {
+                    "localPosition": [0, 0, 0],
+                    "localRotationEuler": [0, 0, 0],
+                    "localScale": [1, 1, 1]
+                  },
+                  "behaviors": [
+                    {
+                      "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "AnchorMinX": 0,
+                        "AnchorMinY": 0,
+                        "AnchorMaxX": 1,
+                        "AnchorMaxY": 1,
+                        "PivotX": 0.5,
+                        "PivotY": 0.5,
+                        "AnchoredPositionX": 0,
+                        "AnchoredPositionY": 0,
+                        "SizeDeltaX": 0,
+                        "SizeDeltaY": 0,
+                        "Rotation2D": 0,
+                        "ScaleX": 1,
+                        "ScaleY": 1,
+                        "Enabled": true,
+                        "LogLifecycle": false
+                      }
+                    },
+                    {
+                      "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "Text": "PREV",
+                        "FontSize": 18,
+                        "FontPath": null,
+                        "Alignment": 1,
+                        "WordWrap": false,
+                        "LineSpacing": 1,
+                        "Raycastable": false,
+                        "Color": "#FFFFFFFF",
+                        "Opacity": 1,
+                        "Enabled": true,
+                        "LogLifecycle": false
+                      }
+                    }
+                  ],
+                  "children": [],
+                  "prefabId": null,
+                  "prefabPath": null
+                }
+              ],
+              "prefabId": null,
+              "prefabPath": null
+            },
+            {
+              "name": "Lobby Next Button",
+              "transform": {
+                "localPosition": [0, 0, 0],
+                "localRotationEuler": [0, 0, 0],
+                "localScale": [1, 1, 1]
+              },
+              "behaviors": [
+                {
+                  "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "AnchorMinX": 0.5,
+                    "AnchorMinY": 0.5,
+                    "AnchorMaxX": 0.5,
+                    "AnchorMaxY": 0.5,
+                    "PivotX": 0,
+                    "PivotY": 0.5,
+                    "AnchoredPositionX": 350,
+                    "AnchoredPositionY": -100,
+                    "SizeDeltaX": 140,
+                    "SizeDeltaY": 40,
+                    "Rotation2D": 0,
+                    "ScaleX": 1,
+                    "ScaleY": 1,
+                    "Enabled": true,
+                    "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIImage, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "SpritePath": null,
+                    "ImageType": 0,
+                    "FillAmount": 1,
+                    "PreserveAspect": false,
+                    "Raycastable": true,
+                    "Color": "#FF2A5CAA",
+                    "Opacity": 1,
+                    "Enabled": true,
+                    "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIButton, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "Interactable": true,
+                    "NormalColor": "#FF2A5CAA",
+                    "HighlightedColor": "#FF3A7CDA",
+                    "PressedColor": "#FF1A3C7A",
+                    "DisabledColor": "#FF505050",
+                    "FadeDuration": 0.1,
+                    "Raycastable": true,
+                    "Color": "#FFFFFFFF",
+                    "Opacity": 1,
+                    "Enabled": true,
+                    "LogLifecycle": false
+                  }
+                }
+              ],
+              "children": [
+                {
+                  "name": "Lobby Next Label",
+                  "transform": {
+                    "localPosition": [0, 0, 0],
+                    "localRotationEuler": [0, 0, 0],
+                    "localScale": [1, 1, 1]
+                  },
+                  "behaviors": [
+                    {
+                      "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "AnchorMinX": 0,
+                        "AnchorMinY": 0,
+                        "AnchorMaxX": 1,
+                        "AnchorMaxY": 1,
+                        "PivotX": 0.5,
+                        "PivotY": 0.5,
+                        "AnchoredPositionX": 0,
+                        "AnchoredPositionY": 0,
+                        "SizeDeltaX": 0,
+                        "SizeDeltaY": 0,
+                        "Rotation2D": 0,
+                        "ScaleX": 1,
+                        "ScaleY": 1,
+                        "Enabled": true,
+                        "LogLifecycle": false
+                      }
+                    },
+                    {
+                      "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "Text": "NEXT",
+                        "FontSize": 18,
                         "FontPath": null,
                         "Alignment": 1,
                         "WordWrap": false,
@@ -637,7 +938,7 @@
                     "PivotX": 0.5,
                     "PivotY": 0.5,
                     "AnchoredPositionX": 0,
-                    "AnchoredPositionY": -52,
+                    "AnchoredPositionY": -100,
                     "SizeDeltaX": 320,
                     "SizeDeltaY": 56,
                     "Rotation2D": 0,
@@ -774,7 +1075,7 @@
                     "PivotX": 0.5,
                     "PivotY": 0.5,
                     "AnchoredPositionX": 0,
-                    "AnchoredPositionY": -122,
+                    "AnchoredPositionY": -170,
                     "SizeDeltaX": 320,
                     "SizeDeltaY": 56,
                     "Rotation2D": 0,

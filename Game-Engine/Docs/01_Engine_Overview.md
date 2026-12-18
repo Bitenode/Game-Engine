@@ -228,6 +228,8 @@ Game-Engine/
 │   │   ├── NetworkLagCompensation.cs  # Server pose history for rewind checks
 │   │   ├── NetworkInterest.cs         # Distance/layer interest + client visibility
 │   │   ├── NetworkTransport.cs        # Low-level UDP transport layer
+│   │   ├── NetworkServerAdmin.cs      # Max players, kick, IP ban
+│   │   ├── DedicatedServerHost.cs     # Headless --dedicated host loop
 │   │   ├── NetworkGameplayRules.cs    # IsAuthoritativePeer, IsRemoteProxy, IsLocallyControlledPlayer
 │   │   └── NetworkWorldDiagnostics.cs # Terrain/planet asset fingerprint log for multiplayer
 │   ├── Audio/                   # Audio subsystems
@@ -289,7 +291,7 @@ Game-Engine/
 │   │   ├── Steel PBR.shader    # Cook-Torrance PBR shader
 │   │   └── *.shadergraph       # Pre-built shader graph assets
 │   ├── Scenes/                  # Main Menu, Server lobby templates
-│   ├── Prefabs/                 # Drop-in prefabs (UI/Hotbar.prefab)
+│   ├── Prefabs/                 # Drop-in prefabs (UI/Hotbar, Networking/*)
 │   └── Code Examples/           # Extension code samples (UI, gameplay, planet tools)
 ├── Program.cs                   # Application entry point
 ├── MainWindow.axaml(.cs)        # Main editor window with menus

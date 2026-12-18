@@ -1,7 +1,9 @@
 using Avalonia;
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using Game_Engine.Core;
+using Game_Engine.Core.Networking;
 using Game_Engine.Core.Rendering.GPU;
 
 namespace Game_Engine;
@@ -20,6 +22,14 @@ internal static class Program
             FileLogger.Start(logsDir, "player");
         }
         catch { }
+
+        var dedicated = DedicatedServerHost.TryParseArgs(args);
+        if (dedicated != null)
+        {
+            TryAllocConsole();
+            Environment.ExitCode = DedicatedServerHost.Run(dedicated);
+            return;
+        }
 
         // Locate build.json: either passed as arg or next to the executable in Data/
         string? buildJson = null;
@@ -70,4 +80,14 @@ internal static class Program
                      .UsePlatformDetect()
                      .WithInterFont()
                      .LogToTrace();
+
+    /// <summary>WinExe hosts often have no console; allocate one for dedicated-server stdin commands.</summary>
+    static void TryAllocConsole()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try { AllocConsole(); } catch { }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AllocConsole();
 }

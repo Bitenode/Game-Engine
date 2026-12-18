@@ -191,6 +191,14 @@ namespace Game_Engine.Core.Networking
         /// <summary>When set on the server, validates inbound CONNECT tokens.</summary>
         public Func<ReadOnlySpan<byte>, bool>? ValidateConnectToken { get; set; }
 
+        /// <summary>
+        /// Server: max simultaneous client peers (0 = unlimited). Does not count the listen peer itself.
+        /// </summary>
+        public int MaxPlayers { get; set; }
+
+        /// <summary>Server: when set, return true to reject CONNECT from this endpoint (ban / allow-list).</summary>
+        public Func<IPEndPoint, bool>? ShouldRejectConnect { get; set; }
+
         // ── Optional UDP relay tunnel (NAT assist) ──
         IPEndPoint? _relayEndPoint;
         string? _relaySession;
@@ -588,8 +596,29 @@ namespace Game_Engine.Core.Networking
                 }
             }
 
-            int peerId = _nextPeerId++;
             var ep = NormalizeEndPoint(from);
+            if (ShouldRejectConnect != null && ShouldRejectConnect(ep))
+            {
+                Log.Warning($"[Network] Rejected CONNECT from {from} (policy).");
+                return;
+            }
+
+            if (MaxPlayers > 0)
+            {
+                int connected = 0;
+                foreach (var p in _peers.Values)
+                {
+                    if (p.State == ConnectionState.Connected)
+                        connected++;
+                }
+                if (connected >= MaxPlayers)
+                {
+                    Log.Warning($"[Network] Rejected CONNECT from {from} (server full, {MaxPlayers} max).");
+                    return;
+                }
+            }
+
+            int peerId = _nextPeerId++;
             var peer = new NetworkPeer
             {
                 PeerId = peerId,

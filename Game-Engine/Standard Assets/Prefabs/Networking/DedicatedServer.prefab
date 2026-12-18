@@ -1,0 +1,6 @@
+﻿{
+    "Name":  "DedicatedServer",
+    "FilePath":  "Standard Assets/Prefabs/Networking/DedicatedServer.prefab",
+    "SerializedData":  "{\"name\":\"DedicatedServer\",\"children\":[],\"prefabPath\":null,\"behaviors\":[{\"properties\":{\"PlaySceneName\":\"\",\"DespawnOwnedOnDisconnect\":true,\"ReconnectGraceSeconds\":30,\"EnableHostMigration\":false,\"RequireClientReady\":false,\"LanGameName\":\"Game Server\",\"InterestRadius\":150,\"EnableInterestFilter\":false,\"AdvertiseLan\":true,\"Port\":7777,\"Enabled\":true,\"AutoStartOnPlay\":true,\"SharedSecret\":\"\",\"LogLifecycle\":false,\"MaxPlayers\":8},\"type\":\"Game_Engine.Core.Component.DedicatedServerBootstrap, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null\"}],\"prefabId\":null,\"transform\":{\"localScale\":[1,1,1],\"localRotationEuler\":[0,0,0],\"localPosition\":[0,0,0]}}",
+    "PrefabId":  "c4e8f1a29b3d4e5f8a7b6c5d4e3f2a10"
+}

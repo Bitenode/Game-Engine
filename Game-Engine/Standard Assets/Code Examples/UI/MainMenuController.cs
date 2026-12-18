@@ -1,6 +1,10 @@
 #nullable enable
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Text;
+using Game_Engine.Core;
 using Game_Engine.Core.Input;
 using Game_Engine.Core.Networking;
 
@@ -8,7 +12,7 @@ namespace Game_Engine.Core.Component.UI
 {
     /// <summary>
     /// Main-menu navigation — Play, Join (via <see cref="NetworkJoinFlow"/>), Settings, Quit.
-    /// Optional LAN browse uses the first discovered game when <see cref="PreferLanDiscovery"/> is set.
+    /// Optional LAN lobby list (<see cref="PreferLanDiscovery"/>) with next/prev selection.
     /// </summary>
     public sealed class MainMenuController : Behavior
     {
@@ -28,8 +32,14 @@ namespace Game_Engine.Core.Component.UI
         [Persist] public string JoinHost { get; set; } = "127.0.0.1";
         [Persist] public int JoinPort { get; set; } = 7777;
 
-        /// <summary>When true, Join prefers the first LAN advertisement (falls back to JoinHost/JoinPort).</summary>
+        /// <summary>When true, browse LAN games and Join uses the selected lobby entry (falls back to JoinHost/JoinPort).</summary>
         [Persist] public bool PreferLanDiscovery { get; set; }
+
+        /// <summary>Optional UIText showing the LAN lobby list (enable <see cref="PreferLanDiscovery"/>).</summary>
+        [Persist] public string LobbyListTextName { get; set; } = "Lobby List";
+
+        [Persist] public string LobbyPrevButtonName { get; set; } = "Lobby Prev Button";
+        [Persist] public string LobbyNextButtonName { get; set; } = "Lobby Next Button";
 
         /// <summary>Optional shared secret for <see cref="NetworkSecurity"/> (must match server).</summary>
         [Persist] public string JoinSharedSecret { get; set; } = "";
@@ -47,10 +57,15 @@ namespace Game_Engine.Core.Component.UI
         private RectTransform? _playBtnRT;
         private RectTransform? _joinBtnRT;
         private RectTransform? _quitBtnRT;
+        private RectTransform? _lobbyPrevRT;
+        private RectTransform? _lobbyNextRT;
+        private UIText? _lobbyListText;
         private Canvas? _canvas;
         private bool _wasMouseDown;
         private bool _showingSettings;
         private LanDiscovery? _lan;
+        private int _lobbyIndex;
+        private float _lobbyRefreshAccum;
 
         public override void Start()
         {
@@ -66,12 +81,18 @@ namespace Game_Engine.Core.Component.UI
             var playBtnGO = FindChild(root, PlayButtonName);
             var joinBtnGO = FindChild(root, JoinButtonName);
             var quitBtnGO = FindChild(root, QuitButtonName);
+            var lobbyPrevGO = FindChild(root, LobbyPrevButtonName);
+            var lobbyNextGO = FindChild(root, LobbyNextButtonName);
+            var lobbyListGO = FindChild(root, LobbyListTextName);
 
             _settingsBtnRT = settingsBtnGO?.Behaviors.OfType<RectTransform>().FirstOrDefault();
             _backBtnRT = backBtnGO?.Behaviors.OfType<RectTransform>().FirstOrDefault();
             _playBtnRT = playBtnGO?.Behaviors.OfType<RectTransform>().FirstOrDefault();
             _joinBtnRT = joinBtnGO?.Behaviors.OfType<RectTransform>().FirstOrDefault();
             _quitBtnRT = quitBtnGO?.Behaviors.OfType<RectTransform>().FirstOrDefault();
+            _lobbyPrevRT = lobbyPrevGO?.Behaviors.OfType<RectTransform>().FirstOrDefault();
+            _lobbyNextRT = lobbyNextGO?.Behaviors.OfType<RectTransform>().FirstOrDefault();
+            _lobbyListText = lobbyListGO?.Behaviors.OfType<UIText>().FirstOrDefault();
 
             _showingSettings = false;
             SetGroupVisible(_mainMenuGroup, true);
@@ -81,6 +102,7 @@ namespace Game_Engine.Core.Component.UI
             {
                 _lan = new LanDiscovery();
                 _lan.Start();
+                RefreshLobbyList(force: true);
             }
         }
 
@@ -94,6 +116,16 @@ namespace Game_Engine.Core.Component.UI
         public override void Update()
         {
             _lan?.Update();
+            if (PreferLanDiscovery && _lan != null)
+            {
+                _lobbyRefreshAccum += Time.deltaTime;
+                if (_lobbyRefreshAccum >= 0.5f)
+                {
+                    _lobbyRefreshAccum = 0f;
+                    RefreshLobbyList(force: false);
+                }
+            }
+
             if (_canvas == null) return;
 
             bool mouseIsDown = Input.Input.GetMouse(MouseButton.Left);
@@ -113,6 +145,19 @@ namespace Game_Engine.Core.Component.UI
 
             if (!_showingSettings)
             {
+                if (_lobbyPrevRT != null && _lobbyPrevRT.ContainsScreenPoint(canvasPoint, in canvasRect))
+                {
+                    _lobbyIndex--;
+                    RefreshLobbyList(force: true);
+                    return;
+                }
+                if (_lobbyNextRT != null && _lobbyNextRT.ContainsScreenPoint(canvasPoint, in canvasRect))
+                {
+                    _lobbyIndex++;
+                    RefreshLobbyList(force: true);
+                    return;
+                }
+
                 if (_playBtnRT != null && _playBtnRT.ContainsScreenPoint(canvasPoint, in canvasRect))
                 {
                     if (!string.IsNullOrWhiteSpace(PlaySceneName))
@@ -156,6 +201,33 @@ namespace Game_Engine.Core.Component.UI
             }
         }
 
+        void RefreshLobbyList(bool force)
+        {
+            if (_lobbyListText == null || _lan == null) return;
+            IReadOnlyList<LanGameInfo> games = _lan.Games;
+            if (games.Count == 0)
+            {
+                _lobbyIndex = 0;
+                _lobbyListText.Text = "LAN: (no games found)";
+                return;
+            }
+
+            if (_lobbyIndex < 0) _lobbyIndex = games.Count - 1;
+            if (_lobbyIndex >= games.Count) _lobbyIndex = 0;
+
+            var sb = new StringBuilder();
+            sb.AppendLine($"LAN lobbies ({games.Count}) — Join uses [*]:");
+            for (int i = 0; i < games.Count; i++)
+            {
+                var g = games[i];
+                string mark = i == _lobbyIndex ? "[*]" : "[ ]";
+                sb.AppendLine($"{mark} {g.Name}  {g.Host}:{g.Port}  {g.Players}/{g.MaxPlayers}  {g.Scene}");
+            }
+            string text = sb.ToString().TrimEnd();
+            if (force || !string.Equals(_lobbyListText.Text, text, StringComparison.Ordinal))
+                _lobbyListText.Text = text;
+        }
+
         void TryJoin()
         {
             if (NetworkManager.IsActive)
@@ -176,7 +248,9 @@ namespace Game_Engine.Core.Component.UI
                 var games = _lan.Games;
                 if (games.Count > 0)
                 {
-                    var g = games[0];
+                    if (_lobbyIndex < 0 || _lobbyIndex >= games.Count)
+                        _lobbyIndex = 0;
+                    var g = games[_lobbyIndex];
                     host = g.Host;
                     port = g.Port;
                     if (string.IsNullOrWhiteSpace(scene) && !string.IsNullOrWhiteSpace(g.Scene))

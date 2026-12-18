@@ -580,7 +580,31 @@ Standalone **Engine.Player** calls **`NetworkManager.Stop()`** when the game win
 
 ### Headless / dedicated server
 
-Use the same contract as editor play: call **`NetworkManager.StartServer`**, run your simulation loop, and invoke **`NetworkManager.Update()`** every frame (e.g. from **Engine.Player**’s **`PlayerView.TickUpdate`** pattern, or a minimal host process without Avalonia UI). Load the same gameplay scene and assets as clients; no separate “headless” binary is required beyond a normal build that does not open the editor.
+**CLI (Engine.Player):** pass **`--dedicated`** (alias **`--server`**) to skip Avalonia/OpenGL and run **`DedicatedServerHost`**:
+
+```text
+Engine.Player.exe --dedicated --port 7777 --scene Game --max-players 8 --secret mypass Data/build.json
+```
+
+| Flag | Meaning |
+|------|---------|
+| `--port` | UDP listen port (default 7777) |
+| `--scene` | Gameplay scene name (loads via `NetworkJoinFlow.Host` when not already loaded) |
+| `--secret` | Shared secret for **`NetworkSecurity`** |
+| `--max-players` | Cap client peers (**`NetworkServerAdmin.MaxPlayers`**, 0 = unlimited) |
+| `--ready` | Require client ready handshake |
+| `--grace` | Reconnect grace seconds |
+| `--no-lan` | Disable LAN advertise |
+| `--lan-name` | LAN discovery display name |
+| `--interest` | Enable distance interest at this radius |
+| `--migrate` | Enable host-migration roster |
+| `--tick` | Simulation tick Hz (default 60) |
+
+Stdin commands while running: **`status`**, **`kick <peerId>`**, **`ban <peerId>`**, **`say <text>`**, **`quit`**.
+
+**Code path:** same contract as editor play — **`NetworkManager.StartServer`**, simulation loop, **`NetworkManager.Update()`** each tick ( **`PlayerSimulation`** does this). **`DedicatedServerBootstrap`** (Standard Assets) auto-hosts from a scene without the Server Host UI.
+
+**Admin:** **`NetworkServerAdmin`** / **`NetworkManager.MaxPlayers`**, **`KickPeer`**, **`BanPeer`**, IP ban list (CONNECT rejected when full or banned).
 
 ### Networking components (Inspector)
 | Component | Purpose |
@@ -611,16 +635,26 @@ Set **`PlaySceneName`** to the **same** gameplay scene file name (without `.scen
 
 For multiplayer, you can either treat **terrain/planet files** as shared level data (same files on every peer) **or** use **server streaming** (`StreamSurfaceFromServerWhenClient` / `StreamTilesFromServerWhenClient`) so only the host generates procedural surfaces. Use **network components** for objects that move or change at runtime. After connecting, check the log for **`[NetworkWorld]`** fingerprint lines — when streaming, the client log notes **`streamSurface=1`** / **`streamTiles=1`** for components that rely on the server.
 
-### Standard Assets — server lobby
+### Standard Assets — server lobby & multiplayer samples
 
 | Asset | Description |
 |-------|-------------|
 | `Standard Assets/UI/Server.scene` | Example server UI scene |
-| `Standard Assets/Code Examples/UI/ServerHostController.cs` | Starts/stops `NetworkManager`, optional `SceneManager` / save slot, log console |
+| `Standard Assets/Scenes/Main Menu.scene` | Menu template with Join/LAN lobby list + prev/next (`PreferLanDiscovery` on) |
+| `Standard Assets/Code Examples/UI/ServerHostController.cs` | Starts/stops `NetworkManager`, optional scene / save slot, LAN, max players, log console |
+| `Standard Assets/Code Examples/UI/MainMenuController.cs` | Play / Join / LAN lobby list (`Lobby List` + prev/next) via `LanDiscovery` |
+| `Standard Assets/Code Examples/Networking/DedicatedServerBootstrap.cs` | Drop-on-scene auto-host (no Server Host canvas) |
+| `Standard Assets/Code Examples/Networking/NetworkPlayerSpawner.cs` | Server spawns owned player prefabs on connect/ready |
+| `Standard Assets/Code Examples/Networking/NetworkChatHud.cs` | Chat log + input wired to `NetworkChat` |
+| `Standard Assets/Code Examples/Networking/NetworkedHealth.cs` | Server HP via `NetworkSyncVars` (`hp` / `maxHp`) |
+| `Standard Assets/Prefabs/Networking/DedicatedServer.prefab` | Bootstrap host (drag into gameplay/server scene) |
+| `Standard Assets/Prefabs/Networking/NetworkPlayerSpawner.prefab` | Spawner wired to `NetworkPlayer.prefab` |
+| `Standard Assets/Prefabs/Networking/NetworkPlayer.prefab` | Spawn avatar (no `NetworkIdentity` — added by `ServerSpawn`) |
+| `Standard Assets/Prefabs/Networking/NetworkChatHud.prefab` | Overlay chat canvas + input |
 
 See [Components Reference — Networking components](03_Components_Reference.md#networking-components) for full property details.
 
-**Built-in (extend for production):** client prediction (`NetworkTransform.EnableClientPrediction`), state format **v3** deltas, AOI enter/leave (`NetworkInterest.EnableAoiEnterLeave`), **`NetworkSecurity`** shared-secret auth + AES-GCM payloads, **`NetworkRelayServer`** / `StartClientViaRelay` (host+1; set **`NetworkNat.PlatformRelayConnect`** for Steam/EOS), **`NetworkHostMigration`**, **`NetworkChat`** text (voice stub only — **`NetworkVoice`**).
+**Built-in (extend for production):** client prediction (`NetworkTransform.EnableClientPrediction`), state format **v3** deltas, AOI enter/leave (`NetworkInterest.EnableAoiEnterLeave`), **`NetworkSecurity`** shared-secret auth + AES-GCM payloads, **`NetworkRelayServer`** / `StartClientViaRelay` (host+1; set **`NetworkNat.PlatformRelayConnect`** for Steam/EOS), **`NetworkHostMigration`**, **`NetworkChat`** text (voice stub only — **`NetworkVoice`**), **`DedicatedServerHost`** / **`--dedicated`**, **`NetworkServerAdmin`** kick/ban/max players.
 
 **Still not included:** matchmaking, full ICE/TURN, platform identity, production voice mixers, deterministic rollback.
 

@@ -18,6 +18,7 @@ namespace Game_Engine.Core.Component.UI
         static int? _pendingSaveSlotAfterSceneLoad;
 
         [Persist] public int Port { get; set; } = 7777;
+        [Persist] public int MaxPlayers { get; set; } = 8;
         [Persist] public bool AutoStartOnPlay { get; set; }
 
         [Persist] public string StartButtonName { get; set; } = "Start Server Button";
@@ -185,6 +186,7 @@ namespace Game_Engine.Core.Component.UI
                 NetworkSecurity.Clear();
 
             NetworkManager.ReconnectGraceSeconds = Math.Max(0f, ReconnectGraceSeconds);
+            NetworkManager.MaxPlayers = Math.Max(0, MaxPlayers);
             NetworkHostMigration.Enabled = EnableHostMigration;
 
             if (EnableInterestFilter)
@@ -207,7 +209,7 @@ namespace Game_Engine.Core.Component.UI
                     string.IsNullOrWhiteSpace(LanGameName) ? "Game Server" : LanGameName.Trim(),
                     Port,
                     players: 1,
-                    maxPlayers: 8,
+                    maxPlayers: MaxPlayers > 0 ? MaxPlayers : 8,
                     scene: scene);
             }
 
@@ -267,7 +269,7 @@ namespace Game_Engine.Core.Component.UI
                     string.IsNullOrWhiteSpace(LanGameName) ? "Game Server" : LanGameName.Trim(),
                     Port,
                     players: Math.Max(1, peers),
-                    maxPlayers: 8,
+                    maxPlayers: MaxPlayers > 0 ? MaxPlayers : 8,
                     scene: scene);
             }
         }

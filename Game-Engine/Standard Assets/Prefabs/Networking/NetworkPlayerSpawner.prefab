@@ -1,0 +1,6 @@
+﻿{
+    "Name":  "NetworkPlayerSpawner",
+    "FilePath":  "Standard Assets/Prefabs/Networking/NetworkPlayerSpawner.prefab",
+    "SerializedData":  "{\"name\":\"NetworkPlayerSpawner\",\"children\":[],\"prefabPath\":null,\"behaviors\":[{\"properties\":{\"LogLifecycle\":false,\"PrefabAssetPath\":\"Assets/Standard Assets/Prefabs/Networking/NetworkPlayer.prefab\",\"PrefabKey\":\"player\",\"SpawnOnReady\":false,\"DespawnOnDisconnect\":true,\"SpawnSpacing\":2,\"SpawnOnConnect\":true,\"Enabled\":true,\"SpawnOrigin\":[0,1,0],\"RegisterDefaultFactory\":true},\"type\":\"Game_Engine.Core.Component.NetworkPlayerSpawner, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null\"}],\"prefabId\":null,\"transform\":{\"localScale\":[1,1,1],\"localRotationEuler\":[0,0,0],\"localPosition\":[0,0,0]}}",
+    "PrefabId":  "d5f9a2b30c4e5f6a9b8c7d6e5f4a3b21"
+}

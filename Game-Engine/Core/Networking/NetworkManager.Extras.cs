@@ -70,6 +70,27 @@ namespace Game_Engine.Core.Networking
                 transport.ConnectAuthToken = NetworkSecurity.AuthToken;
                 transport.ValidateConnectToken = NetworkSecurity.ValidateConnectToken;
             }
+            NetworkServerAdmin.AttachTo(transport);
+        }
+
+        /// <summary>Server: disconnect a peer (see <see cref="NetworkServerAdmin.Kick"/>).</summary>
+        public static bool KickPeer(int peerId, string reason = "Kicked")
+            => NetworkServerAdmin.Kick(peerId, reason);
+
+        /// <summary>Server: ban peer address and disconnect (see <see cref="NetworkServerAdmin.BanAndKick"/>).</summary>
+        public static bool BanPeer(int peerId, string reason = "Banned")
+            => NetworkServerAdmin.BanAndKick(peerId, reason);
+
+        /// <summary>Max client peers (0 = unlimited). Prefer setting before <see cref="StartServer"/>.</summary>
+        public static int MaxPlayers
+        {
+            get => NetworkServerAdmin.MaxPlayers;
+            set
+            {
+                NetworkServerAdmin.MaxPlayers = Math.Max(0, value);
+                if (_transport != null)
+                    _transport.MaxPlayers = NetworkServerAdmin.MaxPlayers;
+            }
         }
 
         /// <summary>Server: broadcast peer id + endpoint roster for host migration.</summary>
