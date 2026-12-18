@@ -2,6 +2,7 @@
 using System;
 using Game_Engine.Core;
 using Game_Engine.Core.Component;
+using Game_Engine.Core.Component.UI;
 using Game_Engine.Core.Input;
 using Game_Engine.Core.Physics;
 using SN = System.Numerics;
@@ -22,7 +23,7 @@ public sealed class InteractRay : Behavior
     {
         CurrentTarget = null;
         CurrentTargetObject = null;
-        if (GameplayPause.IsPaused) return;
+        if (GameplayPause.IsPaused || UIInputField.AnyFocused) return;
 
         var cam = CameraService.MainOrFirst();
         if (cam?.gameObject == null) return;

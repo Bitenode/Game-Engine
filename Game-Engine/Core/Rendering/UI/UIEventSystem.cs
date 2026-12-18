@@ -68,6 +68,8 @@ namespace Game_Engine.Core.Rendering.UI
                     break;
             }
 
+            hit = RetargetInputField(hit);
+
             // ── Hover events ──
             if (hit != _hoveredElement)
             {
@@ -140,6 +142,58 @@ namespace Game_Engine.Core.Rendering.UI
             if (go == null) return null;
 
             return RaycastHierarchy(go, point, in canvasRect);
+        }
+
+        /// <summary>
+        /// Focus the input field under the pointer immediately (mouse-down), without waiting for click-up.
+        /// Quick clicks were missed when press and release both landed between game ticks.
+        /// </summary>
+        public static bool TryFocusInput(float viewportWidth, float viewportHeight)
+        {
+            var mousePos = Input.Input.MousePosition;
+            var canvasMousePos = new Vector2(mousePos.X, viewportHeight - mousePos.Y);
+            UIElement? hit = null;
+
+            var canvases = Canvas.All
+                .Where(c => c.IsActiveAndEnabled && c.RenderMode == CanvasRenderMode.ScreenSpaceOverlay)
+                .OrderByDescending(c => c.SortOrder)
+                .ToList();
+
+            foreach (var canvas in canvases)
+            {
+                var canvasRect = canvas.GetCanvasRect(viewportWidth, viewportHeight);
+                float scale = canvas.GetScaleFactor(viewportWidth, viewportHeight);
+                var canvasPoint = new Vector2(canvasMousePos.X / scale, canvasMousePos.Y / scale);
+                hit = RaycastCanvas(canvas, canvasPoint, in canvasRect);
+                if (hit != null) break;
+            }
+
+            hit = RetargetInputField(hit);
+            if (hit is UIInputField field && !field.ReadOnly)
+            {
+                field.Focus();
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// A click on a label/text drawn inside an input box must focus the field, not the child.
+        /// </summary>
+        static UIElement? RetargetInputField(UIElement? hit)
+        {
+            if (hit == null || hit is UIInputField) return hit;
+            var go = hit.gameObject;
+            while (go != null)
+            {
+                foreach (var b in go.Behaviors)
+                {
+                    if (b is UIInputField field && field.IsActiveAndEnabled)
+                        return field;
+                }
+                go = go.Parent;
+            }
+            return hit;
         }
 
         private static UIElement? RaycastHierarchy(GameObject go, Vector2 point, in RectTransform.Rect canvasRect)

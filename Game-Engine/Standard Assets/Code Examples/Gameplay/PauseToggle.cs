@@ -1,6 +1,7 @@
 #nullable enable
 using Game_Engine.Core;
 using Game_Engine.Core.Component;
+using Game_Engine.Core.Component.UI;
 using Game_Engine.Core.Input;
 
 /// <summary>
@@ -16,6 +17,7 @@ public sealed class PauseToggle : Behavior
 
     public override void Update()
     {
+        if (UIInputField.AnyFocused) return;
         bool hit = Input.GetKeyDown(FallbackKey);
         if (!hit && !string.IsNullOrWhiteSpace(PauseAction))
             hit = Input.GetActionDown(PauseAction);

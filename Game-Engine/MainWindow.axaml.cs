@@ -447,6 +447,11 @@ public partial class MainWindow : Window
 
     private bool FocusInMainWindowTextEntry()
     {
+        // In-game UIInputField (Server Host scene name, etc.) while Game View is playing.
+        if (Game_Engine.Views.GameView.IsAnyViewPlaying
+            && Game_Engine.Core.Component.UI.UIInputField.AnyFocused)
+            return true;
+
         var top = TopLevel.GetTopLevel(this);
         if (top?.FocusManager?.GetFocusedElement() is not Control el)
             return false;
@@ -761,6 +766,19 @@ public partial class MainWindow : Window
 
     private void OnEditorShortcutKeyDown(object? sender, KeyEventArgs e)
     {
+        // In-game text fields (Server Host scene name, etc.) must win over editor hotkeys.
+        // Tunnel runs before Scene View, which otherwise eats F/L/X/Y/Z and Backspace.
+        if (Game_Engine.Views.GameView.IsAnyViewPlaying
+            && Game_Engine.Core.Component.UI.UIInputField.AnyFocused)
+        {
+            bool shiftKey = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+            var code = KeyMap.FromAvalonia(e.Key);
+            Input.FeedKeyDown(code);
+            Input.PushFieldEdit(code, shiftKey);
+            e.Handled = true;
+            return;
+        }
+
         var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
 

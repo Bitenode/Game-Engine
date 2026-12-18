@@ -134,13 +134,32 @@ namespace Game_Engine.Core.Component.UI
 
         // ── Pointer events ──
 
+        public override void OnPointerDown()
+        {
+            if (ReadOnly) return;
+            Focus();
+        }
+
         public override void OnPointerClick()
         {
             if (ReadOnly) return;
+            Focus();
+        }
+
+        /// <summary>Capture keyboard until Escape, Enter, or a click outside.</summary>
+        public void Focus()
+        {
+            if (ReadOnly) return;
+            for (int i = 0; i < s_instances.Count; i++)
+            {
+                var other = s_instances[i];
+                if (!ReferenceEquals(other, this))
+                    other._isFocused = false;
+            }
             _isFocused = true;
             _cursorBlinkTimer = 0f;
             _cursorVisible = true;
-            _cursorPos = _text.Length; // place cursor at end on click
+            _cursorPos = _text.Length;
         }
 
         // ── Keyboard input (called from Update when focused) ──
@@ -148,6 +167,9 @@ namespace Game_Engine.Core.Component.UI
         public override void Update()
         {
             if (!_isFocused) return;
+
+            // Keep gameplay/world actions from treating typed keys as movement / binds.
+            Input.Input.WorldInputEnabled = false;
 
             // Cursor blink
             _cursorBlinkTimer += Core.Time.deltaTime;
@@ -171,6 +193,31 @@ namespace Game_Engine.Core.Component.UI
                 catch (Exception ex) { Log.Error(ex, "UIInputField.OnEndEdit"); }
                 return;
             }
+
+            // Editor hotkeys often swallow GetKeyDown. Chars queued from the window tunnel win.
+            bool fromQueue = false;
+            while (Input.Input.ConsumeFieldBackspace())
+            {
+                fromQueue = true;
+                if (_cursorPos > 0 && _text.Length > 0)
+                {
+                    Text = _text.Remove(_cursorPos - 1, 1);
+                    _cursorPos--;
+                }
+            }
+            while (Input.Input.ConsumeFieldDelete())
+            {
+                fromQueue = true;
+                if (_cursorPos < _text.Length)
+                    Text = _text.Remove(_cursorPos, 1);
+            }
+            while (Input.Input.TryDequeueFieldChar(out char queued))
+            {
+                fromQueue = true;
+                TryInsertChar(queued);
+            }
+            if (fromQueue)
+                return;
 
             if (Input.Input.GetKeyDown(Input.KeyCode.Backspace))
             {

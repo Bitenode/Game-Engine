@@ -57,6 +57,9 @@ namespace Game_Engine.Core.Input
         // ------------ Internal state ------------
         static readonly HashSet<KeyCode> sHeldKeys = new HashSet<KeyCode>();
         static readonly HashSet<KeyCode> sDownKeys = new HashSet<KeyCode>();
+        static readonly Queue<char> sEditChars = new();
+        static int sEditBackspaces;
+        static int sEditDeletes;
         static readonly HashSet<KeyCode> sUpKeys = new HashSet<KeyCode>();
         static readonly HashSet<KeyCode> sHardwareHeld = new HashSet<KeyCode>();
 
@@ -200,6 +203,9 @@ namespace Game_Engine.Core.Input
 
             // Axes will compute lazily on first GetAxis per frame.
             sAxesUpdatedInFrame = -1;
+
+            // UIInputField (and menus) set this false while typing; restore each frame.
+            WorldInputEnabled = true;
         }
 
         
@@ -221,6 +227,7 @@ namespace Game_Engine.Core.Input
             PlayViewportCaptureActive = false;
             WorldInputEnabled = true;
             PointerLock = false;
+            DiscardFieldEdits();
             foreach (var kv in sAxes) kv.Value.Value = 0f;
         }
 
@@ -230,8 +237,77 @@ namespace Game_Engine.Core.Input
             if (key == KeyCode.None) return;
             if (!sHeldKeys.Contains(key)) sDownKeys.Add(key);
             sHeldKeys.Add(key);
-          //  if (key == KeyCode.Space)
-           //     Debug.WriteLine($"[Input] FeedKeyDown Space  held={(sHeldKeys.Contains(key))} downEdge={(sDownKeys.Contains(key))}");
+        }
+
+        /// <summary>
+        /// Queue a character or editing key for <c>UIInputField</c>.
+        /// Survives <see cref="NewFrame"/> so editor hotkeys cannot drop the key before Update.
+        /// </summary>
+        static int sLastFieldEditTick;
+        static KeyCode sLastFieldEditKey;
+
+        public static void PushFieldEdit(KeyCode key, bool shift)
+        {
+            // Window tunnel and the focused control can both see one key. Keep a single insert.
+            int now = Environment.TickCount;
+            if (key == sLastFieldEditKey && now == sLastFieldEditTick) return;
+            sLastFieldEditTick = now;
+            sLastFieldEditKey = key;
+
+            if (key == KeyCode.Backspace) { sEditBackspaces++; return; }
+            if (key == KeyCode.Delete) { sEditDeletes++; return; }
+            char? ch = FieldChar(key, shift);
+            if (ch.HasValue) sEditChars.Enqueue(ch.Value);
+        }
+
+        public static bool TryDequeueFieldChar(out char ch)
+        {
+            if (sEditChars.Count == 0) { ch = '\0'; return false; }
+            ch = sEditChars.Dequeue();
+            return true;
+        }
+
+        public static bool ConsumeFieldBackspace()
+        {
+            if (sEditBackspaces <= 0) return false;
+            sEditBackspaces--;
+            return true;
+        }
+
+        public static bool ConsumeFieldDelete()
+        {
+            if (sEditDeletes <= 0) return false;
+            sEditDeletes--;
+            return true;
+        }
+
+        /// <summary>Drop queued typing when no field is focused (stale keys must not insert later).</summary>
+        public static void DiscardFieldEdits()
+        {
+            sEditChars.Clear();
+            sEditBackspaces = 0;
+            sEditDeletes = 0;
+        }
+
+        static char? FieldChar(KeyCode key, bool shift)
+        {
+            if (key >= KeyCode.A && key <= KeyCode.Z)
+            {
+                int i = key - KeyCode.A;
+                return (char)((shift ? 'A' : 'a') + i);
+            }
+            if (key >= KeyCode.D0 && key <= KeyCode.D9)
+                return (char)('0' + (key - KeyCode.D0));
+            if (key >= KeyCode.NumPad0 && key <= KeyCode.NumPad9)
+                return (char)('0' + (key - KeyCode.NumPad0));
+            return key switch
+            {
+                KeyCode.Space => ' ',
+                KeyCode.OemPeriod or KeyCode.Decimal => '.',
+                KeyCode.OemComma => ',',
+                KeyCode.OemMinus or KeyCode.Subtract => shift ? '_' : '-',
+                _ => null
+            };
         }
 
         public static void FeedKeyUp(KeyCode key)

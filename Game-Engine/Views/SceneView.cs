@@ -20,6 +20,7 @@ using System.Text.Json;
 using Avalonia.Threading;
 using static Game_Engine.Core.TransformUtil;
 using Game_Engine.Core.Component;
+using Game_Engine.Core.Component.UI;
 using Game_Engine.Core.Input;
 using Game_Engine.Views.Inspector;
 using Silk.NET.OpenGL;
@@ -2275,6 +2276,18 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     {
         base.OnKeyDown(e);
 
+        // Play-mode world UI text fields (e.g. ServerHost scene name) capture keys in-engine.
+        // Scene View often still has Avalonia focus, so editor hotkeys (F/L/X/Y/Z, Backspace)
+        // must not run or early-return before FeedKeyDown.
+        if (GameView.IsAnyViewPlaying && UIInputField.AnyFocused)
+        {
+            var code = KeyMap.FromAvalonia(e.Key);
+            Input.FeedKeyDown(code);
+            Input.PushFieldEdit(code, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+            e.Handled = true;
+            return;
+        }
+
         // Digit keys are gameplay (hotbar, weapons) while playing — don't steal 1–5 for camera bookmarks.
         if (TryGetBookmarkSlot(e.Key, out var slot) && !GameView.IsAnyViewPlaying)
         {
@@ -2497,7 +2510,11 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     {
         base.OnKeyUp(e);
         if (GameView.IsAnyViewPlaying)
+        {
             Input.FeedKeyUp(KeyMap.FromAvalonia(e.Key));
+            if (UIInputField.AnyFocused)
+                e.Handled = true;
+        }
         else if (HandleFlyKeyUp(e.Key)) e.Handled = true;
     }
 

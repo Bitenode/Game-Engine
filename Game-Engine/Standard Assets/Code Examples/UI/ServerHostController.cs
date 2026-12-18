@@ -63,6 +63,8 @@ namespace Game_Engine.Core.Component.UI
         private UIText? _consoleText;
         private UIInputField? _sceneInput;
         private UIInputField? _saveSlotInput;
+        private RectTransform? _sceneRt;
+        private RectTransform? _slotRt;
         private bool _wasMouseDown;
 
         private readonly List<string> _consoleLines = new();
@@ -90,6 +92,8 @@ namespace Game_Engine.Core.Component.UI
             _consoleText = consoleGo?.Behaviors.OfType<UIText>().FirstOrDefault();
             _sceneInput = sceneGo?.Behaviors.OfType<UIInputField>().FirstOrDefault();
             _saveSlotInput = slotGo?.Behaviors.OfType<UIInputField>().FirstOrDefault();
+            _sceneRt = sceneGo?.Behaviors.OfType<RectTransform>().FirstOrDefault();
+            _slotRt = slotGo?.Behaviors.OfType<RectTransform>().FirstOrDefault();
 
             _logHandler = (_, item) => AppendConsole(item.ToString());
             Log.Logged += _logHandler;
@@ -128,6 +132,19 @@ namespace Game_Engine.Core.Component.UI
             float scale = _canvas.GetScaleFactor(vp.X, vp.Y);
             var mousePos = Input.Input.MousePosition;
             var canvasPoint = new Vector2(mousePos.X / scale, (vp.Y - mousePos.Y) / scale);
+
+            // Focus the text boxes directly. A child label can steal the UI raycast,
+            // which left the field unfocused so editor hotkeys ate letters and Backspace.
+            if (_sceneInput != null && _sceneRt != null && _sceneRt.ContainsScreenPoint(canvasPoint, in canvasRect))
+            {
+                _sceneInput.Focus();
+                return;
+            }
+            if (_saveSlotInput != null && _slotRt != null && _slotRt.ContainsScreenPoint(canvasPoint, in canvasRect))
+            {
+                _saveSlotInput.Focus();
+                return;
+            }
 
             if (_startRt != null && _startRt.ContainsScreenPoint(canvasPoint, in canvasRect))
             {

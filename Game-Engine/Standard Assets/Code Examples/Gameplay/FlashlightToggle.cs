@@ -2,6 +2,7 @@
 using System.Linq;
 using Game_Engine.Core;
 using Game_Engine.Core.Component;
+using Game_Engine.Core.Component.UI;
 using Game_Engine.Core.Input;
 
 /// <summary>Toggles a Light (self or named child) on an input action.</summary>
@@ -24,7 +25,7 @@ public sealed class FlashlightToggle : Behavior
 
     public override void Update()
     {
-        if (GameplayPause.IsPaused) return;
+        if (GameplayPause.IsPaused || UIInputField.AnyFocused) return;
         bool hit = Input.GetKeyDown(FallbackKey);
         if (!hit && !string.IsNullOrWhiteSpace(ToggleAction))
             hit = Input.GetActionDown(ToggleAction);

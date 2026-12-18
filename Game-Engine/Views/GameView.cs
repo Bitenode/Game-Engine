@@ -1038,8 +1038,18 @@ namespace Game_Engine.Views
         void OnKeyDown(object? s, KeyEventArgs e)
         {
             if (State != GamePanel.GameState.Playing) return;
+            if (e.Handled) return;
             var code = KeyMap.FromAvalonia(e.Key);
             Input.FeedKeyDown(code);
+            // While a world-space UIInputField is focused, consume keys so editor/scene
+            // hotkeys (and sibling panels) cannot steal letters / Backspace.
+            if (Core.Component.UI.UIInputField.AnyFocused)
+            {
+                bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+                Input.PushFieldEdit(code, shift);
+                e.Handled = true;
+                return;
+            }
             if (IsGameplayKey(e.Key))
                 e.Handled = true;
         }
@@ -1048,7 +1058,7 @@ namespace Game_Engine.Views
         {
             if (State != GamePanel.GameState.Playing) return;
             Input.FeedKeyUp(KeyMap.FromAvalonia(e.Key));
-            if (IsGameplayKey(e.Key))
+            if (IsGameplayKey(e.Key) || Core.Component.UI.UIInputField.AnyFocused)
                 e.Handled = true;
         }
 
@@ -1183,6 +1193,10 @@ namespace Game_Engine.Views
             var pt = e.GetCurrentPoint(this);
             var pos = e.GetPosition(this);
             FeedPlayUiPointer((float)pos.X, (float)pos.Y);
+            float uiScale = PlayUiScale();
+            Core.Rendering.UI.UIEventSystem.TryFocusInput(
+                Math.Max(1f, (float)Bounds.Width * uiScale),
+                Math.Max(1f, (float)Bounds.Height * uiScale));
             _lastMouse = new SN.Vector2((float)pos.X, (float)pos.Y);
             _hasLastMouse = true;
             FeedPlayPointerButtons(pt);
@@ -1562,6 +1576,8 @@ namespace Game_Engine.Views
 
             // Process UI events before game scripts so scripts can query UI state.
             Core.Rendering.UI.UIEventSystem.ProcessEvents(uiW, uiH);
+            if (!Core.Component.UI.UIInputField.AnyFocused)
+                Input.DiscardFieldEdits();
 
             if (NetworkManager.IsActive)
                 NetworkManager.Update();
