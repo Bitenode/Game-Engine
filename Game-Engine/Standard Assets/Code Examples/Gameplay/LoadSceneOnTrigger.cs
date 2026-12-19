@@ -11,6 +11,7 @@ public sealed class LoadSceneOnTrigger : Behavior
     [Persist] public string SceneName { get; set; } = "Main Menu";
     [Persist] public string TagFilter { get; set; } = "Player";
     [Persist] public bool OneShot { get; set; } = true;
+    [Persist] public bool UseAsync { get; set; } = true;
 
     bool _fired;
 
@@ -22,6 +23,8 @@ public sealed class LoadSceneOnTrigger : Behavior
         if (string.IsNullOrWhiteSpace(SceneName)) return;
 
         _fired = true;
-        SceneManager.LoadScene(SceneName.Trim());
+        string name = SceneName.Trim();
+        if (UseAsync) SceneManager.LoadSceneAsync(name);
+        else SceneManager.LoadScene(name);
     }
 }

@@ -1,0 +1,713 @@
+{
+  "version": 2,
+  "root": [
+    {
+      "name": "Directional Light",
+      "transform": {
+        "localPosition": [0, 3, 0],
+        "localRotationEuler": [50, -30, 0],
+        "localScale": [1, 1, 1]
+      },
+      "behaviors": [
+        {
+          "type": "Game_Engine.Core.Component.Light, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "Type": 0,
+            "Intensity": 1,
+            "Range": 100,
+            "InnerAngle": 25,
+            "OuterAngle": 35,
+            "Color": "#FFFFFFFF",
+            "CastShadows": false,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        }
+      ],
+      "children": [],
+      "prefabId": null,
+      "prefabPath": null
+    },
+    {
+      "name": "Main Camera",
+      "transform": {
+        "localPosition": [6, 4, 10],
+        "localRotationEuler": [0, 0, 0],
+        "localScale": [1, 1, 1]
+      },
+      "behaviors": [
+        {
+          "type": "Game_Engine.Core.Component.Camera, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "Projection": 1,
+            "FieldOfView": 60,
+            "OrthoSize": 12,
+            "Near": 0.1,
+            "Far": 1000,
+            "ViewportX": 0,
+            "ViewportY": 0,
+            "ViewportW": 1,
+            "ViewportH": 1,
+            "Clear": 0,
+            "Background": "#FF1A2433",
+            "IsMain": true,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        },
+        {
+          "type": "Game_Engine.Core.Component.Camera2D, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "PixelPerfect": false,
+            "PixelsPerUnit": 100,
+            "ReferenceHeight": 1080,
+            "Zoom": 1,
+            "FollowTargetName": "",
+            "SmoothSpeed": 5,
+            "FollowOffset": [0, 0, 10],
+            "UseBounds": false,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        }
+      ],
+      "children": [],
+      "prefabId": null,
+      "prefabPath": null
+    },
+    {
+      "name": "Tilemap",
+      "transform": {
+        "localPosition": [0, 0, 0],
+        "localRotationEuler": [0, 0, 0],
+        "localScale": [1, 1, 1]
+      },
+      "behaviors": [
+        {
+          "type": "Game_Engine.Core.Component.Tilemap, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "CellSize": 1,
+            "Width": 16,
+            "Height": 12,
+            "SortingLayer": "Default",
+            "SortingOrder": 0,
+            "TilesetPath": "",
+            "TilesetColumns": 2,
+            "TilesetRows": 1,
+            "TintColor": "#FF3A6B4A",
+            "TilesData": "",
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        },
+        {
+          "type": "TilemapDemoFiller, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "FillWidth": 12,
+            "FillHeight": 8,
+            "TileA": 0,
+            "TileB": 1,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        }
+      ],
+      "children": [],
+      "prefabId": null,
+      "prefabPath": null
+    },
+    {
+      "name": "Player",
+      "tag": "Player",
+      "transform": {
+        "localPosition": [2, 2, 0.1],
+        "localRotationEuler": [0, 0, 0],
+        "localScale": [1, 1, 1]
+      },
+      "behaviors": [
+        {
+          "type": "Game_Engine.Core.Component.SpriteRenderer, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "SpritePath": "",
+            "Color": "#FF4FC3F7",
+            "Flip": 0,
+            "UVX": 0,
+            "UVY": 0,
+            "UVWidth": 1,
+            "UVHeight": 1,
+            "PixelsPerUnit": 100,
+            "SortingLayer": "Default",
+            "SortingOrder": 10,
+            "Opacity": 1,
+            "Billboard": false,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        },
+        {
+          "type": "SpriteMover2D, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "Speed": 4,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        },
+        {
+          "type": "Health, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "MaxHealth": 100,
+            "Current": 100,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        },
+        {
+          "type": "SimpleInventory, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        }
+      ],
+      "children": [],
+      "prefabId": null,
+      "prefabPath": null
+    },
+    {
+      "name": "Game Systems",
+      "transform": {
+        "localPosition": [0, 0, 0],
+        "localRotationEuler": [0, 0, 0],
+        "localScale": [1, 1, 1]
+      },
+      "behaviors": [
+        {
+          "type": "PauseToggle, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "PauseAction": "Pause",
+            "PauseMenuObjectName": "Pause Menu",
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        },
+        {
+          "type": "GameSaveHotkeys, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "Slot": 1,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        }
+      ],
+      "children": [],
+      "prefabId": null,
+      "prefabPath": null
+    },
+    {
+      "name": "UI Canvas",
+      "transform": {
+        "localPosition": [0, 0, 0],
+        "localRotationEuler": [0, 0, 0],
+        "localScale": [1, 1, 1]
+      },
+      "behaviors": [
+        {
+          "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "AnchorMinX": 0,
+            "AnchorMinY": 0,
+            "AnchorMaxX": 1,
+            "AnchorMaxY": 1,
+            "PivotX": 0.5,
+            "PivotY": 0.5,
+            "AnchoredPositionX": 0,
+            "AnchoredPositionY": 0,
+            "SizeDeltaX": 0,
+            "SizeDeltaY": 0,
+            "Rotation2D": 0,
+            "ScaleX": 1,
+            "ScaleY": 1,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        },
+        {
+          "type": "Game_Engine.Core.Component.UI.Canvas, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "RenderMode": 0,
+            "SortOrder": 0,
+            "PixelPerfect": true,
+            "ScaleMode": 1,
+            "ReferenceResolutionX": 1920,
+            "ReferenceResolutionY": 1080,
+            "MatchWidthOrHeight": 0.5,
+            "WorldSizeX": 5,
+            "WorldSizeY": 3,
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        },
+        {
+          "type": "PlaygroundHud, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "StatusTextName": "Status Text",
+            "PauseMenuName": "Pause Menu",
+            "DamageButtonName": "Damage Button",
+            "HealButtonName": "Heal Button",
+            "PickupButtonName": "Pickup Button",
+            "ResumeButtonName": "Resume Button",
+            "MenuButtonName": "Menu Button",
+            "MenuSceneName": "Main Menu",
+            "Enabled": true,
+            "LogLifecycle": false
+          }
+        }
+      ],
+      "children": [
+        {
+          "name": "Status Text",
+          "transform": {
+            "localPosition": [0, 0, 0],
+            "localRotationEuler": [0, 0, 0],
+            "localScale": [1, 1, 1]
+          },
+          "behaviors": [
+            {
+              "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+              "properties": {
+                "AnchorMinX": 0,
+                "AnchorMinY": 1,
+                "AnchorMaxX": 1,
+                "AnchorMaxY": 1,
+                "PivotX": 0.5,
+                "PivotY": 1,
+                "AnchoredPositionX": 0,
+                "AnchoredPositionY": -12,
+                "SizeDeltaX": -40,
+                "SizeDeltaY": 48,
+                "Rotation2D": 0,
+                "ScaleX": 1,
+                "ScaleY": 1,
+                "Enabled": true,
+                "LogLifecycle": false
+              }
+            },
+            {
+              "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+              "properties": {
+                "Text": "2D Playground",
+                "FontSize": 22,
+                "FontPath": null,
+                "Alignment": 1,
+                "WordWrap": false,
+                "LineSpacing": 1,
+                "Raycastable": false,
+                "Color": "#FFFFFFFF",
+                "Opacity": 1,
+                "Enabled": true,
+                "LogLifecycle": false
+              }
+            }
+          ],
+          "children": [],
+          "prefabId": null,
+          "prefabPath": null
+        },
+        {
+          "name": "Action Layout",
+          "transform": {
+            "localPosition": [0, 0, 0],
+            "localRotationEuler": [0, 0, 0],
+            "localScale": [1, 1, 1]
+          },
+          "behaviors": [
+            {
+              "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+              "properties": {
+                "AnchorMinX": 0,
+                "AnchorMinY": 0,
+                "AnchorMaxX": 0,
+                "AnchorMaxY": 0,
+                "PivotX": 0,
+                "PivotY": 0,
+                "AnchoredPositionX": 24,
+                "AnchoredPositionY": 24,
+                "SizeDeltaX": 280,
+                "SizeDeltaY": 220,
+                "Rotation2D": 0,
+                "ScaleX": 1,
+                "ScaleY": 1,
+                "Enabled": true,
+                "LogLifecycle": false
+              }
+            },
+            {
+              "type": "Game_Engine.Core.Component.UI.UILayoutGroup, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+              "properties": {
+                "Axis": 0,
+                "Spacing": 8,
+                "Padding": 8,
+                "ChildControlWidth": true,
+                "ChildControlHeight": false,
+                "ChildHeight": 44,
+                "ChildWidth": 160,
+                "Enabled": true,
+                "LogLifecycle": false
+              }
+            }
+          ],
+          "children": [
+            {
+              "name": "Damage Button",
+              "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+              "behaviors": [
+                {
+                  "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "AnchorMinX": 0, "AnchorMinY": 1, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                    "PivotX": 0.5, "PivotY": 1, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                    "SizeDeltaX": 0, "SizeDeltaY": 44, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIImage, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "SpritePath": null, "ImageType": 0, "FillAmount": 1, "PreserveAspect": false,
+                    "Raycastable": true, "Color": "#FF8B2E2E", "Opacity": 1, "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIButton, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "Interactable": true, "NormalColor": "#FF8B2E2E", "HighlightedColor": "#FFB04040",
+                    "PressedColor": "#FF5A1C1C", "DisabledColor": "#FF505050", "FadeDuration": 0.1,
+                    "Raycastable": true, "Color": "#FFFFFFFF", "Opacity": 1, "Focusable": true,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                }
+              ],
+              "children": [
+                {
+                  "name": "Damage Label",
+                  "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+                  "behaviors": [
+                    {
+                      "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "AnchorMinX": 0, "AnchorMinY": 0, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                        "PivotX": 0.5, "PivotY": 0.5, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                        "SizeDeltaX": 0, "SizeDeltaY": 0, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    },
+                    {
+                      "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "Text": "DAMAGE", "FontSize": 22, "FontPath": null, "Alignment": 1, "WordWrap": false,
+                        "LineSpacing": 1, "Raycastable": false, "Color": "#FFFFFFFF", "Opacity": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    }
+                  ],
+                  "children": [],
+                  "prefabId": null,
+                  "prefabPath": null
+                }
+              ],
+              "prefabId": null,
+              "prefabPath": null
+            },
+            {
+              "name": "Heal Button",
+              "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+              "behaviors": [
+                {
+                  "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "AnchorMinX": 0, "AnchorMinY": 1, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                    "PivotX": 0.5, "PivotY": 1, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                    "SizeDeltaX": 0, "SizeDeltaY": 44, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIImage, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "SpritePath": null, "ImageType": 0, "FillAmount": 1, "PreserveAspect": false,
+                    "Raycastable": true, "Color": "#FF2E6B3A", "Opacity": 1, "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIButton, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "Interactable": true, "NormalColor": "#FF2E6B3A", "HighlightedColor": "#FF3E8B4A",
+                    "PressedColor": "#FF1C4A28", "DisabledColor": "#FF505050", "FadeDuration": 0.1,
+                    "Raycastable": true, "Color": "#FFFFFFFF", "Opacity": 1, "Focusable": true,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                }
+              ],
+              "children": [
+                {
+                  "name": "Heal Label",
+                  "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+                  "behaviors": [
+                    {
+                      "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "AnchorMinX": 0, "AnchorMinY": 0, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                        "PivotX": 0.5, "PivotY": 0.5, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                        "SizeDeltaX": 0, "SizeDeltaY": 0, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    },
+                    {
+                      "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "Text": "HEAL", "FontSize": 22, "FontPath": null, "Alignment": 1, "WordWrap": false,
+                        "LineSpacing": 1, "Raycastable": false, "Color": "#FFFFFFFF", "Opacity": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    }
+                  ],
+                  "children": [],
+                  "prefabId": null,
+                  "prefabPath": null
+                }
+              ],
+              "prefabId": null,
+              "prefabPath": null
+            },
+            {
+              "name": "Pickup Button",
+              "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+              "behaviors": [
+                {
+                  "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "AnchorMinX": 0, "AnchorMinY": 1, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                    "PivotX": 0.5, "PivotY": 1, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                    "SizeDeltaX": 0, "SizeDeltaY": 44, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIImage, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "SpritePath": null, "ImageType": 0, "FillAmount": 1, "PreserveAspect": false,
+                    "Raycastable": true, "Color": "#FF2A5CAA", "Opacity": 1, "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIButton, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "Interactable": true, "NormalColor": "#FF2A5CAA", "HighlightedColor": "#FF3A7CDA",
+                    "PressedColor": "#FF1A3C7A", "DisabledColor": "#FF505050", "FadeDuration": 0.1,
+                    "Raycastable": true, "Color": "#FFFFFFFF", "Opacity": 1, "Focusable": true,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                }
+              ],
+              "children": [
+                {
+                  "name": "Pickup Label",
+                  "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+                  "behaviors": [
+                    {
+                      "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "AnchorMinX": 0, "AnchorMinY": 0, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                        "PivotX": 0.5, "PivotY": 0.5, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                        "SizeDeltaX": 0, "SizeDeltaY": 0, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    },
+                    {
+                      "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "Text": "PICKUP COIN", "FontSize": 22, "FontPath": null, "Alignment": 1, "WordWrap": false,
+                        "LineSpacing": 1, "Raycastable": false, "Color": "#FFFFFFFF", "Opacity": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    }
+                  ],
+                  "children": [],
+                  "prefabId": null,
+                  "prefabPath": null
+                }
+              ],
+              "prefabId": null,
+              "prefabPath": null
+            }
+          ],
+          "prefabId": null,
+          "prefabPath": null
+        },
+        {
+          "name": "Pause Menu",
+          "enabled": false,
+          "transform": {
+            "localPosition": [0, 0, 0],
+            "localRotationEuler": [0, 0, 0],
+            "localScale": [1, 1, 1]
+          },
+          "behaviors": [
+            {
+              "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+              "properties": {
+                "AnchorMinX": 0.5, "AnchorMinY": 0.5, "AnchorMaxX": 0.5, "AnchorMaxY": 0.5,
+                "PivotX": 0.5, "PivotY": 0.5, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                "SizeDeltaX": 360, "SizeDeltaY": 220, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                "Enabled": true, "LogLifecycle": false
+              }
+            },
+            {
+              "type": "Game_Engine.Core.Component.UI.UIPanel, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+              "properties": {
+                "SpritePath": "", "Raycastable": true, "Color": "#E010141C", "Opacity": 1,
+                "Enabled": true, "LogLifecycle": false
+              }
+            },
+            {
+              "type": "Game_Engine.Core.Component.UI.UILayoutGroup, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+              "properties": {
+                "Axis": 0, "Spacing": 10, "Padding": 16, "ChildControlWidth": true,
+                "ChildControlHeight": false, "ChildHeight": 48, "ChildWidth": 200,
+                "Enabled": true, "LogLifecycle": false
+              }
+            }
+          ],
+          "children": [
+            {
+              "name": "Resume Button",
+              "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+              "behaviors": [
+                {
+                  "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "AnchorMinX": 0, "AnchorMinY": 1, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                    "PivotX": 0.5, "PivotY": 1, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                    "SizeDeltaX": 0, "SizeDeltaY": 48, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIImage, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "SpritePath": null, "ImageType": 0, "FillAmount": 1, "PreserveAspect": false,
+                    "Raycastable": true, "Color": "#FF2A5CAA", "Opacity": 1, "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIButton, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "Interactable": true, "NormalColor": "#FF2A5CAA", "HighlightedColor": "#FF3A7CDA",
+                    "PressedColor": "#FF1A3C7A", "DisabledColor": "#FF505050", "FadeDuration": 0.1,
+                    "Raycastable": true, "Color": "#FFFFFFFF", "Opacity": 1, "Focusable": true,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                }
+              ],
+              "children": [
+                {
+                  "name": "Resume Label",
+                  "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+                  "behaviors": [
+                    {
+                      "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "AnchorMinX": 0, "AnchorMinY": 0, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                        "PivotX": 0.5, "PivotY": 0.5, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                        "SizeDeltaX": 0, "SizeDeltaY": 0, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    },
+                    {
+                      "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "Text": "RESUME", "FontSize": 22, "FontPath": null, "Alignment": 1, "WordWrap": false,
+                        "LineSpacing": 1, "Raycastable": false, "Color": "#FFFFFFFF", "Opacity": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    }
+                  ],
+                  "children": [],
+                  "prefabId": null,
+                  "prefabPath": null
+                }
+              ],
+              "prefabId": null,
+              "prefabPath": null
+            },
+            {
+              "name": "Menu Button",
+              "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+              "behaviors": [
+                {
+                  "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "AnchorMinX": 0, "AnchorMinY": 1, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                    "PivotX": 0.5, "PivotY": 1, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                    "SizeDeltaX": 0, "SizeDeltaY": 48, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIImage, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "SpritePath": null, "ImageType": 0, "FillAmount": 1, "PreserveAspect": false,
+                    "Raycastable": true, "Color": "#FF3A3A3A", "Opacity": 1, "Enabled": true, "LogLifecycle": false
+                  }
+                },
+                {
+                  "type": "Game_Engine.Core.Component.UI.UIButton, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                  "properties": {
+                    "Interactable": true, "NormalColor": "#FF3A3A3A", "HighlightedColor": "#FF5A5A5A",
+                    "PressedColor": "#FF2A2A2A", "DisabledColor": "#FF505050", "FadeDuration": 0.1,
+                    "Raycastable": true, "Color": "#FFFFFFFF", "Opacity": 1, "Focusable": true,
+                    "Enabled": true, "LogLifecycle": false
+                  }
+                }
+              ],
+              "children": [
+                {
+                  "name": "Menu Label",
+                  "transform": { "localPosition": [0, 0, 0], "localRotationEuler": [0, 0, 0], "localScale": [1, 1, 1] },
+                  "behaviors": [
+                    {
+                      "type": "Game_Engine.Core.Component.UI.RectTransform, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "AnchorMinX": 0, "AnchorMinY": 0, "AnchorMaxX": 1, "AnchorMaxY": 1,
+                        "PivotX": 0.5, "PivotY": 0.5, "AnchoredPositionX": 0, "AnchoredPositionY": 0,
+                        "SizeDeltaX": 0, "SizeDeltaY": 0, "Rotation2D": 0, "ScaleX": 1, "ScaleY": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    },
+                    {
+                      "type": "Game_Engine.Core.Component.UI.UIText, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+                      "properties": {
+                        "Text": "MAIN MENU", "FontSize": 22, "FontPath": null, "Alignment": 1, "WordWrap": false,
+                        "LineSpacing": 1, "Raycastable": false, "Color": "#FFFFFFFF", "Opacity": 1,
+                        "Enabled": true, "LogLifecycle": false
+                      }
+                    }
+                  ],
+                  "children": [],
+                  "prefabId": null,
+                  "prefabPath": null
+                }
+              ],
+              "prefabId": null,
+              "prefabPath": null
+            }
+          ],
+          "prefabId": null,
+          "prefabPath": null
+        }
+      ],
+      "prefabId": null,
+      "prefabPath": null
+    }
+  ]
+}

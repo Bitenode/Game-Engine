@@ -1643,6 +1643,11 @@ namespace Game_Engine.Views
             if (dt > 0.1) dt = 0.1;
             _fixedAccum += dt;
             if (_fixedAccum > 0.25) _fixedAccum = 0.25;
+            if (Core.Time.IsFrozen)
+            {
+                _fixedAccum = 0;
+                return;
+            }
             int physicsSteps = 0;
             const int maxPhysicsSteps = 3;
             while (_fixedAccum >= FIXED_DT && physicsSteps < maxPhysicsSteps)

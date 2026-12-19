@@ -98,7 +98,7 @@ Game-Engine/
 │   │   │   └── NetworkAnimator.cs   # Network animation sync
 │   │   ├── 2D/                  # [ComponentCategory("2D")]
 │   │   │   ├── Camera2D.cs      # 2D camera helper
-│   │   │   ├── SpriteRenderer.cs # 2D sprite rendering
+│   │   │   ├── SpriteRenderer.cs # 2D sprite rendering (XY quad + MeshRenderer)
 │   │   │   └── Tilemap.cs       # 2D tilemap grid
 │   │   └── UI/                  # [ComponentCategory("UI")]
 │   │       ├── Canvas.cs        # Root UI container (Overlay/Camera/World)
@@ -111,6 +111,9 @@ Game-Engine/
 │   │       ├── UISlider.cs      # Draggable value slider
 │   │       ├── UIToggle.cs      # Checkbox/toggle switch
 │   │       ├── UIInputField.cs  # Text input with cursor and validation
+│   │       ├── UILayoutGroup.cs # Vertical / horizontal layout
+│   │       ├── UIScrollView.cs  # Clipped scrolling viewport
+│   │       ├── UIDropdown.cs    # Option cycle control
 │   │       └── DefaultFontGenerator.cs # Auto-generates a default bitmap font atlas
 │   ├── Rendering/               # Scene renderer, materials, overlays
 │   │   ├── SceneRenderer.cs     # Main rendering pipeline
@@ -121,7 +124,7 @@ Game-Engine/
 │   │   │   └── ShaderNode.cs    # Node types (Output, Texture, Math, Noise, etc.)
 │   │   ├── UI/                  # Runtime UI rendering
 │   │   │   ├── CanvasRenderer.cs # Batched quad renderer for UI canvases
-│   │   │   └── UIEventSystem.cs # Pointer input dispatch for UI elements
+│   │   │   └── UIEventSystem.cs # Pointer, keyboard, and gamepad UI dispatch
 │   │   ├── Shaders/             # 51 modular .glsl sources (embedded + dev hot-reload)
 │   │   └── GPU/                 # OpenGL wrappers
 │   │       ├── GLContext.cs     # OpenGL context (ANGLE detection)
@@ -385,8 +388,8 @@ The scene is a forest of `GameObject` trees. `SceneService.Root` holds the top-l
 | `Log` | Global logging with severity levels (Info, Warning, Error, Success, Debug); messages appear in the Console panel |
 | `SceneManager` | Runtime scene loading — deferred to next frame, safe tear-down/rebuild, `SceneLoaded` event |
 | `SceneQuery` | Scene search utilities — `FindByName()` (case-insensitive default), `FindByPath()`, `FindBehaviors<T>()`. Traversal skips disabled GameObjects; `FindBehaviors<T>()` only returns behaviors where `IsActiveAndEnabled` is true |
-| `UIEventSystem` | Pointer input dispatch for runtime UI — raycasts screen-space canvases, delivers hover/click/drag events |
-| `Time` | Frame timing — `DeltaTime`, `ElapsedTime`, fixed timestep |
+| `UIEventSystem` | Pointer, Tab/arrows, and gamepad focus dispatch for runtime UI |
+| `Time` | Frame timing — `deltaTime`, `unscaledDeltaTime`, `timeScale`, `paused`, fixed timestep |
 | `NetworkManager` | Server/client lifecycle, object registry, RPC system, state broadcast |
 | `WindSystem` | Global wind direction and strength for vegetation animation |
 | `Profiler` | Frame timing statistics, FPS tracking, per-system performance metrics |

@@ -5,8 +5,8 @@ using Game_Engine.Core.Component.UI;
 using Game_Engine.Core.Input;
 
 /// <summary>
-/// Toggles <see cref="GameplayPause"/> and freezes sample player controllers.
-/// There is no engine timeScale — pause is cooperative via the shared flag + movement locks.
+/// Toggles <see cref="GameplayPause"/> which sets <see cref="Time.paused"/>.
+/// Also freezes sample player controllers and optionally shows a pause menu object.
 /// </summary>
 [ComponentCategory("Samples/Gameplay")]
 public sealed class PauseToggle : Behavior
@@ -21,6 +21,8 @@ public sealed class PauseToggle : Behavior
         bool hit = Input.GetKeyDown(FallbackKey);
         if (!hit && !string.IsNullOrWhiteSpace(PauseAction))
             hit = Input.GetActionDown(PauseAction);
+        if (!hit && Input.GetKeyDown(KeyCode.Escape))
+            hit = true;
         if (!hit) return;
 
         GameplayPause.Toggle();

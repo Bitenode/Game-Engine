@@ -34,6 +34,7 @@ The editor window contains dockable panels distributed across five dock regions:
 - **Clear Console on Play** — when enabled (**Settings** menu), all Console tabs are cleared when you enter play mode (useful for seeing only runtime logs).
 - **Script editor: line numbers** — toggles the script editor gutter (persisted).
 - **Script editor: word wrap** — toggles fixed-column soft wrap in the script editor (horizontal scrollbar hidden; find-match highlights, squiggles, bracket highlights, and indent guides are not drawn while wrap is on). Persisted.
+- **Physics Layers…** — names layers 0–31 and edits the collision matrix (saved to `ProjectSettings/physics.layers.json`).
 
 ### Global shortcuts (main window)
 
@@ -344,7 +345,7 @@ The compact header bar shows the active selection summary (object name, multi-se
 ### Object (Tag & Layer)
 Below **Name**, the foldable **Object** section edits:
 - **Tag** — string label (default `Untagged`), saved with the scene. Used by **`TriggerVolume`** filters, gameplay queries, and scripting.
-- **Layer** — integer **0–31**, saved with the scene. Used with **`TriggerVolume.LayerMask`**, raycast masks, **`Rigidbody`/`CharacterController.CollisionLayerMask`**, and the project **collision matrix** (**Settings → Physics Layers…** / `PhysicsLayers`).
+- **Layer** — named picker for layers **0–31**, saved with the scene. Used with **`TriggerVolume.LayerMask`**, raycast masks, **`Rigidbody`/`CharacterController.CollisionLayerMask`**, and the project **collision matrix** (**Settings → Physics Layers…** / `PhysicsLayers`).
 
 ### Components
 Each component (Behavior) on the selected object shows:
@@ -411,7 +412,7 @@ Click **"+ Add Component"** to open a hierarchical popup menu. Components are or
 
 | Category | Components |
 |----------|-----------|
-| **2D** | Camera2D, SpriteRenderer, Tilemap |
+| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap |
 | **AI** | BehaviorTreeRunner |
 | **Animation** | Animator, IKConstraint |
 | **Audio** | AudioListener, AudioSource, ReverbZone |
@@ -424,7 +425,7 @@ Click **"+ Add Component"** to open a hierarchical popup menu. Components are or
 | **Physics** | BoxCollider, CapsuleCollider, CharacterController, MeshCollider, PlayerMovement, Rigidbody, RigidbodyPlayer, TriggerVolume |
 | **Rendering** | Camera, Light, MeshFilter, MeshRenderer, MeshLodGroup, ReflectionProbe, SkinnedMeshRenderer |
 | **Timeline** | TimelinePlayer |
-| **UI** | Canvas, RectTransform, UIButton, UIElement, UIImage, UIInputField, UIPanel, UIProgressBar, UISlider, UIText, UIToggle |
+| **UI** | Canvas, RectTransform, UIButton, UIDropdown, UIElement, UIImage, UIInputField, UILayoutGroup, UIPanel, UIProgressBar, UIScrollView, UISlider, UIText, UIToggle |
 | **Scripts** | Any custom Behavior scripts compiled from `Assets/` or `Packages/` |
 
 Each category expands into a submenu listing its components alphabetically. The **Scripts** submenu appears below a separator at the bottom. Scripts that are present in source but not yet compiled show a "(source only)" label.

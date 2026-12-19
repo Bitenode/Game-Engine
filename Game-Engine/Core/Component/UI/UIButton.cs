@@ -39,6 +39,7 @@ namespace Game_Engine.Core.Component.UI
         public override void OnEnable()
         {
             base.OnEnable();
+            Focusable = true;
             UpdateTargetColor(instant: true);
         }
 
@@ -78,7 +79,7 @@ namespace Game_Engine.Core.Component.UI
 
             if (FadeDuration > 0f)
             {
-                float t = Math.Min(1f, Core.Time.deltaTime / Math.Max(0.001f, FadeDuration));
+                float t = Math.Min(1f, Core.Time.unscaledDeltaTime / Math.Max(0.001f, FadeDuration));
                 _blendR += (tr - _blendR) * t;
                 _blendG += (tg - _blendG) * t;
                 _blendB += (tb - _blendB) * t;

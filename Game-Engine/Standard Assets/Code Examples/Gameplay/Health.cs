@@ -1,15 +1,36 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using Game_Engine.Core;
 using Game_Engine.Core.Component;
 using Game_Engine.Core.Events;
+using Game_Engine.Core.SaveSystem;
 
 /// <summary>Sample health pool for players and NPCs; works with damage zones via <see cref="IDamageable"/>.</summary>
 [ComponentCategory("Samples/Gameplay")]
-public sealed class Health : Behavior, IDamageable
+public sealed class Health : Behavior, IDamageable, ISaveable
 {
     [Persist] public float MaxHealth { get; set; } = 100f;
     [Persist] public float Current { get; set; } = 100f;
+
+    public string SaveId => (gameObject?.Name ?? "Health") + ":Health";
+
+    public void OnSave(Dictionary<string, object> data)
+    {
+        data["current"] = Current;
+        data["max"] = MaxHealth;
+    }
+
+    public void OnLoad(Dictionary<string, object> data)
+    {
+        if (data.TryGetValue("max", out var mx))
+            MaxHealth = Convert.ToSingle(mx);
+        if (data.TryGetValue("current", out var cur))
+            Current = Convert.ToSingle(cur);
+        Current = Math.Clamp(Current, 0f, Math.Max(0.01f, MaxHealth));
+        _deathPublished = IsDead;
+        EventBus.Publish(new HealthChangedEvent { Source = this, Current = Current, Max = MaxHealth });
+    }
 
     public bool IsDead => Current <= 0f;
     public float Normalized => MaxHealth > 0f ? Math.Clamp(Current / MaxHealth, 0f, 1f) : 0f;

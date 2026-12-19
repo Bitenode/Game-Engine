@@ -100,6 +100,11 @@ namespace Game_Engine.Core
             if (dt > 0.1) dt = 0.1;
             _fixedAccum += dt;
             if (_fixedAccum > 0.25) _fixedAccum = 0.25;
+            if (Time.IsFrozen)
+            {
+                _fixedAccum = 0;
+                return;
+            }
             while (_fixedAccum >= FixedDt)
             {
                 Time.BeginFixedUpdate(FixedDt);

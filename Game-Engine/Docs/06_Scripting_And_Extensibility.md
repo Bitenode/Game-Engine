@@ -170,9 +170,13 @@ float scroll = Input.MouseScrollY;
 
 #### Time
 ```csharp
-float dt = Time.deltaTime; // Seconds since last frame (Update clock)
-float t = Time.time;       // Seconds since play started (Update accumulation)
-float ft = Time.fixedTime; // Fixed timestep clock
+float dt = Time.deltaTime;           // Scaled seconds since last frame (0 when paused)
+float udt = Time.unscaledDeltaTime;  // Wall-clock seconds since last frame
+float t = Time.time;                 // Scaled seconds since play started
+float ut = Time.unscaledTime;        // Unscaled seconds since play started
+float ft = Time.fixedTime;           // Fixed timestep clock
+Time.timeScale = 0.5f;               // Slow motion (clamped ≥ 0)
+Time.paused = true;                  // Freeze scaled clocks and skip FixedUpdate
 ```
 
 #### Logging

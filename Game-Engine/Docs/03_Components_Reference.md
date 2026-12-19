@@ -21,8 +21,8 @@ Components are assigned to categories using the `[ComponentCategory("Name")]` at
 | **Gameplay** | PlanetPlayerSpawner, PlanetTool | `Core/Component/Gameplay/` (PlanetTool ships in Standard Assets) |
 | **Navigation** | NavMeshAgent | `Core/Component/Navigation/` |
 | **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator, NetworkSyncVars | `Core/Component/Networking/` |
-| **2D** | Camera2D, SpriteRenderer, Tilemap | `Core/Component/2D/` |
-| **UI** | Canvas, RectTransform, UIElement, UIText, UIImage, UIButton, UIPanel, UISlider, UIToggle, UIInputField, UIProgressBar | `Core/Component/UI/` |
+| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap | `Core/Component/2D/` |
+| **UI** | Canvas, RectTransform, UIElement, UIText, UIImage, UIButton, UIPanel, UISlider, UIToggle, UIInputField, UIProgressBar, UILayoutGroup, UIScrollView, UIDropdown | `Core/Component/UI/` |
 | **AI** | BehaviorTreeRunner | `Core/AI/` |
 | **Dialogue** | DialogueRunner | `Core/Dialogue/` |
 | **Timeline** | TimelinePlayer | `Core/Timeline/` |
@@ -1325,6 +1325,25 @@ Vegetation painter component for GPU-instanced grass, rocks, and debris placemen
 
 ---
 
+## SpriteRenderer
+
+Draws a 2D sprite on an XY quad through auto-added `MeshFilter` + `MeshRenderer`. Use with `Camera2D` (orthographic). Engine cameras look down **−Z**, so place the camera on **+Z** looking at the XY plane. Empty `SpritePath` draws a tinted untextured quad.
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `SpritePath` | `string` | `""` | Texture file (project-relative or absolute) |
+| `Color` | `Color` | White | Tint |
+| `Flip` | `SpriteFlip` | None | Flip X / Y |
+| `UVX/UVY/UVWidth/UVHeight` | `float` | 0,0,1,1 | Atlas region |
+| `PixelsPerUnit` | `float` | 100 | Texture pixels per world unit |
+| `SortingOrder` | `int` | 0 | Small Z bias for overlap |
+| `Opacity` | `float` | 1 | Alpha |
+| `Billboard` | `bool` | false | Yaw toward the main camera |
+
+`SpriteAnimator` (`[Require(SpriteRenderer)]`) advances UV frames from a spritesheet grid using `Time.deltaTime`.
+
+---
+
 ## Camera2D
 
 2D camera helper that configures a Camera for orthographic 2D rendering with follow, zoom, bounds, pixel-perfect snapping, and camera shake.
@@ -1337,7 +1356,7 @@ Vegetation painter component for GPU-instanced grass, rocks, and debris placemen
 | `Zoom`            | `float`   | `1`              | Zoom level (1 = default)             |
 | `FollowTargetName`| `string`  | `""`             | Name of GameObject to follow         |
 | `SmoothSpeed`     | `float`   | `5`              | Follow smoothing (0 = instant)       |
-| `FollowOffset`    | `Vector3` | `(0, 0, -10)`   | Offset from follow target            |
+| `FollowOffset`    | `Vector3` | `(0, 0, 10)`    | Offset from follow target            |
 | `UseBounds`       | `bool`    | `false`          | Enable camera bounds clamping        |
 | `BoundsMinX/MaxX` | `float`   | `±100`           | Horizontal camera bounds             |
 | `BoundsMinY/MaxY` | `float`   | `±100`           | Vertical camera bounds               |
@@ -1380,6 +1399,8 @@ Vegetation painter component for GPU-instanced grass, rocks, and debris placemen
 - **Per-tile collision** — flag tiles for 2D physics collision
 - **Tileset UV mapping** — supports texture atlases with spacing and margins
 - **Flip and rotation** — per-tile sprite flipping and 90-degree rotation
+- **Combined mesh** — non-empty tiles rebuild one XY mesh on `MeshFilter` / `MeshRenderer`
+- **Scene persist** — tiles round-trip through the `TilesData` string
 
 ---
 
@@ -1752,10 +1773,13 @@ Canvas (root)
             ├─ UISlider      — Value slider
             ├─ UIToggle      — Checkbox toggle
             ├─ UIInputField  — Text input box
-            └─ UIProgressBar — Non-interactive progress fill
+            ├─ UIProgressBar — Non-interactive progress fill
+            ├─ UILayoutGroup — Vertical / horizontal child stack
+            ├─ UIScrollView  — Clip + wheel / drag scroll
+            └─ UIDropdown    — Cycle options (click, arrows, submit)
 ```
 
-The `UIEventSystem` processes pointer input each frame, raycasting against `RectTransform` rects in screen space and delivering hover/press/click/drag events to UI elements. It keeps `UIElement.IsPointerOver` and `UIElement.IsPointerPressed` in sync for reliable visuals (for example while dragging off a button). `UIEventSystem.PointerOverUI` can be checked to prevent game input when the pointer is over a UI element.
+The `UIEventSystem` processes pointer, keyboard, and gamepad input each frame, raycasting against `RectTransform` rects on **Screen Space Overlay** and **Screen Space Camera** canvases (both currently draw as overlays). It keeps `UIElement.IsPointerOver` and `UIElement.IsPointerPressed` in sync. **Tab** / **Shift+Tab**, arrow keys, and D-pad move `Focusable` selection; **Enter**, **Space**, or gamepad **A** submit. `UIEventSystem.PointerOverUI` can be checked to prevent game input when the pointer is over a UI element. `UIEventSystem.FocusedElement` is the keyboard/pad selection.
 
 Before each element is drawn, `CanvasRenderer` calls `AdvanceOpacityTransition` so optional opacity easing (`OpacityTargetEnabled`, `OpacityTarget`, `OpacityTransitionSpeed`) runs every frame.
 
@@ -1781,7 +1805,7 @@ Root component for runtime UI rendering. Attach to a GameObject to enable UI ren
 | Mode | Description |
 |------|-------------|
 | `ScreenSpaceOverlay` | Drawn after post-processing, always on top. Coordinates in pixels. |
-| `ScreenSpaceCamera` | Rendered relative to a specific Camera, affected by post-processing. |
+| `ScreenSpaceCamera` | Uses the same screen-space overlay draw and hit-test path as Overlay (post-process compositing is shared for now). |
 | `WorldSpace` | Lives in 3D world space on a GameObject. |
 
 **Scale Modes:**

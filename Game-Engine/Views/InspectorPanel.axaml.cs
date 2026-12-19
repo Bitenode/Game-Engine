@@ -1719,18 +1719,27 @@ public partial class InspectorPanel : UserControl
         tagTb.LostFocus += (_, __) => CommitPropertyEdit(go, pTag);
         sp.Children.Add(InspectorLabeledRow("Tag", tagTb));
 
-        var layerTb = new TextBox { Width = 56, Text = go.Layer.ToString() };
+        Game_Engine.Core.Physics.PhysicsLayers.EnsureProjectHooks();
+        Game_Engine.Core.Physics.PhysicsLayers.TryLoadFromProject();
+        var layerItems = new string[Game_Engine.Core.Physics.PhysicsLayers.LayerCount];
+        for (int i = 0; i < layerItems.Length; i++)
+            layerItems[i] = i + "  " + Game_Engine.Core.Physics.PhysicsLayers.GetName(i);
+        var layerCb = new ComboBox { MinWidth = 200, ItemsSource = layerItems, SelectedIndex = Math.Clamp(go.Layer, 0, 31) };
         var pLayer = typeof(GameObject).GetProperty(nameof(GameObject.Layer))!;
-        layerTb.GotFocus += (_, __) => BeginPropertyEdit(go, pLayer);
-        layerTb.LostFocus += (_, __) =>
+        layerCb.GotFocus += (_, __) => BeginPropertyEdit(go, pLayer);
+        layerCb.SelectionChanged += (_, __) =>
         {
-            if (int.TryParse(layerTb.Text, out var li)) go.Layer = li;
-            layerTb.Text = go.Layer.ToString();
+            if (layerCb.SelectedIndex < 0) return;
+            go.Layer = layerCb.SelectedIndex;
             CommitPropertyEdit(go, pLayer);
         };
-        SyncControlToProperty(go, nameof(GameObject.Layer), layerTb, () => layerTb.Text = go.Layer.ToString());
-        var layerRow = InspectorLabeledRow("Layer (0–31)", layerTb);
-        ToolTip.SetTip(layerTb, "Layer 0–31 (names in Settings → Physics Layers). Raycasts use layerMask; bodies also use the collision matrix (PhysicsLayers.GetCollide) plus CollisionLayerMask.");
+        SyncControlToProperty(go, nameof(GameObject.Layer), layerCb, () =>
+        {
+            int idx = Math.Clamp(go.Layer, 0, 31);
+            if (layerCb.SelectedIndex != idx) layerCb.SelectedIndex = idx;
+        });
+        var layerRow = InspectorLabeledRow("Layer", layerCb);
+        ToolTip.SetTip(layerCb, "Named layer 0–31 (Settings → Physics Layers). Raycasts use layerMask; bodies also use the collision matrix (PhysicsLayers.GetCollide) plus CollisionLayerMask.");
         sp.Children.Add(layerRow);
         return sp;
     }

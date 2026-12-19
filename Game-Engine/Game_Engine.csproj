@@ -17,6 +17,10 @@
     <Copyright>Copyright (c) 2026 Bitenode</Copyright>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Engine.Tests" />
+  </ItemGroup>
+
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
     <DefineConstants>DEBUG;TRACE;WINDOWS</DefineConstants>
   </PropertyGroup>
@@ -42,7 +46,6 @@
     <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="14.16.0" />
 
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.9.0" />
-
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Features" Version="5.9.0" />
     <PackageReference Include="Microsoft.CodeAnalysis.Workspaces.Common" Version="5.9.0" />
 

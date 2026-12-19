@@ -29,6 +29,9 @@ namespace Game_Engine.Core.Component.UI
         /// </summary>
         [Persist] public string PlaySceneName { get; set; } = "";
 
+        /// <summary>When true, Play uses <see cref="SceneManager.LoadSceneAsync"/> (parse on a worker thread).</summary>
+        [Persist] public bool UseAsyncLoad { get; set; } = true;
+
         [Persist] public string JoinHost { get; set; } = "127.0.0.1";
         [Persist] public int JoinPort { get; set; } = 7777;
 
@@ -161,7 +164,10 @@ namespace Game_Engine.Core.Component.UI
                 if (_playBtnRT != null && _playBtnRT.ContainsScreenPoint(canvasPoint, in canvasRect))
                 {
                     if (!string.IsNullOrWhiteSpace(PlaySceneName))
-                        SceneManager.LoadScene(PlaySceneName);
+                    {
+                        if (UseAsyncLoad) SceneManager.LoadSceneAsync(PlaySceneName);
+                        else SceneManager.LoadScene(PlaySceneName);
+                    }
                     else
                         Log.Warning("[MainMenuController] Play button clicked but no PlaySceneName is set.");
                     return;

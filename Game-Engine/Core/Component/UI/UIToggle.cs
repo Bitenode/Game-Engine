@@ -28,6 +28,12 @@ namespace Game_Engine.Core.Component.UI
         }
         private bool _isOn = false;
 
+        public override void OnEnable()
+        {
+            base.OnEnable();
+            Focusable = true;
+        }
+
         /// <summary>Whether the toggle can be interacted with.</summary>
         [Persist, HideInInspector] public bool Interactable { get; set; } = true;
 

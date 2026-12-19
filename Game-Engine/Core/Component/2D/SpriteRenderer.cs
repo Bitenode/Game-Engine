@@ -16,25 +16,17 @@ namespace Game_Engine.Core.Component
     }
 
     /// <summary>
-    /// Sprite renderer component — renders a 2D sprite (texture region) on a quad.
-    /// Supports sprite atlases, tinting, flipping, sorting layers, and sprite animation.
-    /// Uses the existing rendering pipeline with an orthographic camera for 2D mode.
+    /// Sprite renderer component — renders a 2D sprite (texture region) on an XY quad
+    /// via MeshFilter + MeshRenderer. Supports sprite atlases, tinting, flipping, and sorting.
     /// </summary>
     [ComponentCategory("2D")]
+    [Require(typeof(MeshFilter), typeof(MeshRenderer))]
     public sealed class SpriteRenderer : Behavior
     {
-        // ── Sprite ──
-        /// <summary>Path to the sprite texture file.</summary>
         [Persist] public string SpritePath { get; set; } = "";
-
-        /// <summary>Tint color applied to the sprite.</summary>
         [Persist] public Color Color { get; set; } = Colors.White;
-
-        /// <summary>Flip the sprite horizontally/vertically.</summary>
         [Persist] public SpriteFlip Flip { get; set; } = SpriteFlip.None;
 
-        // ── Atlas / spritesheet ──
-        /// <summary>UV region within the texture (for sprite atlases). 0-1 range.</summary>
         [Persist] public float UVX { get; set; } = 0f;
         [Persist] public float UVY { get; set; } = 0f;
         [Persist] public float UVWidth { get; set; } = 1f;
@@ -43,28 +35,24 @@ namespace Game_Engine.Core.Component
         /// <summary>Pixels per unit for sizing. Higher = smaller sprite.</summary>
         [Persist] public float PixelsPerUnit { get; set; } = 100f;
 
-        // ── Sorting ──
-        /// <summary>Sorting layer name for draw order control.</summary>
         [Persist] public string SortingLayer { get; set; } = "Default";
-
-        /// <summary>Order within the sorting layer (higher = rendered later / on top).</summary>
         [Persist] public int SortingOrder { get; set; } = 0;
 
-        // ── Rendering ──
-        /// <summary>Opacity (0 = transparent, 1 = fully opaque).</summary>
         [Persist] public float Opacity { get; set; } = 1f;
-
-        /// <summary>Render as a billboard (always faces the camera).</summary>
         [Persist] public bool Billboard { get; set; } = false;
 
-        // ── Runtime ──
         private static readonly List<SpriteRenderer> _all = new(256);
         public static IReadOnlyList<SpriteRenderer> All => _all;
+
+        Texture2D? _tex;
+        string _loadedPath = "";
+        string _sig = "";
 
         public override void OnEnable()
         {
             base.OnEnable();
             if (!_all.Contains(this)) _all.Add(this);
+            RebuildVisual();
         }
 
         public override void OnDisable()
@@ -73,26 +61,102 @@ namespace Game_Engine.Core.Component
             base.OnDisable();
         }
 
-        /// <summary>Set the sprite UV region from a spritesheet grid.</summary>
-        /// <param name="col">Column index (0-based).</param>
-        /// <param name="row">Row index (0-based).</param>
-        /// <param name="cols">Total columns in the sheet.</param>
-        /// <param name="rows">Total rows in the sheet.</param>
+        public override void PostDeserialize()
+        {
+            RebuildVisual();
+        }
+
+        public override void LateUpdate()
+        {
+            RebuildVisual();
+            if (Billboard)
+                FaceCamera();
+        }
+
         public void SetSpriteFromGrid(int col, int row, int cols, int rows)
         {
             UVWidth = 1f / cols;
             UVHeight = 1f / rows;
             UVX = col * UVWidth;
             UVY = row * UVHeight;
+            _sig = "";
+            RebuildVisual();
         }
 
-        /// <summary>Get the world-space size of the sprite based on PixelsPerUnit and UV region.</summary>
+        /// <summary>World-space size of the sprite (texture pixels / PPU, times transform scale).</summary>
         public (float width, float height) GetWorldSize()
         {
-            // Default to 1x1 if no texture info available
-            float w = UVWidth / PixelsPerUnit * 100f;
-            float h = UVHeight / PixelsPerUnit * 100f;
-            return (w * (float)Transform.Scale.X, h * (float)Transform.Scale.Y);
+            var (w, h) = LocalSize();
+            var s = Transform?.Scale ?? new Vector3(1, 1, 1);
+            return (w * (float)s.X, h * (float)s.Y);
+        }
+
+        /// <summary>Rebuild the XY quad, UVs, and sprite material. Safe to call from editor and tests.</summary>
+        public void RebuildVisual()
+        {
+            if (gameObject == null) return;
+
+            var mf = GetOrAddComponent<MeshFilter>();
+            var mr = GetOrAddComponent<MeshRenderer>();
+
+            if (!string.Equals(_loadedPath, SpritePath, StringComparison.OrdinalIgnoreCase))
+            {
+                _tex = SpriteDrawUtil.TryLoadTexture(SpritePath);
+                _loadedPath = SpritePath ?? "";
+            }
+
+            var (w, h) = LocalSize();
+            float u0 = UVX, v0 = UVY, u1 = UVX + UVWidth, v1 = UVY + UVHeight;
+            if ((Flip & SpriteFlip.FlipX) != 0) (u0, u1) = (u1, u0);
+            if ((Flip & SpriteFlip.FlipY) != 0) (v0, v1) = (v1, v0);
+            float z = SortingOrder * 0.001f;
+
+            string sig = $"{w:0.####}|{h:0.####}|{u0:0.####}|{v0:0.####}|{u1:0.####}|{v1:0.####}|{z:0.####}|{SpritePath}|{Color}|{Opacity:0.###}";
+            if (sig == _sig && mf.Mesh != null && mf.Mesh.UVs != null) return;
+            _sig = sig;
+
+            mf.Mesh = Mesh.CreateQuadXY(w, h, u0, v0, u1, v1, z);
+            var mat = SpriteDrawUtil.MakeSpriteMaterial(_tex, SpritePath, Color, Opacity);
+            SpriteDrawUtil.ApplyRenderer(mr, mat, Color, Opacity);
+        }
+
+        (float w, float h) LocalSize()
+        {
+            float ppu = PixelsPerUnit <= 0.001f ? 100f : PixelsPerUnit;
+            float pxW = _tex != null ? _tex.Width * Math.Max(0.001f, UVWidth) : 100f * Math.Max(0.001f, UVWidth);
+            float pxH = _tex != null ? _tex.Height * Math.Max(0.001f, UVHeight) : 100f * Math.Max(0.001f, UVHeight);
+            return (pxW / ppu, pxH / ppu);
+        }
+
+        void FaceCamera()
+        {
+            Camera? cam = null;
+            foreach (var root in SceneService.Root)
+            {
+                cam = FindMainCamera(root);
+                if (cam != null) break;
+            }
+            if (cam?.gameObject == null || Transform == null) return;
+            var c = cam.gameObject.Transform.Position;
+            var p = Transform.Position;
+            float dx = (float)(c.X - p.X);
+            float dz = (float)(c.Z - p.Z);
+            if (dx * dx + dz * dz < 1e-8f) return;
+            float yaw = MathF.Atan2(dx, dz) * (180f / MathF.PI);
+            Transform.Rotation = new Vector3(Transform.Rotation.X, yaw, Transform.Rotation.Z);
+        }
+
+        static Camera? FindMainCamera(GameObject go)
+        {
+            if (!go.Enabled) return null;
+            foreach (var b in go.Behaviors)
+                if (b is Camera c && c.Enabled && c.IsMain) return c;
+            foreach (var ch in go.Children)
+            {
+                var found = FindMainCamera(ch);
+                if (found != null) return found;
+            }
+            return null;
         }
     }
 
@@ -103,7 +167,6 @@ namespace Game_Engine.Core.Component
     [Require(typeof(SpriteRenderer))]
     public sealed class SpriteAnimator : Behavior
     {
-        /// <summary>A single sprite animation clip.</summary>
         public sealed class SpriteClip
         {
             public string Name { get; set; } = "";
@@ -113,41 +176,22 @@ namespace Game_Engine.Core.Component
             public bool Loop { get; set; } = true;
         }
 
-        // ── Configuration ──
-        /// <summary>Number of columns in the spritesheet grid.</summary>
         [Persist] public int Columns { get; set; } = 1;
-
-        /// <summary>Number of rows in the spritesheet grid.</summary>
         [Persist] public int Rows { get; set; } = 1;
-
-        /// <summary>Frames per second for the default animation.</summary>
         [Persist] public float FrameRate { get; set; } = 12f;
-
-        /// <summary>Total number of frames in the animation.</summary>
         [Persist] public int TotalFrames { get; set; } = 1;
-
-        /// <summary>Should the animation loop?</summary>
         [Persist] public bool Loop { get; set; } = true;
-
-        /// <summary>Play animation on start?</summary>
         [Persist] public bool PlayOnAwake { get; set; } = true;
 
-        // ── Named clips ──
         private readonly Dictionary<string, SpriteClip> _clips = new();
-
-        // ── Runtime ──
         private float _timer;
         private int _currentFrame;
         private bool _playing;
         private SpriteClip? _currentClip;
 
-        /// <summary>Current frame index.</summary>
         public int CurrentFrame => _currentFrame;
-
-        /// <summary>Is the animation currently playing?</summary>
         public bool IsPlaying => _playing;
 
-        /// <summary>Add a named animation clip.</summary>
         public void AddClip(string name, int startFrame, int frameCount, float fps = 12f, bool loop = true)
         {
             _clips[name] = new SpriteClip
@@ -160,7 +204,6 @@ namespace Game_Engine.Core.Component
             };
         }
 
-        /// <summary>Play a named clip.</summary>
         public void Play(string clipName)
         {
             if (_clips.TryGetValue(clipName, out var clip))
@@ -172,7 +215,6 @@ namespace Game_Engine.Core.Component
             }
         }
 
-        /// <summary>Play the default animation (all frames).</summary>
         public void Play()
         {
             _currentClip = null;
@@ -181,16 +223,8 @@ namespace Game_Engine.Core.Component
             _playing = true;
         }
 
-        /// <summary>Stop the animation.</summary>
-        public void Stop()
-        {
-            _playing = false;
-        }
-
-        /// <summary>Pause the animation.</summary>
+        public void Stop() => _playing = false;
         public void Pause() => _playing = false;
-
-        /// <summary>Resume the animation.</summary>
         public void Resume() => _playing = true;
 
         public override void Start()
@@ -233,7 +267,6 @@ namespace Game_Engine.Core.Component
                 _currentFrame = startFrame + localFrame;
             }
 
-            // Update the SpriteRenderer UV region
             var sr = GetComponent<SpriteRenderer>();
             if (sr != null && Columns > 0 && Rows > 0)
             {

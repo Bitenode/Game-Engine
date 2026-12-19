@@ -39,6 +39,12 @@ namespace Game_Engine.Core.Component.UI
         }
         private float _value = 0f;
 
+        public override void OnEnable()
+        {
+            base.OnEnable();
+            Focusable = true;
+        }
+
         /// <summary>Whether to restrict value to whole numbers.</summary>
         [Persist, HideInInspector] public bool WholeNumbers { get; set; } = false;
 

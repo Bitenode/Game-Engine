@@ -33,6 +33,7 @@ namespace Game_Engine.Core.Rendering.UI
         private readonly List<uint> _indices = new(2048);
         private readonly List<DrawBatch> _batches = new(32);
         private readonly List<Canvas> _sortedCanvases = new(8);
+        private readonly List<RectTransform.Rect> _clipStack = new(4);
         private int _vboCapacityBytes;
         private int _eboCapacityBytes;
 
@@ -126,7 +127,7 @@ namespace Game_Engine.Core.Rendering.UI
             for (int i = 0; i < allCanvases.Count; i++)
             {
                 var c = allCanvases[i];
-                if (c.IsActiveAndEnabled && c.RenderMode == CanvasRenderMode.ScreenSpaceOverlay)
+                if (c.IsActiveAndEnabled && c.IsScreenSpace)
                     _sortedCanvases.Add(c);
             }
             if (_sortedCanvases.Count == 0) return;
@@ -212,6 +213,7 @@ namespace Game_Engine.Core.Rendering.UI
             _vertices.Clear();
             _indices.Clear();
             _batches.Clear();
+            _clipStack.Clear();
 
             var go = canvas.gameObject;
             if (go == null) return;
@@ -223,6 +225,29 @@ namespace Game_Engine.Core.Rendering.UI
         private void GatherElements(GameObject go, in RectTransform.Rect canvasRect, ResourceCache cache)
         {
             if (!go.Enabled) return;
+
+            UIScrollView? scroll = null;
+            foreach (var b in go.Behaviors)
+            {
+                if (b is UIScrollView sv && sv.Enabled)
+                    scroll = sv;
+            }
+
+            bool pushed = false;
+            if (scroll != null)
+            {
+                RectTransform? srt = null;
+                foreach (var b in go.Behaviors)
+                    if (b is RectTransform found) { srt = found; break; }
+                if (srt != null)
+                {
+                    var clip = srt.GetWorldRect(in canvasRect);
+                    if (_clipStack.Count > 0)
+                        clip = Intersect(_clipStack[^1], clip);
+                    _clipStack.Add(clip);
+                    pushed = true;
+                }
+            }
 
             // Collect UI element from this object
             foreach (var b in go.Behaviors)
@@ -238,6 +263,18 @@ namespace Game_Engine.Core.Rendering.UI
             {
                 GatherElements(child, in canvasRect, cache);
             }
+
+            if (pushed)
+                _clipStack.RemoveAt(_clipStack.Count - 1);
+        }
+
+        static RectTransform.Rect Intersect(in RectTransform.Rect a, in RectTransform.Rect b)
+        {
+            float x0 = Math.Max(a.X, b.X);
+            float y0 = Math.Max(a.Y, b.Y);
+            float x1 = Math.Min(a.X + a.Width, b.X + b.Width);
+            float y1 = Math.Min(a.Y + a.Height, b.Y + b.Height);
+            return new RectTransform.Rect(x0, y0, Math.Max(0f, x1 - x0), Math.Max(0f, y1 - y0));
         }
 
         private void EmitElement(UIElement element, in RectTransform.Rect canvasRect, ResourceCache cache)
@@ -259,7 +296,7 @@ namespace Game_Engine.Core.Rendering.UI
 
             var rect = rt.GetWorldRect(in canvasRect);
 
-            element.AdvanceOpacityTransition(Core.Time.deltaTime);
+            element.AdvanceOpacityTransition(Core.Time.unscaledDeltaTime);
 
             // Ask the element for its draw data
             var drawData = element.GetDrawData(in rect);
@@ -268,6 +305,8 @@ namespace Game_Engine.Core.Rendering.UI
             for (int q = 0; q < drawData.QuadCount; q++)
             {
                 var quad = drawData.Quads[q];
+                if (_clipStack.Count > 0 && !ClipQuad(ref quad, _clipStack[^1]))
+                    continue;
 
                 // Resolve Texture2D -> GPU handle via ResourceCache
                 uint texHandle;
@@ -430,6 +469,46 @@ namespace Game_Engine.Core.Rendering.UI
             }
 
             _gl.BindVertexArray(0);
+        }
+
+        static bool ClipQuad(ref UIQuad quad, in RectTransform.Rect clip)
+        {
+            float qx0 = Math.Min(quad.X0, quad.X1);
+            float qx1 = Math.Max(quad.X0, quad.X1);
+            float qy0 = Math.Min(quad.Y0, quad.Y1);
+            float qy1 = Math.Max(quad.Y0, quad.Y1);
+            float cx0 = clip.X, cy0 = clip.Y, cx1 = clip.X + clip.Width, cy1 = clip.Y + clip.Height;
+            if (qx1 <= cx0 || qx0 >= cx1 || qy1 <= cy0 || qy0 >= cy1)
+                return false;
+
+            float nx0 = Math.Max(qx0, cx0);
+            float ny0 = Math.Max(qy0, cy0);
+            float nx1 = Math.Min(qx1, cx1);
+            float ny1 = Math.Min(qy1, cy1);
+            float w = qx1 - qx0, h = qy1 - qy0;
+            if (w > 1e-5f)
+            {
+                float uL = quad.X0 <= quad.X1 ? quad.U0 : quad.U1;
+                float uR = quad.X0 <= quad.X1 ? quad.U1 : quad.U0;
+                float nu0 = uL + (uR - uL) * ((nx0 - qx0) / w);
+                float nu1 = uL + (uR - uL) * ((nx1 - qx0) / w);
+                if (quad.X0 <= quad.X1) { quad.U0 = nu0; quad.U1 = nu1; }
+                else { quad.U1 = nu0; quad.U0 = nu1; }
+            }
+            if (h > 1e-5f)
+            {
+                float vB = quad.Y0 <= quad.Y1 ? quad.V0 : quad.V1;
+                float vT = quad.Y0 <= quad.Y1 ? quad.V1 : quad.V0;
+                float nv0 = vB + (vT - vB) * ((ny0 - qy0) / h);
+                float nv1 = vB + (vT - vB) * ((ny1 - qy0) / h);
+                if (quad.Y0 <= quad.Y1) { quad.V0 = nv0; quad.V1 = nv1; }
+                else { quad.V1 = nv0; quad.V0 = nv1; }
+            }
+            if (quad.X0 <= quad.X1) { quad.X0 = nx0; quad.X1 = nx1; }
+            else { quad.X0 = nx1; quad.X1 = nx0; }
+            if (quad.Y0 <= quad.Y1) { quad.Y0 = ny0; quad.Y1 = ny1; }
+            else { quad.Y0 = ny1; quad.Y1 = ny0; }
+            return true;
         }
 
         public void Dispose()

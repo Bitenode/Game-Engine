@@ -667,6 +667,7 @@ The `SceneManager` provides a script-accessible API for loading scenes at runtim
 | API | Description |
 |-----|-------------|
 | `SceneManager.LoadScene(name)` | Queue a scene by name (looks in `Scenes/` folder) |
+| `SceneManager.LoadSceneAsync(name)` | Parse on a worker thread, then activate on the main thread |
 | `SceneManager.LoadSceneByPath(path)` | Queue a scene by file path |
 | `SceneManager.CurrentSceneName` | Name of the currently loaded scene (read-only) |
 | `SceneManager.HasPendingLoad` | `true` if a load is queued but not yet processed |

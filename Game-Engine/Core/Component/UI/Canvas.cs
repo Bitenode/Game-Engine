@@ -82,6 +82,14 @@ namespace Game_Engine.Core.Component.UI
         public static void ClearAll() => _all.Clear();
 
         /// <summary>
+        /// Overlay and Screen Space Camera currently share the 2D overlay draw/hit path
+        /// (camera-relative post-process compositing is not a separate pass yet).
+        /// </summary>
+        public bool IsScreenSpace =>
+            RenderMode == CanvasRenderMode.ScreenSpaceOverlay
+            || RenderMode == CanvasRenderMode.ScreenSpaceCamera;
+
+        /// <summary>
         /// Compute the root canvas rect for the current frame given the screen/viewport size.
         /// For ScreenSpaceOverlay this is the full viewport in pixels.
         /// </summary>

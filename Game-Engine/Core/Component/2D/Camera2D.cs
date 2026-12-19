@@ -34,8 +34,11 @@ namespace Game_Engine.Core.Component
         /// <summary>Smooth follow speed (0 = instant, higher = slower).</summary>
         [Persist] public float SmoothSpeed { get; set; } = 5f;
 
-        /// <summary>Offset from the follow target.</summary>
-        [Persist] public Vector3 FollowOffset { get; set; } = new(0, 0, -10);
+        /// <summary>
+        /// Offset from the follow target. Engine cameras look down −Z, so the default
+        /// sits the camera on +Z looking at the XY sprite plane.
+        /// </summary>
+        [Persist] public Vector3 FollowOffset { get; set; } = new(0, 0, 10);
 
         // ── Camera bounds (optional) ──
         /// <summary>Enable camera bounds clamping.</summary>
@@ -62,6 +65,16 @@ namespace Game_Engine.Core.Component
             if (cam != null)
             {
                 cam.Projection = Projection.Orthographic;
+                // Identity rotation looks down −Z. Sprites live on XY facing the camera from +Z.
+                if (Transform != null
+                    && MathF.Abs((float)Transform.Rotation.X) < 0.01f
+                    && MathF.Abs((float)Transform.Rotation.Y) < 0.01f
+                    && MathF.Abs((float)Transform.Rotation.Z) < 0.01f
+                    && Transform.Position.Z < 0)
+                {
+                    var p = Transform.Position;
+                    Transform.Position = new Vector3(p.X, p.Y, MathF.Abs((float)p.Z) < 0.01f ? 10f : -(float)p.Z);
+                }
             }
 
             if (!string.IsNullOrEmpty(FollowTargetName))

@@ -343,7 +343,7 @@ Each `GameObject` has **`Layer`** (0–31), editable in the Inspector next to **
 | **`PhysicsLayers.GetCollide` / `IgnoreLayerCollision` / `SetCollide`** | Bidirectional matrix — whether two layers generate body/trigger contacts |
 | **`PhysicsLayers.TryLoadFromProject` / `TrySaveToProject`** | `ProjectSettings/physics.layers.json` (editor Settings menu + player bootstrap) |
 
-Default matrix: almost everything collides; **Ignore Raycast (2)** collides with nothing; **UI (6)** ignores Default/Player/Projectile/Enemy. Edit names in **Settings → Physics Layers…**; change pairs in code via **`IgnoreLayerCollision`**.
+Default matrix: almost everything collides; **Ignore Raycast (2)** collides with nothing; **UI (6)** ignores Default/Player/Projectile/Enemy. Edit names and pair checkboxes in **Settings → Physics Layers…**; change pairs in code via **`IgnoreLayerCollision`**. The Inspector **Object** section picks a named layer.
 
 ### Query masks vs matrix
 

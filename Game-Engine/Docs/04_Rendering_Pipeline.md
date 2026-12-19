@@ -613,7 +613,7 @@ The engine includes a dedicated GPU-accelerated UI rendering pipeline for in-gam
 | `RectTransform` | Anchor-based 2D layout (relative to parent or canvas root) |
 | `UIElement` subclasses | Generate `UIQuad` draw data (position, UV, color, texture) |
 | `CanvasRenderer` | Collects quads, batches by texture, uploads to GPU, draws |
-| `UIEventSystem` | Per-frame pointer raycasting and event dispatch |
+| `UIEventSystem` | Per-frame pointer, keyboard, and gamepad UI dispatch |
 
 ### Rendering Pipeline
 

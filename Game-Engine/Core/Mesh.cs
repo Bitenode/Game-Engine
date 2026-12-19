@@ -234,6 +234,35 @@ public sealed class Mesh
         return new Mesh(v, BuildEdgesFromTriangles(t), t) { Kind = MeshKind.Generic };
     }
 
+    /// <summary>Quad on the XY plane (Z=0), centered, sizeX × sizeY. Faces +Z (2D sprites).</summary>
+    public static Mesh CreateQuadXY(float sizeX = 1f, float sizeY = 1f,
+        float u0 = 0f, float v0 = 0f, float u1 = 1f, float v1 = 1f, float z = 0f)
+    {
+        float hx = sizeX * 0.5f, hy = sizeY * 0.5f;
+        var v = new[]
+        {
+            new SN.Vector3(-hx, -hy, z),
+            new SN.Vector3( hx, -hy, z),
+            new SN.Vector3( hx,  hy, z),
+            new SN.Vector3(-hx,  hy, z),
+        };
+        int[] t = { 0, 1, 2, 0, 2, 3 }; // CCW, facing +Z
+        var uvs = new SN.Vector2[]
+        {
+            new(u0, v0), new(u1, v0), new(u1, v1), new(u0, v1)
+        };
+        return new Mesh(v, BuildEdgesFromTriangles(t), t)
+        {
+            Kind = MeshKind.Generic,
+            UVs = uvs,
+            Normals = new[]
+            {
+                new SN.Vector3(0, 0, 1), new SN.Vector3(0, 0, 1),
+                new SN.Vector3(0, 0, 1), new SN.Vector3(0, 0, 1)
+            }
+        };
+    }
+
     /// Plane on XZ with segments.
     public static Mesh CreatePlane(float sizeX = 2f, float sizeZ = 2f, int segX = 10, int segZ = 10)
     {
