@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Threading;
@@ -212,7 +213,16 @@ namespace Game_Engine.Core
         /// <summary>Save current root to a JSON scene file.</summary>
         public static void SaveToFile(string path)
         {
-            SceneSerialization.SaveScene(path, Root);
+            var additive = SceneManager.GetAdditiveRootSet();
+            var roots = new System.Collections.Generic.List<GameObject>();
+            foreach (var go in Root)
+            {
+                if (go.IsRuntimeGenerated) continue;
+                if (additive.Contains(go)) continue;
+                roots.Add(go);
+            }
+            SceneSerialization.SaveScene(path, roots);
+            SceneManager.SaveLoadedAdditiveScenes();
             _currentScenePath = path;
             SetDirty(false);
         }
@@ -232,6 +242,7 @@ namespace Game_Engine.Core
             DeferPlanetVegetationImport = true;
             try
             {
+                SceneManager.ClearAdditiveTracking();
                 var loaded = SceneSerialization.InstantiateScene(dto);
                 SceneService.ReplaceAll(loaded);
                 MaterialRebind.RepairScene();

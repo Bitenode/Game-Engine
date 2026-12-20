@@ -10,10 +10,22 @@ uniform int uHasTexture;
 uniform int uAlignVelocity;
 uniform int uParticleLook;
 
+// Play views draw onto the presentation framebuffer, whose depth buffer may not hold
+// the scene; sample the scene depth texture instead of relying on the hardware test.
+uniform sampler2D uSceneDepth;
+uniform int uUseSceneDepth;
+uniform vec2 uSceneDepthSize;
+
 out vec4 FragColor;
 
 void main()
 {
+    if (uUseSceneDepth != 0)
+    {
+        float sceneZ = texture(uSceneDepth, gl_FragCoord.xy / uSceneDepthSize).r;
+        if (gl_FragCoord.z > sceneZ + 1e-5) discard;
+    }
+
     if (uHasTexture != 0)
     {
         vec4 tex = texture(uParticleTex, vUV);

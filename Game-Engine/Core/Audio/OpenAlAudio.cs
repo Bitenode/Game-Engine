@@ -8,10 +8,10 @@ using System.Runtime.InteropServices;
 namespace Game_Engine.Core;
 
 /// <summary>
-/// Minimal OpenAL playback for 16-bit PCM WAV files (Linux/macOS/Android player builds).
-/// Limitations vs. the Windows NAudio backend: only uncompressed 16-bit PCM WAV is decoded
-/// (MP3/OGG/FLAC/compressed WAV are unsupported), and per-group DSP effects / ReverbZone
-/// wet-mix processing are not applied (mixer group volume and mute are honored).
+/// OpenAL playback for Linux/macOS/Android player builds.
+/// Decodes wav/ogg/mp3/flac to 16-bit PCM via <see cref="Audio.AudioPcmDecoder"/>.
+/// Per-group DSP effects / ReverbZone wet-mix processing are not applied
+/// (mixer group volume and mute are honored).
 /// </summary>
 static class OpenAlAudio
 {
@@ -28,15 +28,26 @@ static class OpenAlAudio
             try
             {
                 s_device = alcOpenDevice(null);
-                if (s_device == IntPtr.Zero) { s_failed = true; return; }
+                if (s_device == IntPtr.Zero)
+                {
+                    s_failed = true;
+                    Log.Error("[Audio] OpenAL could not open a playback device. Audio is disabled. On Android, ship libopenal.so with the APK or install OpenAL on the device.");
+                    return;
+                }
                 s_context = alcCreateContext(s_device, IntPtr.Zero);
-                if (s_context == IntPtr.Zero) { s_failed = true; return; }
+                if (s_context == IntPtr.Zero)
+                {
+                    s_failed = true;
+                    Log.Error("[Audio] OpenAL failed to create a context. Audio is disabled.");
+                    return;
+                }
                 alcMakeContextCurrent(s_context);
                 s_ready = true;
             }
-            catch
+            catch (Exception ex)
             {
                 s_failed = true;
+                Log.Error("[Audio] OpenAL init failed: " + ex.Message + ". Audio is disabled.");
             }
         }
     }
@@ -86,15 +97,11 @@ static class OpenAlAudio
         Ensure();
         if (!s_ready) return false;
 
-        var ext = Path.GetExtension(path);
-        if (!string.Equals(ext, ".wav", StringComparison.OrdinalIgnoreCase))
+        if (!Audio.AudioPcmDecoder.TryLoadPcm16(path, out var pcm, out int rate, out int ch))
         {
-            Log.Warning($"[AudioBackend] OpenAL backend only supports 16-bit PCM WAV files; '{Path.GetFileName(path)}' ({ext}) is not supported on this platform.");
+            Log.Error($"[AudioBackend] OpenAL could not decode '{Path.GetFileName(path)}'. Playback failed.");
             return false;
         }
-
-        if (!PcmWav.TryLoad(path, out var pcm, out int rate, out int ch))
-            return false;
 
         float effectiveVolume = volume * (mixerGroup?.EffectiveVolume ?? Audio.AudioMixer.Master.EffectiveVolume);
         float clampedPitch = Math.Clamp(pitch <= 0f ? 1f : pitch, 0.1f, 3f);
@@ -242,50 +249,6 @@ static class OpenAlAudio
     [DllImport(Lib)] static extern void alGetSourcei(uint source, int param, out int value);
     [DllImport(Lib)] static extern void alListener3f(int param, float x, float y, float z);
     [DllImport(Lib)] static extern void alListenerfv(int param, float[] values);
-}
-
-static class PcmWav
-{
-    public static bool TryLoad(string path, out byte[] pcm, out int sampleRate, out int channels)
-    {
-        pcm = Array.Empty<byte>();
-        sampleRate = 44100;
-        channels = 2;
-        try
-        {
-            using var fs = File.OpenRead(path);
-            using var br = new BinaryReader(fs);
-            if (new string(br.ReadChars(4)) != "RIFF") return false;
-            br.ReadInt32();
-            if (new string(br.ReadChars(4)) != "WAVE") return false;
-
-            short bits = 16;
-            while (fs.Position + 8 <= fs.Length)
-            {
-                var id = new string(br.ReadChars(4));
-                int size = br.ReadInt32();
-                long next = fs.Position + size;
-                if (id == "fmt ")
-                {
-                    short fmt = br.ReadInt16();
-                    channels = br.ReadInt16();
-                    sampleRate = br.ReadInt32();
-                    br.ReadInt32();
-                    br.ReadInt16();
-                    bits = br.ReadInt16();
-                    if (fmt != 1 || bits != 16) return false;
-                }
-                else if (id == "data")
-                {
-                    pcm = br.ReadBytes(size);
-                    return pcm.Length > 0;
-                }
-                fs.Position = next + (size & 1);
-            }
-        }
-        catch { }
-        return false;
-    }
 }
 
 static class SharedAudioPaths

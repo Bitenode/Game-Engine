@@ -85,6 +85,7 @@ namespace Game_Engine.Views
         string? _playSnapshotPath;
         /// <summary>Project .scene path before play snapshot overwrote <see cref="SceneService.CurrentScenePath"/>; restored after load.</summary>
         string? _scenePathBeforePlay;
+        readonly System.Collections.Generic.List<string> _additivePathsBeforePlay = new();
         // Cache material textures across play snapshot save/restore so they survive serialization
         private Dictionary<string, List<object>>? _snapshotMaterialTextures;
 
@@ -461,14 +462,7 @@ namespace Game_Engine.Views
 
             // Camera
             var cams = _cams;
-            Camera? cam = CameraService.MainOrFirst();
-            if (cam == null || !cam.Enabled)
-            {
-                for (int i = 0; i < cams.Count; i++)
-                {
-                    if (cams[i] != null && cams[i].Enabled) { cam = cams[i]; break; }
-                }
-            }
+            Camera? cam = PlayViewUtil.ResolveCamera(cams) ?? PlayViewUtil.ResolveCamera();
 
             SN.Matrix4x4 view, proj;
             if (cam != null)
@@ -839,12 +833,13 @@ namespace Game_Engine.Views
                     usePostFX ? (float)Core.Time.time : 0f, hdrInput: hdrInput);
             }
 
-            // PARTICLES — full-screen overlay (SSAO/shadow passes leave a half-width viewport).
-            if (res.Particle != null)
+            // PARTICLES — restore W×H (SSAO/shadow may leave a half-width viewport).
+            // World emitters depth-test against the scene; weather rain/snow stay a full-viewport overlay.
+            if (res.Particle != null && res.Cache != null)
             {
-                g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
-                g.Viewport(0, 0, (uint)W, (uint)H);
-                SceneRenderer.RenderParticles(g, res.Particle, res.Cache!, view, proj, W, H, overlayPass: true);
+                bool presented = finalSceneTex != null;
+                var depthFbo = presented ? (res.SceneFbo ?? res.GBufferFbo) : null;
+                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, proj, fb, W, H, depthFbo);
             }
             double postFxMs = (Stopwatch.GetTimestamp() - (useDeferred ? postFxT0 : postFxT1)) * 1000.0 / Stopwatch.Frequency;
 
@@ -950,7 +945,7 @@ namespace Game_Engine.Views
         void RebuildSceneCaches()
         {
             _sky = SceneQuery.FindBehaviors<Skybox>().FirstOrDefault();
-            _light = SceneQuery.FindBehaviors<Light>().FirstOrDefault(l => l.Enabled);
+            _light = PlayViewUtil.ResolveForwardLight();
             _cams.Clear();
             foreach (var c in SceneQuery.FindBehaviors<Camera>()) _cams.Add(c);
         }
@@ -1283,6 +1278,7 @@ namespace Game_Engine.Views
                         _started = false;
                     }
                     EnsurePlaySnapshot();
+                    NavMesh.EnsureBaked();
                     PlanetPlayerSpawner.EnsurePlayModeControllers();
                     EnsureAwakeStart();
                     PlanetPlayerSpawner.EnsurePlanetToolsOnPlayers();
@@ -1348,6 +1344,7 @@ namespace Game_Engine.Views
             try { System.IO.File.Delete(_playSnapshotPath); } catch { }
             _playSnapshotPath = null;
             _scenePathBeforePlay = null;
+            _additivePathsBeforePlay.Clear();
             _snapshotMaterialTextures = null;
         }
 
@@ -1359,7 +1356,17 @@ namespace Game_Engine.Views
             var tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"GE_PlaySnapshot_{Guid.NewGuid():N}.scene");
             // Save without SceneService.SaveToFile so CurrentScenePath stays the user's project scene.
             _scenePathBeforePlay = SceneService.CurrentScenePath;
-            SceneSerialization.SaveScene(tmp, SceneService.Root);
+            var additive = SceneManager.GetAdditiveRootSet();
+            var roots = new System.Collections.Generic.List<GameObject>();
+            foreach (var go in SceneService.Root)
+            {
+                if (go.IsRuntimeGenerated) continue;
+                if (additive.Contains(go)) continue;
+                roots.Add(go);
+            }
+            SceneSerialization.SaveScene(tmp, roots);
+            _additivePathsBeforePlay.Clear();
+            _additivePathsBeforePlay.AddRange(SceneManager.GetLoadedAdditivePaths());
             _playSnapshotPath = tmp;
         }
 
@@ -1367,6 +1374,9 @@ namespace Game_Engine.Views
         {
             if (_playSnapshotPath == null) return;
             SceneService.LoadFromFile(_playSnapshotPath);
+            foreach (var path in _additivePathsBeforePlay)
+                SceneManager.LoadAdditiveImmediate(path);
+            _additivePathsBeforePlay.Clear();
             SceneService.SetCurrentScenePath(_scenePathBeforePlay);
             _scenePathBeforePlay = null;
             // Re-apply cached material textures and transparent flags
@@ -1554,6 +1564,8 @@ namespace Game_Engine.Views
 
             if (_needsWarm) { WarmAllColliders(); _needsWarm = false; }
 
+            LoadingScreen.Tick();
+
             Profiler.BeginFrame();
 
             var dt = _updateWatch.IsRunning ? _updateWatch.Elapsed.TotalSeconds : 0.0;
@@ -1604,6 +1616,7 @@ namespace Game_Engine.Views
             Profiler.Begin("Physics");
             Core.Time.BeginFixedUpdate(FIXED_DT);
             Core.Physics.PhysicsCache.Tick();
+            Physics2D.Step((float)FIXED_DT);
             SceneService.TickActiveBehaviors(Profiler.ScriptPhase.FixedUpdate);
             Profiler.End();
 
@@ -1655,6 +1668,7 @@ namespace Game_Engine.Views
                 Profiler.Begin("Physics");
                 Core.Time.BeginFixedUpdate(FIXED_DT);
                 Core.Physics.PhysicsCache.Tick();
+                Physics2D.Step((float)FIXED_DT);
                 SceneService.TickActiveBehaviors(Profiler.ScriptPhase.FixedUpdate);
                 Profiler.End();
                 _fixedAccum -= FIXED_DT;

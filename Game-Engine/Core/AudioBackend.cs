@@ -13,8 +13,8 @@ namespace Game_Engine.Core
 #if XBOX_UWP
 #elif !WINDOWS
     /// <summary>
-    /// OpenAL + 16-bit PCM WAV backend for Linux/macOS/Android player builds.
-    /// Honors <see cref="AudioMixer"/> group volume/mute; non-WAV formats and DSP effects/reverb zones are not supported.
+    /// OpenAL backend for Linux/macOS/Android player builds.
+    /// Honors <see cref="AudioMixer"/> group volume/mute. Clips are decoded to PCM (wav/ogg/mp3/flac). DSP/reverb zones are not applied.
     /// </summary>
     public static class AudioBackend
     {

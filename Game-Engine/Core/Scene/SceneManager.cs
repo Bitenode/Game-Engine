@@ -123,6 +123,7 @@ public static class SceneManager
     private static readonly List<AsyncSceneLoadOperation> _pendingAsyncLoads = new();
     private static readonly List<PendingUnload> _pendingUnloads = new();
     private static readonly Dictionary<string, List<GameObject>> _additiveScenes = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> _additivePaths = new(StringComparer.OrdinalIgnoreCase);
 
     private static string? _currentSceneName;
 
@@ -255,6 +256,7 @@ public static class SceneManager
         lock (s_lock)
             _pendingAsyncLoads.Add(op);
 
+        LoadingScreen.Track(op);
         Log.Info($"[SceneManager] Starting async scene load ({mode}): {sceneName}");
 
         _ = Task.Run(() =>
@@ -402,6 +404,7 @@ public static class SceneManager
                 return;
             }
             _additiveScenes.Remove(unload.SceneName);
+            _additivePaths.Remove(unload.SceneName);
         }
 
         try
@@ -436,7 +439,10 @@ public static class SceneManager
             if (load.Mode == SceneLoadMode.Single)
             {
                 lock (s_lock)
+                {
                     _additiveScenes.Clear();
+                    _additivePaths.Clear();
+                }
 
             callOnDestroyAll();
             clearRegistries();
@@ -453,7 +459,7 @@ public static class SceneManager
             else
             {
                 var addedRoots = SceneService.LoadAdditiveFromFile(load.Path);
-                RegisterAdditiveRoots(sceneName, addedRoots);
+                RegisterAdditiveRoots(sceneName, addedRoots, load.Path);
 
                 rebuildCaches();
                 callAwakeStart();
@@ -489,7 +495,10 @@ public static class SceneManager
             if (op.Mode == SceneLoadMode.Single)
             {
                 lock (s_lock)
+                {
                     _additiveScenes.Clear();
+                    _additivePaths.Clear();
+                }
 
                 callOnDestroyAll();
                 clearRegistries();
@@ -507,7 +516,7 @@ public static class SceneManager
             else
             {
                 var addedRoots = SceneService.LoadAdditiveFromParsedDto(dto);
-                RegisterAdditiveRoots(op.SceneName, addedRoots);
+                RegisterAdditiveRoots(op.SceneName, addedRoots, op.ScenePath);
 
                 rebuildCaches();
                 callAwakeStart();
@@ -524,7 +533,7 @@ public static class SceneManager
         }
     }
 
-    private static void RegisterAdditiveRoots(string sceneName, List<GameObject> addedRoots)
+    private static void RegisterAdditiveRoots(string sceneName, List<GameObject> addedRoots, string? path = null)
     {
         lock (s_lock)
         {
@@ -532,6 +541,110 @@ public static class SceneManager
                 existing.AddRange(addedRoots);
             else
                 _additiveScenes[sceneName] = new List<GameObject>(addedRoots);
+            if (!string.IsNullOrWhiteSpace(path))
+                _additivePaths[sceneName] = path!;
+        }
+        foreach (var go in addedRoots)
+            MarkLoadedFromScene(go, sceneName);
+    }
+
+    static void MarkLoadedFromScene(GameObject go, string sceneName)
+    {
+        go.LoadedFromScene = sceneName;
+        foreach (var child in go.Children)
+            MarkLoadedFromScene(child, sceneName);
+    }
+
+    /// <summary>Root objects that belong to currently loaded additive scenes (editor save filter).</summary>
+    public static HashSet<GameObject> GetAdditiveRootSet()
+    {
+        var set = new HashSet<GameObject>();
+        lock (s_lock)
+        {
+            foreach (var kv in _additiveScenes)
+            {
+                foreach (var go in kv.Value)
+                    set.Add(go);
+            }
+        }
+        return set;
+    }
+
+    /// <summary>Editor: load an additive scene immediately (does not wait for Play).</summary>
+    public static int LoadAdditiveImmediate(string sceneNameOrPath)
+    {
+        string? resolved = ResolveScenePath(sceneNameOrPath);
+        if (resolved == null)
+        {
+            Log.Warning($"[SceneManager] Additive scene not found: {sceneNameOrPath}");
+            return 0;
+        }
+        string name = NormalizeSceneName(resolved);
+        var added = SceneService.LoadAdditiveFromFile(resolved);
+        RegisterAdditiveRoots(name, added, resolved);
+        SceneLoaded?.Invoke(name);
+        Log.Info($"[SceneManager] Editor additive load '{name}' ({added.Count} roots).");
+        return added.Count;
+    }
+
+    /// <summary>Editor: unload an additive scene immediately.</summary>
+    public static bool UnloadAdditiveImmediate(string sceneNameOrPath)
+    {
+        string name = NormalizeSceneName(sceneNameOrPath);
+        List<GameObject>? roots;
+        lock (s_lock)
+        {
+            if (!_additiveScenes.TryGetValue(name, out roots))
+                return false;
+            _additiveScenes.Remove(name);
+            _additivePaths.Remove(name);
+        }
+        foreach (var go in roots)
+        {
+            try { SceneService.Destroy(go); } catch { }
+        }
+        SceneUnloaded?.Invoke(name);
+        return true;
+    }
+
+    internal static void RegisterAdditiveRootsForTests(string sceneName, List<GameObject> addedRoots)
+        => RegisterAdditiveRoots(sceneName, addedRoots);
+
+    internal static void ClearAdditiveTrackingForTests()
+    {
+        lock (s_lock)
+        {
+            _additiveScenes.Clear();
+            _additivePaths.Clear();
+        }
+    }
+
+    /// <summary>Drop additive-scene bookkeeping after the primary scene is replaced.</summary>
+    public static void ClearAdditiveTracking() => ClearAdditiveTrackingForTests();
+
+    /// <summary>Resolved file paths of currently loaded additive scenes (editor play snapshot restore).</summary>
+    public static List<string> GetLoadedAdditivePaths()
+    {
+        lock (s_lock)
+            return new List<string>(_additivePaths.Values);
+    }
+
+    /// <summary>Write each loaded additive scene back to its own file (does not touch the primary scene).</summary>
+    public static void SaveLoadedAdditiveScenes()
+    {
+        List<(string path, List<GameObject> roots)> toSave = new();
+        lock (s_lock)
+        {
+            foreach (var kv in _additiveScenes)
+            {
+                if (_additivePaths.TryGetValue(kv.Key, out var path) && !string.IsNullOrWhiteSpace(path))
+                    toSave.Add((path, new List<GameObject>(kv.Value)));
+            }
+        }
+        foreach (var item in toSave)
+        {
+            try { SceneSerialization.SaveScene(item.path, item.roots); }
+            catch (Exception ex) { Log.Warning($"[SceneManager] Failed to save additive scene '{item.path}': {ex.Message}"); }
         }
     }
 
@@ -582,6 +695,7 @@ public static class SceneManager
             _pendingAsyncLoads.Clear();
             _pendingUnloads.Clear();
             _additiveScenes.Clear();
+            _additivePaths.Clear();
         }
         _currentSceneName = null;
         SaveSystem.SaveManager.CancelPendingLoads();

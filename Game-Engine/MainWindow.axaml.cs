@@ -10,6 +10,7 @@ using Game_Engine.Core.Component;
 using Game_Engine.Core.Editor;
 using Game_Engine.Core.Extensibility;
 using Game_Engine.Core.Input;
+using Game_Engine.Core.Audio;
 using Game_Engine.Core.Physics;
 using Game_Engine.Core.Rendering.GPU;
 using Game_Engine.Docking;
@@ -117,6 +118,16 @@ public partial class MainWindow : Window
         if (this.FindControl<MenuItem>("PhysicsLayersMenu") is { } physLayers)
             physLayers.Click += (_, __) => new PhysicsLayersWindow().Show(this);
 
+        if (this.FindControl<MenuItem>("AudioMixerMenu") is { } mixerMenu)
+            mixerMenu.Click += (_, __) => new AudioMixerWindow().Show(this);
+
+        if (this.FindControl<MenuItem>("BakeNavMeshMenu") is { } bakeNav)
+            bakeNav.Click += (_, __) =>
+            {
+                NavMesh.BakeFromScene();
+                SceneService.RequestFrame();
+            };
+
         if (this.FindControl<MenuItem>("MI_Guide") is { } guideItem)
             guideItem.Click += (_, __) => EditorGuideWindow.ShowOrActivate(this);
 
@@ -215,6 +226,8 @@ public partial class MainWindow : Window
         // Initial populate: AppDomain-only when no project; with a project, EditorScripts folder wins
         ExtensionService.RefreshForCurrentProject();
         EditorShortcutBindings.ReloadForCurrentProject();
+        AudioMixer.EnsureProjectHooks();
+        AudioMixer.TryLoadFromProject();
 
         // Also build once now so the bar is correct even if no extensions are found
         RebuildExtensionMenus();
@@ -228,6 +241,8 @@ public partial class MainWindow : Window
             Input.TryLoadBindingsFromProject();
             PhysicsLayers.EnsureProjectHooks();
             PhysicsLayers.TryLoadFromProject();
+            AudioMixer.EnsureProjectHooks();
+            AudioMixer.TryLoadFromProject();
         };
         ProjectService.ProjectClosed += () =>
         {
@@ -235,6 +250,7 @@ public partial class MainWindow : Window
             ExtensionService.RefreshForCurrentProject();
             Input.ResetToEngineDefaults();
             PhysicsLayers.ResetToDefaults();
+            AudioMixer.ResetToDefaults();
         };
 
         // Final: window title etc.
@@ -286,6 +302,7 @@ public partial class MainWindow : Window
         CommandRegistry.Register("editor.layout.reset", "Window: Reset Layout", () => ResetLayout());
 
         CommandRegistry.Register("editor.project.saveScene", "Project: Save Scene", () => _ = SaveSceneAsync(false), HasProject);
+        CommandRegistry.Register("editor.project.emptyScene", "Project: Empty Scene…", () => _ = CreateEmptySceneFromPaletteAsync(), HasProject);
         CommandRegistry.Register("editor.project.loadScene", "Project: Load Scene…", () => _ = PromptLoadSceneAsync(), HasProject);
         CommandRegistry.Register("editor.project.revealExplorer", "Project: Reveal in Explorer", RevealInExplorer, HasProject);
         CommandRegistry.Register("editor.project.buildSettings", "Project: Build Settings…", () => _ = OpenBuildSettingsAsync(), HasProject);
@@ -1025,6 +1042,18 @@ public partial class MainWindow : Window
         SceneService.LoadFromFile(path);
         ProjectService.RememberLastOpenedScene(path);
         Log.Info($"Scene loaded: {path}");
+    }
+
+    private async Task CreateEmptySceneFromPaletteAsync()
+    {
+        var panel = FindProjectPanel();
+        if (panel is null)
+        {
+            AddPanel(typeof(ProjectPanel));
+            panel = FindProjectPanel();
+        }
+        if (panel is null) return;
+        await panel.CreateEmptySceneAsync();
     }
 
     private async Task OpenBuildSettingsAsync()

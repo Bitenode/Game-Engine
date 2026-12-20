@@ -164,7 +164,7 @@ namespace Game_Engine.Core
             var dto = new SceneDTO
             {
                 Version = CurrentSceneVersion,
-                Root = root.Select(ToDTO).ToList()
+                Root = root.Where(go => go != null && !go.IsRuntimeGenerated).Select(ToDTO).ToList()
             };
 
             AtomicFile.WriteAllTextAtomic(path, JsonSerializer.Serialize(dto, _json));

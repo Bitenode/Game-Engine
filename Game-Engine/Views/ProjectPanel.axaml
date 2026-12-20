@@ -181,9 +181,10 @@
 			</Border>
 
 			<!-- Compact toolbar -->
-			<StackPanel Orientation="Horizontal" Spacing="4">
+			<WrapPanel Orientation="Horizontal">
 				<Button x:Name="BtnRefresh"
 						Classes="proj-tool-btn"
+						Margin="0,0,4,0"
 						ToolTip.Tip="Refresh project tree">
 					<StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
 						<Viewbox Width="13" Height="13" VerticalAlignment="Center">
@@ -197,6 +198,30 @@
 							</Canvas>
 						</Viewbox>
 						<TextBlock Text="Refresh" FontSize="12" VerticalAlignment="Center"/>
+					</StackPanel>
+				</Button>
+
+				<Button x:Name="BtnEmptyScene"
+						Classes="proj-tool-btn"
+						Margin="0,0,4,0"
+						ToolTip.Tip="Create an empty .scene file in the current folder"
+						Click="OnEmptySceneClick">
+					<StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+						<Viewbox Width="13" Height="13" VerticalAlignment="Center">
+							<Canvas Width="24" Height="24">
+								<Path Data="M5,4 H15 L19,8 V20 H5 Z M15,4 V8 H19"
+									  Stroke="{Binding $parent[Button].Foreground}"
+									  StrokeThickness="1.8"
+									  StrokeLineCap="Round"
+									  StrokeJoin="Round"
+									  Fill="Transparent"/>
+								<Path Data="M9,13 H15 M12,10 V16"
+									  Stroke="{Binding $parent[Button].Foreground}"
+									  StrokeThickness="1.8"
+									  StrokeLineCap="Round"/>
+							</Canvas>
+						</Viewbox>
+						<TextBlock Text="Empty Scene" FontSize="12" VerticalAlignment="Center"/>
 					</StackPanel>
 				</Button>
 
@@ -224,7 +249,7 @@
 						</Canvas>
 					</Viewbox>
 				</Button>
-			</StackPanel>
+			</WrapPanel>
 		</StackPanel>
 
 		<!-- Framed tree of project folders/files + empty state -->

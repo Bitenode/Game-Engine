@@ -45,6 +45,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     // Gizmo GL resources (lines + arrowhead cones)
     private uint _gizmoVao;
     private uint _gizmoVbo;
+    private uint _navVao;
+    private uint _navVbo;
+    private int _navLineFloats;
 
     // Collider gizmo GL resources (dynamic line buffer)
     private uint _colliderVao;
@@ -1288,9 +1291,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         foreach (var b in go.Behaviors)
         {
             if (_cachedSkybox == null && b is Skybox sb && sb.IsActiveAndEnabled) _cachedSkybox = sb;
-            if (_cachedLight == null && b is Light lt && lt.IsActiveAndEnabled) _cachedLight = lt;
         }
-        if (_cachedSkybox != null && _cachedLight != null) return; // found both
+        if (_cachedSkybox != null) return;
         foreach (var c in go.Children) CacheSkyboxAndLight(c);
     }
 
@@ -1804,7 +1806,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         if (_sceneQueryDirty)
         {
             _cachedSkybox = null;
-            _cachedLight = null;
+            _cachedLight = PlayViewUtil.ResolveForwardLight();
             foreach (var root in SceneService.Root)
                 CacheSkyboxAndLight(root);
             _sceneQueryDirty = false;
@@ -2179,6 +2181,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
         // --- COLLIDER GIZMO PASS (GL lines — always visible on top) ---
         RenderColliderGizmosGL(g, view, proj);
+        RenderNavMeshOverlayGL(g, view, proj);
 
         // --- TERRAIN BRUSH GIZMO PASS (GL lines — independent of collider toggle) ---
         if (ShowTerrainGizmos)
@@ -3339,6 +3342,43 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         DrawColliderLineBatch(g, _colLinesFaintDamage, 1f, 0.25f, 0.2f, 0.22f);
         DrawColliderLineBatch(g, _colLinesFaintCheckpoint, 0.2f, 1f, 0.35f, 0.22f);
 
+        g.BindVertexArray(0);
+        g.Disable(EnableCap.Blend);
+    }
+
+    unsafe void RenderNavMeshOverlayGL(GL g, SN.Matrix4x4 view, SN.Matrix4x4 proj)
+    {
+        if (!NavMesh.IsBaked || NavMesh.Vertices == null || NavMesh.Triangles == null) return;
+        if (_wireShader == null || _colliderVao == 0) return;
+
+        var verts = NavMesh.Vertices;
+        var tris = NavMesh.Triangles;
+        var lines = new List<float>(tris.Length * 6);
+        for (int i = 0; i + 2 < tris.Length; i += 3)
+        {
+            var a = verts[tris[i]];
+            var b = verts[tris[i + 1]];
+            var c = verts[tris[i + 2]];
+            void Edge(SN.Vector3 p, SN.Vector3 q)
+            {
+                lines.Add(p.X); lines.Add(p.Y); lines.Add(p.Z);
+                lines.Add(q.X); lines.Add(q.Y); lines.Add(q.Z);
+            }
+            Edge(a, b); Edge(b, c); Edge(c, a);
+        }
+        if (lines.Count == 0) return;
+
+        var mvp = view * proj;
+        _wireShader.Use();
+        _wireShader.SetMatrix4("uMVP", mvp);
+        g.Disable(EnableCap.DepthTest);
+        g.Disable(EnableCap.CullFace);
+        g.Enable(EnableCap.Blend);
+        g.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        g.BindVertexArray(_colliderVao);
+        g.BindBuffer(BufferTargetARB.ArrayBuffer, _colliderVbo);
+        g.LineWidth(1.5f);
+        DrawColliderLineBatch(g, lines, 0.25f, 0.85f, 0.45f, 0.85f);
         g.BindVertexArray(0);
         g.Disable(EnableCap.Blend);
     }

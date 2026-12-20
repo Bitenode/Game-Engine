@@ -11,7 +11,7 @@ using Windows.Storage;
 
 namespace Game_Engine.Core
 {
-    /// <summary>WAV and MP3 through AudioGraph. Ogg is logged and skipped.</summary>
+    /// <summary>WAV and MP3 through AudioGraph. Ogg/FLAC decode to a temp WAV when possible.</summary>
     public static class AudioBackend
     {
         static AudioGraph? _graph;
@@ -49,8 +49,21 @@ namespace Game_Engine.Core
             var ext = Path.GetExtension(abs).ToLowerInvariant();
             if (ext is ".ogg" or ".flac")
             {
-                Log.Warning("[AudioBackend] Xbox AudioGraph does not decode " + ext + " (" + Path.GetFileName(abs) + ").");
-                return null;
+                if (Audio.AudioPcmDecoder.TryLoadPcm16(abs, out var pcm, out int rate, out int ch))
+                {
+                    var tmp = Audio.AudioPcmDecoder.WriteTempWav(pcm, rate, ch);
+                    if (tmp != null) abs = tmp;
+                    else
+                    {
+                        Log.Error("[AudioBackend] Xbox failed to write decoded WAV for " + Path.GetFileName(abs) + ".");
+                        return null;
+                    }
+                }
+                else
+                {
+                    // Last chance: some consoles can open the original through AudioGraph.
+                    Log.Warning("[AudioBackend] Xbox decoder missed " + ext + " (" + Path.GetFileName(abs) + "); trying AudioGraph directly.");
+                }
             }
             EnsureGraph();
             if (_graph == null) return null;

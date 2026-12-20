@@ -21,7 +21,9 @@ MyGame/
 ├── Builds/                 # Compiled script assemblies (auto-generated)
 │   └── EditorScripts_<timestamp>.dll
 ├── ProjectSettings/        # Project-level settings
-│   └── input.bindings.json # Input axis and action bindings
+│   ├── input.bindings.json # Input axis and action bindings
+│   ├── physics.layers.json # Named layers + collision matrix
+│   └── audio.mixer.json    # Mixer group volume/mute
 └── Temp/                   # Temporary working files
 ```
 
@@ -107,7 +109,7 @@ A scene is a JSON file (`.scene`) containing the complete hierarchy of GameObjec
 |--------|-----|----------|
 | **Save** | File > Save Scene | Ctrl+S |
 | **Load** | Double-click `.scene` in Project Panel | — |
-| **New** | Right-click in Project Panel > New Scene | — |
+| **New** | Project Panel **Empty Scene**, or **+** > New Scene | — |
 
 ### Dirty State + Unsaved Guard
 - Scene changes now track a dirty flag.
@@ -116,50 +118,50 @@ A scene is a JSON file (`.scene`) containing the complete hierarchy of GameObjec
 - Autosave runs only when dirty and autosave is enabled for the project.
 
 ### Scene Format
+Scene files are camelCase JSON, **`version`: 2**, with a **`root`** array. Transforms use **`localPosition`** / **`localRotationEuler`** / **`localScale`**. Behavior types are assembly-qualified names.
 ```json
 {
-  "Objects": [
+  "version": 2,
+  "root": [
     {
-      "Name": "Main Camera",
-      "Transform": {
-        "Position": [0, 5, -10],
-        "Rotation": [15, 0, 0],
-        "Scale": [1, 1, 1]
+      "name": "Main Camera",
+      "transform": {
+        "localPosition": [0, 5, 10],
+        "localRotationEuler": [0, 0, 0],
+        "localScale": [1, 1, 1]
       },
-      "Behaviors": [
+      "behaviors": [
         {
-          "Type": "Camera",
-          "Properties": {
+          "type": "Game_Engine.Core.Component.Camera, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
             "FieldOfView": 60,
             "Near": 0.1,
             "Far": 1000,
-            "Projection": "Perspective",
-            "Clear": "Skybox",
             "IsMain": true
           }
         }
       ],
-      "Children": []
+      "children": []
     },
     {
-      "Name": "Directional Light",
-      "Transform": {
-        "Position": [0, 10, 0],
-        "Rotation": [50, -30, 0],
-        "Scale": [1, 1, 1]
+      "name": "Directional Light",
+      "transform": {
+        "localPosition": [0, 10, 0],
+        "localRotationEuler": [50, -30, 0],
+        "localScale": [1, 1, 1]
       },
-      "Behaviors": [
+      "behaviors": [
         {
-          "Type": "Light",
-          "Properties": {
-            "Type": "Directional",
+          "type": "Game_Engine.Core.Component.Light, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": {
+            "Type": 0,
             "Intensity": 1.0,
             "Color": "#FFFFFFFF",
             "CastShadows": true
           }
         }
       ],
-      "Children": []
+      "children": []
     }
   ]
 }
@@ -438,7 +440,7 @@ The `AudioManager` provides global audio management:
 | **Global Control** | `PlayOneShot()`, `StopAll()`, `PauseAll()`, `ResumeAll()` |
 
 ### AudioBackend
-Low-level audio playback on Windows via **NAudio 3.0.1** (non-Windows `Engine.Player` builds use OpenAL + PCM WAV where configured):
+Low-level audio playback on Windows via **NAudio 3.0.1** (non-Windows `Engine.Player` builds use OpenAL; clips decode wav/ogg/mp3/flac to PCM when a decoder is available):
 
 | Feature | Description |
 |---------|-------------|
@@ -466,6 +468,7 @@ Hierarchical audio mixing system with group-based volume control and effects:
 - **Volume control** — per-group volume with master bus
 - **Effects** — per-group audio effects (reverb, EQ, compression)
 - **Integration** — works with `ReverbZone` components for spatial reverb
+- **Persistence** — **Settings → Audio Mixer…** edits groups; **Save** writes `ProjectSettings/audio.mixer.json`. Game View **Mute** toggles the Master group.
 
 ---
 
@@ -575,8 +578,9 @@ Standalone **Engine.Player** calls **`NetworkManager.Stop()`** when the game win
 
 | Value | Meaning |
 |-------|---------|
-| **`StatePayloadFormatVersion = 1`** | Default: leading format byte + full floats + optional `NetworkTransform` tail. |
+| **`StatePayloadFormatVersion = 1`** | Leading format byte + full floats + optional `NetworkTransform` tail. Still loadable. |
 | **`StatePayloadFormatVersion = 2`** | Quantized `int16` transform components (smaller packets); must match on server and all clients. |
+| **`StatePayloadFormatVersion = 3`** | **Default for new sessions:** delta flags + floats (only changed channels). v1/v2 remain loadable. |
 
 ### Headless / dedicated server
 
@@ -631,7 +635,7 @@ Set **`PlaySceneName`** to the **same** gameplay scene file name (without `.scen
 | **`Terrain`** | Persists height/splat/etc. under **`TerrainAssetPath`** (`.terrain.json` / `.terrain.bin`). See [05 — Terrain System](05_Terrain_System.md). Edits call **`Terrain.Save()`** / asset write on the machine that sculpted. |
 | **`PlanetTerrain`** | Planet height and biome data live in **`.planet`** / linked assets; see [13 — Planet System](13_Planet_System.md). With **`StreamSurfaceFromServerWhenClient`**, clients **do not** run procedural chunk mesh generation — they request meshes from the server. |
 | **`TerrainStreamer`** | With **`StreamTilesFromServerWhenClient`**, clients request tile heightmaps from the server instead of loading local **`TilesSubfolder`** files. Add **`NetworkIdentity`** on the streamer (and matching **`NetworkId`**) when multiple streamers exist. |
-| **`SaveManager`** | Slot JSON saves **`ISaveable`** behaviors plus **`SceneName`**. **`Load(slot)`** calls **`SceneManager.LoadScene`** when the saved scene differs, then applies `ISaveable` data on **`SceneLoaded`**. Use **`LoadIntoCurrentScene`** to skip the scene change. **`Terrain`** / **`PlanetTerrain`** are **not** `ISaveable` by default—use terrain/planet asset files for world shape, or implement **`ISaveable`** on a wrapper if you need slot data to reference asset paths. |
+| **`SaveManager`** | Slot JSON saves **`ISaveable`** behaviors, their GameObject transforms, plus **`SceneName`**. Editor saves go to `{project}/Saves`. Standalone player saves go to `%LOCALAPPDATA%/GameEngine/Saves`. **`Load(slot)`** calls **`SceneManager.LoadScene`** when the saved scene differs, then applies data on **`SceneLoaded`**. Use **`LoadIntoCurrentScene`** to skip the scene change. **`Terrain`** / **`PlanetTerrain`** voxel worlds are **not** serialized by SaveManager. |
 
 For multiplayer, you can either treat **terrain/planet files** as shared level data (same files on every peer) **or** use **server streaming** (`StreamSurfaceFromServerWhenClient` / `StreamTilesFromServerWhenClient`) so only the host generates procedural surfaces. Use **network components** for objects that move or change at runtime. After connecting, check the log for **`[NetworkWorld]`** fingerprint lines — when streaming, the client log notes **`streamSurface=1`** / **`streamTiles=1`** for components that rely on the server.
 
@@ -667,7 +671,8 @@ The `SceneManager` provides a script-accessible API for loading scenes at runtim
 | API | Description |
 |-----|-------------|
 | `SceneManager.LoadScene(name)` | Queue a scene by name (looks in `Scenes/` folder) |
-| `SceneManager.LoadSceneAsync(name)` | Parse on a worker thread, then activate on the main thread |
+| `SceneManager.LoadSceneAsync(name)` | Parse on a worker thread, then activate on the main thread. The built-in **LoadingScreen** overlay tracks `Progress`. |
+| `SceneManager.LoadScene(name, Additive)` | Load additively; editor Project context **Load Additive** / **Unload Additive** |
 | `SceneManager.LoadSceneByPath(path)` | Queue a scene by file path |
 | `SceneManager.CurrentSceneName` | Name of the currently loaded scene (read-only) |
 | `SceneManager.HasPendingLoad` | `true` if a load is queued but not yet processed |

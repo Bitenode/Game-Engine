@@ -383,7 +383,7 @@
 
 									<!-- Name -->
 									<TextBlock Grid.Column="1"
-											   Text="{Binding Name}"
+											   Text="{Binding HierarchyLabel}"
 											   TextTrimming="CharacterEllipsis"
 											   VerticalAlignment="Center">
 										<TextBlock.Foreground>

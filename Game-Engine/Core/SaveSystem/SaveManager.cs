@@ -128,11 +128,15 @@ namespace Game_Engine.Core.SaveSystem
         static void ApplySaveData(SaveData saveData)
         {
             var lookup = new Dictionary<string, Dictionary<string, object>>();
+            var xforms = new Dictionary<string, SaveEntry>();
             foreach (var entry in saveData.Entries)
+            {
                 lookup[entry.SaveId] = entry.Data;
+                xforms[entry.SaveId] = entry;
+            }
 
             foreach (var root in SceneService.Root)
-                ApplySaveables(root, lookup);
+                ApplySaveables(root, lookup, xforms);
 
             Log.Info($"[SaveManager] Game loaded from slot {saveData.SlotId}");
         }
@@ -200,10 +204,22 @@ namespace Game_Engine.Core.SaveSystem
                 {
                     var data = new Dictionary<string, object>();
                     saveable.OnSave(data);
+                    var t = go.Transform;
                     entries.Add(new SaveEntry
                     {
                         SaveId = saveable.SaveId,
                         ComponentType = behavior.GetType().Name,
+                        ObjectName = go.Name,
+                        PosX = (float)t.Position.X,
+                        PosY = (float)t.Position.Y,
+                        PosZ = (float)t.Position.Z,
+                        RotX = (float)t.Rotation.X,
+                        RotY = (float)t.Rotation.Y,
+                        RotZ = (float)t.Rotation.Z,
+                        ScaleX = (float)t.Scale.X,
+                        ScaleY = (float)t.Scale.Y,
+                        ScaleZ = (float)t.Scale.Z,
+                        TransformSaved = true,
                         Data = data
                     });
                 }
@@ -213,25 +229,41 @@ namespace Game_Engine.Core.SaveSystem
                 CollectSaveables(child, entries);
         }
 
-        private static void ApplySaveables(GameObject go, Dictionary<string, Dictionary<string, object>> lookup)
+        private static void ApplySaveables(GameObject go, Dictionary<string, Dictionary<string, object>> lookup,
+            Dictionary<string, SaveEntry> xforms)
         {
             foreach (var behavior in go.Behaviors)
             {
                 if (behavior is ISaveable saveable && lookup.TryGetValue(saveable.SaveId, out var data))
+                {
                     saveable.OnLoad(data);
+                    if (xforms.TryGetValue(saveable.SaveId, out var xf) && xf.TransformSaved)
+                    {
+                        go.Transform.Position = new Vector3(xf.PosX, xf.PosY, xf.PosZ);
+                        go.Transform.Rotation = new Vector3(xf.RotX, xf.RotY, xf.RotZ);
+                        go.Transform.Scale = new Vector3(xf.ScaleX, xf.ScaleY, xf.ScaleZ);
+                    }
+                }
             }
 
             foreach (var child in go.Children)
-                ApplySaveables(child, lookup);
+                ApplySaveables(child, lookup, xforms);
         }
+
+        internal static string GetSavesDirectoryForTests() => GetSavesDirectory();
 
         private static string GetSavesDirectory()
         {
+#if PLAYER
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "GameEngine", "Saves");
+#else
             var proj = ProjectService.Current;
             if (proj != null)
                 return Path.Combine(proj.RootPath, "Saves");
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "GameEngine", "Saves");
+#endif
         }
 
         private static string GetSlotPath(int slotId)
@@ -253,6 +285,17 @@ namespace Game_Engine.Core.SaveSystem
         {
             public string SaveId { get; set; } = "";
             public string ComponentType { get; set; } = "";
+            public string ObjectName { get; set; } = "";
+            public float PosX { get; set; }
+            public float PosY { get; set; }
+            public float PosZ { get; set; }
+            public float RotX { get; set; }
+            public float RotY { get; set; }
+            public float RotZ { get; set; }
+            public float ScaleX { get; set; } = 1f;
+            public float ScaleY { get; set; } = 1f;
+            public float ScaleZ { get; set; } = 1f;
+            public bool TransformSaved { get; set; }
             public Dictionary<string, object> Data { get; set; } = new();
         }
 

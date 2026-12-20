@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Runtime.Loader;
 using System.Text.Json;
+using Game_Engine.Core.Audio;
 using Game_Engine.Core.Physics;
 
 namespace Game_Engine.Core
@@ -129,6 +130,7 @@ namespace Game_Engine.Core
             TryInstallInputBindings(cfg.DataDir, TempRoot);
             TryInstallRenderingSettings(cfg.DataDir, TempRoot);
             TryInstallPhysicsLayers(cfg.DataDir, TempRoot);
+            TryInstallAudioMixer(cfg.DataDir, TempRoot);
 
             LastScriptError = null;
             var scriptsDll = Path.Combine(cfg.DataDir, "GameScripts.dll");
@@ -332,6 +334,31 @@ namespace Game_Engine.Core
             catch (Exception ex)
             {
                 Log.Warning($"[Player] Could not load physics layers: {ex.Message}");
+            }
+        }
+
+        public static void TryInstallAudioMixer(string dataDir, string? projectRoot)
+        {
+            if (string.IsNullOrEmpty(projectRoot)) return;
+            var src = Path.Combine(dataDir, "ProjectSettings", AudioMixer.SettingsFileName);
+            try
+            {
+                if (File.Exists(src))
+                {
+                    var dstDir = Path.Combine(projectRoot, "ProjectSettings");
+                    var dst = Path.Combine(dstDir, AudioMixer.SettingsFileName);
+                    if (!string.Equals(Path.GetFullPath(src), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
+                    {
+                        Directory.CreateDirectory(dstDir);
+                        File.Copy(src, dst, overwrite: true);
+                    }
+                }
+                AudioMixer.EnsureProjectHooks();
+                AudioMixer.TryLoadFromProject();
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Player] Could not load audio mixer: {ex.Message}");
             }
         }
     }

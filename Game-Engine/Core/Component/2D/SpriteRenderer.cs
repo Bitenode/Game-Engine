@@ -164,6 +164,7 @@ namespace Game_Engine.Core.Component
     /// Sprite animation component — plays frame-by-frame animation from a spritesheet.
     /// Drives a SpriteRenderer's UV region over time.
     /// </summary>
+    [ComponentCategory("2D")]
     [Require(typeof(SpriteRenderer))]
     public sealed class SpriteAnimator : Behavior
     {
@@ -182,6 +183,7 @@ namespace Game_Engine.Core.Component
         [Persist] public int TotalFrames { get; set; } = 1;
         [Persist] public bool Loop { get; set; } = true;
         [Persist] public bool PlayOnAwake { get; set; } = true;
+        [Persist] public string ClipsJson { get; set; } = "[]";
 
         private readonly Dictionary<string, SpriteClip> _clips = new();
         private float _timer;
@@ -192,8 +194,15 @@ namespace Game_Engine.Core.Component
         public int CurrentFrame => _currentFrame;
         public bool IsPlaying => _playing;
 
+        public IReadOnlyList<SpriteClip> GetClips()
+        {
+            EnsureClipsLoaded();
+            return new List<SpriteClip>(_clips.Values);
+        }
+
         public void AddClip(string name, int startFrame, int frameCount, float fps = 12f, bool loop = true)
         {
+            EnsureClipsLoaded();
             _clips[name] = new SpriteClip
             {
                 Name = name,
@@ -202,10 +211,38 @@ namespace Game_Engine.Core.Component
                 FrameRate = fps,
                 Loop = loop
             };
+            WriteClipsJson();
+        }
+
+        void EnsureClipsLoaded()
+        {
+            if (_clips.Count > 0) return;
+            if (string.IsNullOrWhiteSpace(ClipsJson) || ClipsJson == "[]") return;
+            try
+            {
+                var list = System.Text.Json.JsonSerializer.Deserialize<List<SpriteClip>>(ClipsJson);
+                if (list == null) return;
+                foreach (var c in list)
+                    if (!string.IsNullOrWhiteSpace(c.Name))
+                        _clips[c.Name] = c;
+            }
+            catch { }
+        }
+
+        void WriteClipsJson()
+        {
+            ClipsJson = System.Text.Json.JsonSerializer.Serialize(new List<SpriteClip>(_clips.Values));
+        }
+
+        public override void PostDeserialize()
+        {
+            _clips.Clear();
+            EnsureClipsLoaded();
         }
 
         public void Play(string clipName)
         {
+            EnsureClipsLoaded();
             if (_clips.TryGetValue(clipName, out var clip))
             {
                 _currentClip = clip;
@@ -229,13 +266,23 @@ namespace Game_Engine.Core.Component
 
         public override void Start()
         {
-            if (PlayOnAwake)
-                Play();
+            if (!PlayOnAwake) return;
+            EnsureClipsLoaded();
+            if (_clips.Count > 0)
+            {
+                foreach (var clip in _clips.Values)
+                {
+                    Play(clip.Name);
+                    return;
+                }
+            }
+            Play();
         }
 
         public override void Update()
         {
             if (!_playing) return;
+            EnsureClipsLoaded();
 
             float fps = _currentClip?.FrameRate ?? FrameRate;
             bool loop = _currentClip?.Loop ?? Loop;

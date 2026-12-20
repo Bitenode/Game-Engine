@@ -40,7 +40,8 @@ Github Engine/
 ### Android, MSIX / Store, and Xbox from Build Settings
 
 - **Asset packing** — `Data/Assets.dll` includes **only files referenced by the scenes in the build list** (plus material textures and common model sidecars), not the entire project `Assets/` folder. A Main Menu–only build therefore stays small; unused GB of models/textures are left out. The player caches extracted assets across launches.
-- **Android** — Build Settings runs `dotnet publish` on `Engine.Player.Android` with `-f net9.0-android35.0`. The Android host currently pins **Avalonia 11.3.11** (desktop/editor use **Avalonia 12** on .NET 9); **Avalonia.Android 12.x requires .NET 10** (`net10.0-android36.0`) — upgrade the Android TFM and packages after installing the .NET 10 SDK. Game `Data` is zipped and passed as **`Data.zip`** in the APK **assets**; the player extracts it on first launch (see `Engine.Player.Android` and player `Program.cs` for asset loading). Install the [.NET Android workload](https://learn.microsoft.com/dotnet/mobile/get-started) (`dotnet workload install android`). Release APK signing: set keystore properties as in [Avalonia Android deployment](https://docs.avaloniaui.net/docs/deployment/android).
+- **Dedicated server** — Build Settings **Player Settings → Dedicated Server / Headless** writes `RunDedicatedServer.bat` / `.sh` next to the published player. Those scripts launch `Engine.Player --dedicated` (existing dedicated CLI).
+- **Android** — OpenAL playback needs a native OpenAL library (`libopenal.so`). If the device cannot open an OpenAL device, the player logs an error instead of failing silently. Clip decode on Android is 16-bit PCM WAV; other formats log an error. Build Settings runs `dotnet publish` on `Engine.Player.Android` with `-f net9.0-android35.0`. The Android host currently pins **Avalonia 11.3.11** (desktop/editor use **Avalonia 12** on .NET 9); **Avalonia.Android 12.x requires .NET 10** (`net10.0-android36.0`) — upgrade the Android TFM and packages after installing the .NET 10 SDK. Game `Data` is zipped and passed as **`Data.zip`** in the APK **assets**; the player extracts it on first launch (see `Engine.Player.Android` and player `Program.cs` for asset loading). Install the [.NET Android workload](https://learn.microsoft.com/dotnet/mobile/get-started) (`dotnet workload install android`). Release APK signing: set keystore properties as in [Avalonia Android deployment](https://docs.avaloniaui.net/docs/deployment/android).
 - **Windows MSIX / Microsoft Store** — The `Engine.Player` project includes **`Properties/Package.appxmanifest`** for packaged desktop identity. Publishing with **`net9.0-windows10.0.19041.0`** produces a layout suitable for **MSIX** / Store tooling (Visual Studio “Packaging” or `dotnet publish` with Windows App SDK / Windows packaging projects). The editor build panel should use the same output folder conventions as the CLI (`publish/` under the player project, plus copied `Data/`). Replace placeholder `Assets/` tiles and set a valid package **identity** publisher before Store submission.
 - **Xbox** — See [Xbox platforms (UWP vs GDK)](#xbox-platforms-uwp-vs-gdk) and [UWP Dev Mode packaging](#xbox--visual-studio-packaging-uwp-dev-mode) below.
 
@@ -175,16 +176,16 @@ Both projects build under all configurations.
 
 | Package | Version | Category | Purpose |
 |---------|---------|----------|---------|
-| `Avalonia` | `12.*` | UI | Core cross-platform UI framework |
-| `Avalonia.Desktop` | `12.*` | UI | Desktop platform integration (Windows/macOS/Linux) |
-| `Avalonia.Themes.Fluent` | `12.*` | UI | Fluent design theme (modern look) |
-| `Avalonia.Fonts.Inter` | `12.*` | UI | Inter font family for the editor UI |
+| `Avalonia` | `12.1.1` | UI | Core cross-platform UI framework |
+| `Avalonia.Desktop` | `12.1.1` | UI | Desktop platform integration (Windows/macOS/Linux) |
+| `Avalonia.Themes.Fluent` | `12.1.1` | UI | Fluent design theme (modern look) |
+| `Avalonia.Fonts.Inter` | `12.1.1` | UI | Inter font family for the editor UI |
 | `Silk.NET.OpenGL` | `2.23.0` | Rendering | OpenGL / OpenGL ES 3.0 bindings |
-| `AssimpNet` | `5.0.0-beta1` | Import | 3D model loading (FBX, OBJ, glTF 2, DAE). Engine.Player and the Android player still reference `4.1.0` |
-| `SkiaSharp` | `2.88.9` | Image | 2D image decoding (PNG, JPG, BMP) |
-| `Microsoft.CodeAnalysis.CSharp` | `4.14.0` | Scripting | Roslyn C# compiler for runtime script compilation |
-| `NAudio` | `3.0.1` | Audio | Audio playback backend |
-| `System.Reactive` | `6.1.0` | Reactive | Observable-based event programming |
+| `AssimpNet` | `4.1.0` | Import | 3D model loading (FBX, OBJ, glTF 2, DAE) |
+| `SkiaSharp` | `4.151.1` | Image | 2D image decoding (PNG, JPG, BMP). Android player pins `3.119.2` |
+| `Microsoft.CodeAnalysis.CSharp` | `5.9.0` | Scripting | Roslyn C# compiler for runtime script compilation |
+| `NAudio` | `3.0.1` | Audio | Audio playback / decode backend |
+| `System.Reactive` | `7.0.0` | Reactive | Observable-based event programming |
 | `AutoConstructor` | `5.6.0` | Codegen | Source generator for constructor boilerplate |
 
 **AutoConstructor** is configured as a build-only dependency:
@@ -332,12 +333,12 @@ Same as the editor project **except**:
 
 | Included | Excluded |
 |----------|----------|
-| Avalonia 12.* (all 4 packages) | Microsoft.CodeAnalysis.CSharp 4.14.0 |
+| Avalonia 12.1.1 (all 4 packages) | Microsoft.CodeAnalysis.CSharp 5.9.0 |
 | Silk.NET.OpenGL 2.23.0 | |
 | AssimpNet 4.1.0 | |
-| SkiaSharp 2.88.9 | |
+| SkiaSharp 4.151.1 | |
 | NAudio 3.0.1 | |
-| System.Reactive 6.1.0 | |
+| System.Reactive 7.0.0 | |
 | AutoConstructor 5.6.0 | |
 
 ### Player Startup

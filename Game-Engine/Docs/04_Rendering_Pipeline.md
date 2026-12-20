@@ -20,14 +20,14 @@ Each frame, both SceneView and GameView execute these passes in order:
  7. Opaque Pass             (Frustum-culled — standard/terrain/skinned shaders)
  8. Water Pass              (Gerstner wave displacement, Fresnel, foam)
  9. Transparent Pass        (Back-to-front sorted, alpha blending)
-10. Particle Pass           (Billboard / streak / flame quads, instanced rendering — **Scene View only**; see Game View note below)
+10. Particle Pass           (Billboard / streak / flame quads, instanced rendering — Scene View depth-tests non-weather emitters; Game View / Player see note below)
 11. Gizmo Pass              (Editor overlays, collider wireframes — Scene View only)
 12. Volumetric Fog Pass     (Ray-marched scattering with shadow sampling — when enabled)
 13. Post-Processing Pass    (Bloom, Fog, Color Grading, FXAA, Vignette, Underwater)
 14. GL State Cleanup        (Restore Avalonia compositor state)
 ```
 
-**Game View / PlayerView (deferred pipeline):** shadow and SSAO passes can leave `glViewport` at half width. Weather precipitation is therefore drawn **after post-processing** as a full-viewport overlay (`SceneRenderer.RenderParticles(..., overlayPass: true)`). The overlay restores `W×H` viewport, disables scissor/depth/cull for the pass, and draws rain/snow with depth test off so streaks cover the full lens. Scene View keeps the step-10 particle pass in the main transparent pipeline and passes explicit pixel viewport size to `RenderParticles`.
+**Game View / PlayerView:** shadow and SSAO passes can leave `glViewport` at half width. After post-processing, `SceneRenderer.RenderPlayViewParticles` restores the full `W×H` viewport, binds the scene depth texture (`uSceneDepth`), and the particle shader **discards fragments behind scene depth** for world emitters (fire/smoke) so they do not draw through walls. Weather rain/snow (`BiomeWeatherPrecipitation_*`) is drawn last as a full-viewport overlay with depth test off. Scene View keeps the step-10 particle pass in the main transparent pipeline (non-weather particles depth-test) and passes explicit pixel viewport size to `RenderParticles`.
 
 **Scene View during Play (dual-view perf):** while Game View is playing, Scene View throttles full renders (~0.45 s) and sets thread-local skip flags so it omits the shadow pass, planet atmosphere/cloud shells, and planet leaf shadow draws. Game View keeps the full stack. Flags reset each frame in `finally` blocks.
 
@@ -467,7 +467,7 @@ Compiles and links preprocessed GLSL (with optional `ShaderSourceMap` for diagno
    - Draw instanced billboard quads
 3. Particles are rendered with alpha blending enabled
 
-**Overlay pass (Game View / PlayerView):** called after post-processing blits to the default framebuffer. `overlayPass: true` sets the full viewport (`viewportW` × `viewportH`), disables scissor/depth/cull for the pass, and skips depth test per weather emitter (`BiomeWeatherPrecipitation_*`) so rain/snow cover the entire screen. Do **not** move weather particles back into the deferred G-buffer path — mid-pipeline draws inherit the half-width viewport from SSAO/shadow FBOs.
+**Play-view particle pass (Game View / PlayerView):** called after post-processing. Restores `W×H`, samples the scene depth texture in `Particle.frag.glsl` (a depth blit onto the presentation framebuffer fails when its depth format differs from the scene FBO's Depth24Stencil8), draws non-weather emitters behind that depth test, then weather (`BiomeWeatherPrecipitation_*`) with `overlayPass: true` so rain/snow cover the entire screen. Do **not** move weather particles back into the deferred G-buffer path — mid-pipeline draws inherit the half-width viewport from SSAO/shadow FBOs.
 
 **Scene View during Play:** `SkipPlanetVegetationDraws` hides `BiomeWeatherPrecipitation_*` GOs in the editor viewport while Game View is playing so precipitation is not drawn twice.
 
@@ -600,7 +600,7 @@ The engine includes a dedicated GPU-accelerated UI rendering pipeline for in-gam
 3. Transparent pass (Water, Particles except Game View weather overlay, Decals, World-Space Canvases)
 4. Volumetric Fog pass (ray-marched scattering — when enabled)
 5. Post-processing (Bloom, Fog, Color Grading, Tone Mapping, Vignette, FXAA)
-6. Particle overlay (Game View / PlayerView weather precipitation only — full viewport, after post)
+6. Particle pass (Game View / PlayerView: depth-tested world emitters, then weather overlay — full viewport, after post)
 7. UI Overlay pass (CanvasRenderer — ScreenSpaceOverlay canvases)
 8. Editor overlays (Grid, Gizmos, Collider wireframes)
 ```

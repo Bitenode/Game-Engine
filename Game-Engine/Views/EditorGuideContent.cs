@@ -683,12 +683,13 @@ static class EditorGuideContent
         new(true, "Audio & mixer",
             "**AudioSource** components play 2D/3D clips with spatial blend, distance curves, and Doppler. Categories route through **MixerGroup** strings (Music, SFX, UI, Voice). **ReverbZone** shapes wet/dry by volume.",
             [
-                "**ClipPath** via AssetPath picker — WAV/OGG under Assets.",
+                "**ClipPath** via AssetPath picker — WAV/OGG/MP3/FLAC under Assets (decoded to PCM on OpenAL hosts).",
                 "**PlayOnAwake**, loop, volume, pitch per source.",
                 "3D: min/max distance, spatial blend 0=2D, 1=full 3D.",
                 "**AudioListener** on camera rig (usually one per scene).",
                 "**PlanetAmbientAudio** crossfades biome/day/night beds from graph nodes.",
                 "Game View **Mute** hits master bus for editor sessions.",
+                "**Settings → Audio Mixer…** edits group volume/mute and saves `ProjectSettings/audio.mixer.json`.",
             ],
             [
                 "Add **AudioListener** on player camera if missing (default scenes often include on camera).",
@@ -747,7 +748,7 @@ static class EditorGuideContent
                 "DialogueRunner opens a dedicated Dialogue Editor window for branching content.",
             ],
             [
-                "Collect walkable floor meshes/colliders. Use nav bake tools documented in Components Reference (mark areas static where possible).",
+                "Bake from **Settings → Bake NavMesh** or the NavMeshAgent inspector. Scene View draws the green overlay. Play auto-bakes if nothing is baked yet.",
                 "Add NavMeshAgent to NPCs; call SetDestination(worldPos) from Update or tree tasks. Tune radius, height, and max slope.",
                 "Add BehaviorTreeRunner; define root selector/sequence nodes in Inspector. Tick Interval throttles expensive trees.",
                 "Pair with TriggerVolume (On enter → publish channel) to wake patrol logic when the player enters a zone.",

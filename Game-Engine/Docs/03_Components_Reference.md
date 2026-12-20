@@ -21,7 +21,7 @@ Components are assigned to categories using the `[ComponentCategory("Name")]` at
 | **Gameplay** | PlanetPlayerSpawner, PlanetTool | `Core/Component/Gameplay/` (PlanetTool ships in Standard Assets) |
 | **Navigation** | NavMeshAgent | `Core/Component/Navigation/` |
 | **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator, NetworkSyncVars | `Core/Component/Networking/` |
-| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap | `Core/Component/2D/` |
+| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap, BoxCollider2D, Rigidbody2D | `Core/Component/2D/` |
 | **UI** | Canvas, RectTransform, UIElement, UIText, UIImage, UIButton, UIPanel, UISlider, UIToggle, UIInputField, UIProgressBar, UILayoutGroup, UIScrollView, UIDropdown | `Core/Component/UI/` |
 | **AI** | BehaviorTreeRunner | `Core/AI/` |
 | **Dialogue** | DialogueRunner | `Core/Dialogue/` |
@@ -1225,6 +1225,8 @@ Decal projection component for rendering textures onto surfaces.
 | `Lifetime`     | `float`            | `0`              | Auto-destroy after N seconds (0 = infinite) |
 | `FadeOutTime`  | `float`            | `1.0`            | Fade-out duration at end of lifetime     |
 
+The draw path applies **Color**, **Opacity**, lifetime **fade-out** (`EffectiveOpacity`), and **AngleFade** against the active camera each frame.
+
 **Projection modes:**
 - **Forward** — quad in XY plane facing -Z (for walls)
 - **Up** — quad in XZ plane facing +Y (for floors/ground)
@@ -1275,7 +1277,9 @@ Navigation mesh agent component with A* pathfinding on baked navigation meshes.
 
 **NavMesh static API:**
 ```csharp
-NavMesh.Bake();                                    // Bake from scene geometry
+NavMesh.Bake();                                    // Bake from scene geometry (agent height/radius)
+NavMesh.BakeFromScene();                           // Uses the first NavMeshAgent Radius/Height
+NavMesh.EnsureBaked();                             // Bake if nothing is baked yet
 NavMesh.FindPath(start, end);                      // A* pathfinding
 NavMesh.SamplePosition(pos, out hit);              // Closest point on NavMesh
 NavMesh.SampleHeight(pos, out y);                  // Surface height at XZ
@@ -1340,7 +1344,11 @@ Draws a 2D sprite on an XY quad through auto-added `MeshFilter` + `MeshRenderer`
 | `Opacity` | `float` | 1 | Alpha |
 | `Billboard` | `bool` | false | Yaw toward the main camera |
 
-`SpriteAnimator` (`[Require(SpriteRenderer)]`) advances UV frames from a spritesheet grid using `Time.deltaTime`.
+`SpriteAnimator` (`[Require(SpriteRenderer)]`, category **2D**) advances UV frames from a spritesheet grid using `Time.deltaTime`. Inspector **Columns / Rows / TotalFrames**, named clips (persisted as `ClipsJson`), and SpriteRenderer atlas-slice controls set UV rects from columns×rows.
+
+## BoxCollider2D / Rigidbody2D
+
+XY-plane AABB collision stepped by `Physics2D` during FixedUpdate. Honors `Time` pause/timeScale and physics layers/matrix. Collides with other `BoxCollider2D`s and `Tilemap` cells flagged `HasCollision`.
 
 ---
 
@@ -1598,7 +1606,7 @@ Network identity component that identifies a GameObject for multiplayer synchron
 | `InterestRadius` | `float` | `0`  | When &gt; 0 with **`NetworkInterest.EnableDistanceFilter`**, overrides the default interest radius. |
 | `AlwaysReplicate` | `bool` | `false` | Always included in interest filters / never hidden by client visibility. |
 
-**Static:** `StatePayloadFormatVersion` — `1` = float state (default), `2` = quantized (see [09 — Security & limits](09_Scene_And_Project_Management.md#security-limits-and-trust)).
+**Static:** `StatePayloadFormatVersion` — `3` = delta (default), `2` = quantized, `1` = float state (see [09 — Security & limits](09_Scene_And_Project_Management.md#security-limits-and-trust)).
 
 **Read-only:**
 - `HasAuthority` — true if the local machine controls this object (server or owner). For gameplay branching, see also **`NetworkGameplayRules`** (`IsAuthoritativePeer`, `IsRemoteProxy`, `IsLocallyControlledPlayer`).

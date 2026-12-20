@@ -512,6 +512,12 @@ See [Planet System](13_Planet_System.md) for height-cubemap crust, crust-band ca
 
 ---
 
+## 2D physics (XY plane)
+
+`BoxCollider2D` and `Rigidbody2D` (Add Component → **2D**) are stepped by `Physics2D` in FixedUpdate. Collision uses world AABBs, `Tilemap` cells with `HasCollision`, GameObject layers 0–31, and the physics collision matrix. `Time.paused` / `timeScale` freeze or scale the step. The 2D Playground player uses gravity so it stands on the bottom collision row.
+
+---
+
 ## Limitations
 
 The physics system is designed primarily for character movement and collision queries. Current limitations include:

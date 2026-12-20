@@ -1,6 +1,9 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Game_Engine.Core.Audio
 {
@@ -183,10 +186,108 @@ namespace Game_Engine.Core.Audio
     /// </summary>
     public static class AudioMixer
     {
+        public const string SettingsFileName = "audio.mixer.json";
         private static AudioMixerGroup? _master;
+        static bool _hooksRegistered;
 
         /// <summary>The master mixer group (root of the hierarchy).</summary>
         public static AudioMixerGroup Master => _master ??= CreateDefaultMixer();
+
+        public static void EnsureProjectHooks()
+        {
+            if (_hooksRegistered) return;
+            _hooksRegistered = true;
+            ProjectService.ProjectOpened += () => TryLoadFromProject();
+            ProjectService.ProjectClosed += ResetToDefaults;
+        }
+
+        public static void ResetToDefaults()
+        {
+            _master = CreateDefaultMixer();
+        }
+
+        public static string? GetSettingsPathForCurrentProject()
+        {
+            var proj = ProjectService.Current;
+            if (proj == null || string.IsNullOrWhiteSpace(proj.RootPath)) return null;
+            var dir = Path.Combine(proj.RootPath, "ProjectSettings");
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, SettingsFileName);
+        }
+
+        public static bool TryLoadFromProject()
+        {
+            var path = GetSettingsPathForCurrentProject();
+            if (path == null || !File.Exists(path)) return false;
+            try
+            {
+                var json = File.ReadAllText(path);
+                var dto = JsonSerializer.Deserialize<MixerFileDto>(json);
+                if (dto?.Groups == null) return false;
+                _master ??= CreateDefaultMixer();
+                ApplyGroups(_master, dto.Groups);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[AudioMixer] Failed to load: {ex.Message}");
+                return false;
+            }
+        }
+
+        public static bool TrySaveToProject()
+        {
+            var path = GetSettingsPathForCurrentProject();
+            if (path == null) return false;
+            try
+            {
+                var dto = new MixerFileDto { Version = 1, Groups = CaptureGroups(Master) };
+                File.WriteAllText(path, JsonSerializer.Serialize(dto, new JsonSerializerOptions { WriteIndented = true }));
+                Log.Success("[AudioMixer] Saved ProjectSettings/audio.mixer.json");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[AudioMixer] Failed to save: {ex.Message}");
+                return false;
+            }
+        }
+
+        static List<MixerGroupDto> CaptureGroups(AudioMixerGroup group)
+        {
+            var list = new List<MixerGroupDto>
+            {
+                new MixerGroupDto { Name = group.Name, Volume = group.Volume, Muted = group.Muted }
+            };
+            foreach (var child in group.Children)
+                list.AddRange(CaptureGroups(child));
+            return list;
+        }
+
+        static void ApplyGroups(AudioMixerGroup root, List<MixerGroupDto> groups)
+        {
+            foreach (var g in groups)
+            {
+                if (string.IsNullOrWhiteSpace(g.Name)) continue;
+                var found = FindRecursive(root, g.Name);
+                if (found == null) continue;
+                found.Volume = g.Volume;
+                found.Muted = g.Muted;
+            }
+        }
+
+        sealed class MixerFileDto
+        {
+            [JsonPropertyName("version")] public int Version { get; set; } = 1;
+            [JsonPropertyName("groups")] public List<MixerGroupDto>? Groups { get; set; }
+        }
+
+        sealed class MixerGroupDto
+        {
+            [JsonPropertyName("name")] public string Name { get; set; } = "";
+            [JsonPropertyName("volume")] public float Volume { get; set; } = 1f;
+            [JsonPropertyName("muted")] public bool Muted { get; set; }
+        }
 
         /// <summary>Find a mixer group by name (depth-first search).</summary>
         public static AudioMixerGroup? FindGroup(string name)

@@ -97,7 +97,7 @@ namespace Game_Engine.Core.Rendering
                 }
             }
 
-            Camera? cam = s.Cameras.Count > 0 ? s.Cameras[0] : null;
+            Camera? cam = PlayViewUtil.ResolveCamera(s.Cameras);
             SN.Matrix4x4 view, proj;
             if (cam != null)
             {
@@ -334,9 +334,9 @@ namespace Game_Engine.Core.Rendering
             FrameProfile.Enter(FrameProfile.Part.Particles);
             if (res.Particle != null && res.Cache != null)
             {
-                g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
-                g.Viewport(0, 0, (uint)W, (uint)H);
-                SceneRenderer.RenderParticles(g, res.Particle, res.Cache, view, proj, W, H, overlayPass: true);
+                bool presented = finalSceneTex != null;
+                var depthFbo = presented ? (deferredActive ? (res.SceneFbo ?? res.GBufferFbo) : s.SceneFbo) : null;
+                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, proj, fb, W, H, depthFbo);
             }
 
             FrameProfile.Enter(FrameProfile.Part.Ui);
@@ -384,7 +384,7 @@ namespace Game_Engine.Core.Rendering
         public static void RebuildSceneCaches(PlayerFrameState s)
         {
             s.Sky = SceneQuery.FindBehaviors<Skybox>().FirstOrDefault();
-            s.Light = SceneQuery.FindBehaviors<Light>().FirstOrDefault(l => l.Enabled);
+            s.Light = PlayViewUtil.ResolveForwardLight();
             s.Cameras.Clear();
             foreach (var c in SceneQuery.FindBehaviors<Camera>()) s.Cameras.Add(c);
         }

@@ -89,6 +89,7 @@ public partial class PlayerRoot : UserControl
                 host.Title = cfg.ProductName;
 
             PlayerBootstrap.LoadPrepared(cfg, extractedRoot);
+            LoadingScreen.Show("Starting…", 1f);
 
             var view = this.FindControl<PlayerView>("View");
             view?.StartPlaying();

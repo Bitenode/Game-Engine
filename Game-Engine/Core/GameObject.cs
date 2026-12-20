@@ -18,8 +18,23 @@ public class GameObject : INotifyPropertyChanged
     public string Name
     {
         get => _name;
-        set { if (_name != value) { _name = value; OnChanged(nameof(Name)); } }
+        set
+        {
+            if (_name != value)
+            {
+                _name = value;
+                OnChanged(nameof(Name));
+                OnChanged(nameof(HierarchyLabel));
+            }
+        }
     }
+
+    /// <summary>Additive scene this object was loaded from, or null for the primary scene.</summary>
+    public string? LoadedFromScene { get; set; }
+
+    /// <summary>Hierarchy row label, including additive scene suffix when present.</summary>
+    public string HierarchyLabel =>
+        string.IsNullOrEmpty(LoadedFromScene) ? Name : $"{Name}  [{LoadedFromScene}]";
 
     /// <summary>
     /// Enable or disable this GameObject. Disabled GameObjects (and all their children)

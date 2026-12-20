@@ -327,6 +327,11 @@
                 <CheckBox x:Name="DeferredRenderingCheck" Content="Deferred shading in Game View (play mode)"
                           ToolTip.Tip="When off, Game View uses forward rendering. Scene View stays forward for editor performance."/>
               </StackPanel>
+              <StackPanel Classes="form-row">
+                <TextBlock Classes="label" Text="Export"/>
+                <CheckBox x:Name="DedicatedServerCheck" Content="Dedicated Server / Headless"
+                          ToolTip.Tip="After build, writes RunDedicatedServer.bat/.sh that launch Engine.Player --dedicated."/>
+              </StackPanel>
             </StackPanel>
           </Border>
         </Expander>

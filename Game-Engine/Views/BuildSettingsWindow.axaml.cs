@@ -302,6 +302,9 @@ namespace Game_Engine.Views
                 if (root.TryGetProperty("compression", out var comp))
                     SelectComboBoxItem(CompressionBox, comp.GetString() ?? "None");
 
+                if (root.TryGetProperty("dedicatedServer", out var dedicated))
+                    DedicatedServerCheck.IsChecked = dedicated.GetBoolean();
+
                 // ── Xbox Game Config / Live ──
                 if (root.TryGetProperty("gdkScid", out var scid))
                     GdkScidBox.Text = scid.GetString() ?? "";
@@ -402,6 +405,7 @@ namespace Game_Engine.Views
                     gcLogo44           = info.GcLogo44,
                     gcDeviceFamily     = info.GcDeviceFamily,
                     gcRemoteMachine    = info.GcRemoteMachine,
+                    dedicatedServer    = DedicatedServerCheck.IsChecked == true,
                     builtUtc           = DateTime.UtcNow
                 }, new JsonSerializerOptions { WriteIndented = true });
 
@@ -757,6 +761,9 @@ namespace Game_Engine.Views
 
                 BuildProgressPercent.Text = "100%";
                 RefreshOpenInVisualStudioButton();
+
+                if (DedicatedServerCheck.IsChecked == true)
+                    WriteDedicatedLaunchers(outDir, exePath);
 
                 if (launch && string.Equals(buildInfo.Platform, "Xbox", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1353,6 +1360,15 @@ namespace Game_Engine.Views
                 CopyReplacing(renderSrc, Path.Combine(dstDir, "rendering.json"));
                 Log.Info("[Build] Copied rendering.json");
             }
+
+            foreach (var extra in new[] { "physics.layers.json", "audio.mixer.json" })
+            {
+                var src = Path.Combine(srcDir, extra);
+                if (!File.Exists(src)) continue;
+                Directory.CreateDirectory(dstDir);
+                CopyReplacing(src, Path.Combine(dstDir, extra));
+                Log.Info("[Build] Copied " + extra);
+            }
         }
 
         private List<string> WriteDataManifest(string dataDir, List<string> scenePaths, BuildInfo info)
@@ -1538,6 +1554,29 @@ namespace Game_Engine.Views
             double mb = kb / 1024.0;
             if (mb < 1024) return $"{mb:F1} MB";
             return $"{mb / 1024.0:F2} GB";
+        }
+
+        static void WriteDedicatedLaunchers(string outDir, string? exePath)
+        {
+            try
+            {
+                string exe = !string.IsNullOrWhiteSpace(exePath) ? Path.GetFileName(exePath) : "Engine.Player.exe";
+                string bat = Path.Combine(outDir, "RunDedicatedServer.bat");
+                File.WriteAllText(bat,
+                    "@echo off\r\n" +
+                    "cd /d \"%~dp0\"\r\n" +
+                    $"\"{exe}\" --dedicated --port 7777 Data\\build.json %*\r\n");
+                string sh = Path.Combine(outDir, "RunDedicatedServer.sh");
+                File.WriteAllText(sh,
+                    "#!/usr/bin/env bash\n" +
+                    "cd \"$(dirname \"$0\")\"\n" +
+                    $"./{Path.GetFileNameWithoutExtension(exe)} --dedicated --port 7777 Data/build.json \"$@\"\n");
+                Log.Info("[Build] Wrote dedicated server launchers (RunDedicatedServer.bat / .sh).");
+            }
+            catch (Exception ex)
+            {
+                Log.Warning("[Build] Could not write dedicated launchers: " + ex.Message);
+            }
         }
 
         private static void CopyDirectory(string src, string dst)

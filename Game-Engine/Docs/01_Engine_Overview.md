@@ -11,7 +11,7 @@ A full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalon
 | Layer             | Technology                                    | Version   | Purpose                                    |
 |-------------------|-----------------------------------------------|-----------|--------------------------------------------|
 | Runtime           | .NET                                          | 9.0       | Core runtime and language features         |
-| UI Framework      | Avalonia                                      | 12.*      | Cross-platform desktop UI (Windows/macOS/Linux) |
+| UI Framework      | Avalonia                                      | 12.1.1    | Cross-platform desktop UI (Windows/macOS/Linux) |
 | Rendering         | Silk.NET OpenGL / OpenGL ES 3.0 (ANGLE)      | 2.23.0    | Modular GLSL, UBO globals, Surface shaders, deferred GBuffer |
 | 3D Import         | AssimpNet                                     | 4.1.0     | FBX, OBJ, glTF 2 / GLB, DAE model loading |
 | Image Loading     | SkiaSharp                                     | 4.151.1 (desktop); 3.119.2 Android | PNG, JPG, BMP texture decoding |
@@ -384,7 +384,7 @@ The scene is a forest of `GameObject` trees. `SceneService.Root` holds the top-l
 | `ExtensionService` | Discovers, loads, and hot-reloads editor extensions from compiled assemblies using collectible `AssemblyLoadContext` |
 | `CommandRegistry` | Central command registration and invocation system for menus and shortcuts |
 | `AudioManager` | Volume channels (Master/Music/SFX), `AudioSource` registry, listener management, global playback control |
-| `AudioBackend` | Windows: NAudio 3.0.1 — `AudioClipCache` + single `WaveOutEvent` / `MixingSampleProvider` bus graph, `AudioMixerGroupProvider` DSP, `AudioSource.MixerGroup` routing. Non-Windows player: OpenAL + PCM WAV (`OpenAlAudio`) so Linux/macOS/Android builds are not silent |
+| `AudioBackend` | Windows: NAudio 3.0.1 — `AudioClipCache` + mixer DSP. Non-Windows player: OpenAL; clips decode wav/ogg/mp3/flac to PCM via `AudioPcmDecoder` (NAudio where available). Mixer groups persist to `ProjectSettings/audio.mixer.json`. |
 | `Log` | Global logging with severity levels (Info, Warning, Error, Success, Debug); messages appear in the Console panel |
 | `SceneManager` | Runtime scene loading — deferred to next frame, safe tear-down/rebuild, `SceneLoaded` event |
 | `SceneQuery` | Scene search utilities — `FindByName()` (case-insensitive default), `FindByPath()`, `FindBehaviors<T>()`. Traversal skips disabled GameObjects; `FindBehaviors<T>()` only returns behaviors where `IsActiveAndEnabled` is true |

@@ -253,7 +253,7 @@ If you **open a project and press Play immediately**, wait until the first scrip
 
 ### Compilation Process
 1. All `.cs` files from `Assets/` and `Packages/` directories are collected
-2. **Roslyn** (`Microsoft.CodeAnalysis.CSharp` v4.14.0) compiles them into a DLL
+2. **Roslyn** (`Microsoft.CodeAnalysis.CSharp` v5.9.0) compiles them into a DLL
 3. The output DLL is saved as `Builds/EditorScripts/EditorScripts_<timestamp>.dll`
 4. The assembly is loaded into a **collectible `AssemblyLoadContext`** (allows unloading)
 5. New `Behavior` types are discovered and added to the "Add Component" dropdown

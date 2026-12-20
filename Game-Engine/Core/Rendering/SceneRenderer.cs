@@ -678,14 +678,29 @@ namespace Game_Engine.Core
             in SN.Matrix4x4 proj,
             int viewportW = 0,
             int viewportH = 0,
-            bool overlayPass = false)
+            bool overlayPass = false,
+            bool weatherOnly = false,
+            bool skipWeather = false,
+            GPUTexture? sceneDepth = null)
         {
             if (viewportW > 0 && viewportH > 0)
                 gl.Viewport(0, 0, (uint)viewportW, (uint)viewportH);
             gl.Disable(EnableCap.ScissorTest);
-            if (overlayPass)
+            bool useSceneDepth = sceneDepth != null && !overlayPass && viewportW > 0 && viewportH > 0;
+            if (overlayPass || useSceneDepth)
                 gl.Disable(EnableCap.DepthTest);
+            else
+                gl.Enable(EnableCap.DepthTest);
             gl.Disable(EnableCap.CullFace);
+
+            particleShader.Use();
+            if (useSceneDepth)
+            {
+                sceneDepth!.Bind(TextureUnit.Texture1);
+                particleShader.SetTexture("uSceneDepth", 1);
+                particleShader.SetVector2("uSceneDepthSize", viewportW, viewportH);
+            }
+            particleShader.SetInt("uUseSceneDepth", useSceneDepth ? 1 : 0);
 
             var batcher = cache.GetParticleBatcher();
 
@@ -695,11 +710,45 @@ namespace Game_Engine.Core
 
             // Find all particle emitters
             foreach (var root in SceneService.Root)
-                RenderParticlesRecursive(gl, particleShader, cache, batcher, root, overlayPass);
+                RenderParticlesRecursive(gl, particleShader, cache, batcher, root, overlayPass, weatherOnly, skipWeather);
 
-            if (overlayPass)
+            if (useSceneDepth)
+            {
+                particleShader.Use();
+                particleShader.SetInt("uUseSceneDepth", 0);
+                gl.ActiveTexture(TextureUnit.Texture1);
+                gl.BindTexture(TextureTarget.Texture2D, 0);
+                gl.ActiveTexture(TextureUnit.Texture0);
+            }
+            if (overlayPass || useSceneDepth)
                 gl.Enable(EnableCap.DepthTest);
             gl.Enable(EnableCap.CullFace);
+        }
+
+        /// <summary>
+        /// Game View / Player: restore full viewport, depth-test world emitters against the
+        /// scene depth texture in the shader, then overlay weather precipitation without depth.
+        /// </summary>
+        public static void RenderPlayViewParticles(
+            GL gl,
+            ShaderProgram particleShader,
+            ResourceCache cache,
+            in SN.Matrix4x4 view,
+            in SN.Matrix4x4 proj,
+            int fb,
+            int viewportW,
+            int viewportH,
+            GPUFramebuffer? sceneDepthFbo)
+        {
+            gl.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
+            gl.Viewport(0, 0, (uint)viewportW, (uint)viewportH);
+            var sceneDepth = sceneDepthFbo?.DepthTexture;
+            if (sceneDepth == null)
+                gl.Enable(EnableCap.DepthTest);
+            RenderParticles(gl, particleShader, cache, in view, in proj, viewportW, viewportH,
+                overlayPass: false, skipWeather: true, sceneDepth: sceneDepth);
+            RenderParticles(gl, particleShader, cache, in view, in proj, viewportW, viewportH,
+                overlayPass: true, weatherOnly: true);
         }
 
         private static bool TryBindParticleTexture(GameObject go, ResourceCache cache)
@@ -736,7 +785,7 @@ namespace Game_Engine.Core
 
         private static void RenderParticlesRecursive(
             GL gl, ShaderProgram shader, ResourceCache cache, GPUParticleBatcher batcher,
-            GameObject go, bool overlayPass)
+            GameObject go, bool overlayPass, bool weatherOnly = false, bool skipWeather = false)
         {
             if (!go.Enabled) return;
 
@@ -774,6 +823,8 @@ namespace Game_Engine.Core
                         particleLook == 2 ? BlendingFactor.One : BlendingFactor.OneMinusSrcAlpha);
                     gl.DepthMask(false);
                     bool weatherPrecip = go.Name?.StartsWith("BiomeWeatherPrecipitation", StringComparison.Ordinal) == true;
+                    if (weatherOnly && !weatherPrecip) { gl.DepthMask(true); gl.Disable(EnableCap.Blend); continue; }
+                    if (skipWeather && weatherPrecip) { gl.DepthMask(true); gl.Disable(EnableCap.Blend); continue; }
                     if (weatherPrecip || overlayPass)
                         gl.Disable(EnableCap.DepthTest);
 
@@ -787,7 +838,7 @@ namespace Game_Engine.Core
             }
 
             foreach (var c in go.Children)
-                RenderParticlesRecursive(gl, shader, cache, batcher, c, overlayPass);
+                RenderParticlesRecursive(gl, shader, cache, batcher, c, overlayPass, weatherOnly, skipWeather);
         }
 
         static bool IsPlanetVegetationDrawName(string? name)

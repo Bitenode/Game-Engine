@@ -35,6 +35,8 @@ The editor window contains dockable panels distributed across five dock regions:
 - **Script editor: line numbers** — toggles the script editor gutter (persisted).
 - **Script editor: word wrap** — toggles fixed-column soft wrap in the script editor (horizontal scrollbar hidden; find-match highlights, squiggles, bracket highlights, and indent guides are not drawn while wrap is on). Persisted.
 - **Physics Layers…** — names layers 0–31 and edits the collision matrix (saved to `ProjectSettings/physics.layers.json`).
+- **Audio Mixer…** — group volume/mute; **Save** writes `ProjectSettings/audio.mixer.json` (loaded on project open and player start).
+- **Bake NavMesh** — bakes walkable Terrain / MeshFilter / MeshCollider geometry (skips SpriteRenderer and Tilemap quads; PlanetTerrain is not baked planet-wide). Scene View draws the baked overlay. Play auto-bakes if no mesh exists yet.
 
 ### Global shortcuts (main window)
 
@@ -412,7 +414,7 @@ Click **"+ Add Component"** to open a hierarchical popup menu. Components are or
 
 | Category | Components |
 |----------|-----------|
-| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap |
+| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap, BoxCollider2D, Rigidbody2D |
 | **AI** | BehaviorTreeRunner |
 | **Animation** | Animator, IKConstraint |
 | **Audio** | AudioListener, AudioSource, ReverbZone |
@@ -494,7 +496,7 @@ Opened from **DialogueRunner → Open Dialogue Editor**. Hosts the full dialogue
 File browser for the project directory with asset management capabilities.
 
 - **Header**: Displays a folder glyph, the project name in bold, and the project root path in a dimmed, ellipsis-truncated line with a full-path tooltip.
-- **Toolbar**: Compact **Refresh** button (icon + label) and **+** button (`Create or Import` flyout with **Create** → Folder, C# Script, Scene, Material, and **Import Files…**).
+- **Toolbar**: Compact **Refresh** button (icon + label), **Empty Scene** (writes a new empty `.scene` in the current folder), and **+** button (`Create or Import` flyout with **Create** → Folder, C# Script, Scene, Material, and **Import Files…**).
 - **Typed icons & dimmed extensions**: Tree rows show vector icons by asset type (folder, scene, prefab, script, material, texture/image, model/mesh, audio, generic file) with dimmed file extensions and a drop-target highlight when dragging files or folders onto a folder row.
 - **Empty state**: Displays a centered hint when no project is open, no assets exist yet, or a filter matches nothing.
 
@@ -535,12 +537,15 @@ ProjectRoot/
 | **Open script** | Double-click / Open `.cs` | Built-in Script Editor |
 | **Load scene** | Double-click / Open `.scene` | Loads the scene (unsaved-scene prompt when needed) |
 | **Shader / graph / clip** | Double-click / Open `.shader`, `.shadergraph`, `.biomegraph`, `.blueprint`, `.boneanim` | Focuses or creates the matching dock tab and loads the file |
-| **Create script** | Right-click > New Script | Creates a new C# file with Behavior template |
-| **Create scene** | Right-click > New Scene | Creates a new empty `.scene` file |
-| **Create material** | Right-click > New Material | Creates a new `.material` file |
-| **Create folder** | Right-click > New Folder | Creates a subdirectory |
-| **Import files** | Right-click > Import | Opens file dialog for external assets |
-| **Reveal in Explorer** | Right-click > Show in Explorer | Opens the folder in the OS file manager |
+| **Create script** | **+** flyout > New C# Script | Creates a new C# file with Behavior template |
+| **Create scene** | **Empty Scene** toolbar button, or **+** > New Scene | Creates a new empty `.scene` file |
+| **Create material** | **+** flyout > New Material | Creates a new `.material` file |
+| **Create folder** | **+** flyout > New Folder | Creates a subdirectory |
+| **Import files** | **+** flyout > Import Files… | Opens file dialog for external assets |
+| **Load additive scene** | Right-click `.scene` > **Load Additive** | Appends that scene's roots; Hierarchy suffixes names with `[SceneName]` |
+| **Unload additive scene** | Right-click `.scene` > **Unload Additive** | Destroys roots loaded from that additive scene |
+| **Reveal in Explorer** | Right-click > Reveal in Explorer | Opens the folder in the OS file manager |
+| **Rename / Duplicate / Delete** | Right-click | Standard file actions |
 | **Refresh** | Right-click > Refresh | Reloads the file tree |
 | **Quick open** | **Ctrl+P** (main window) | Same open dispatcher as double-click (see **Global shortcuts**) |
 | **Focus filter** | **Ctrl+F** (panel focus) | Focuses the project filter field |

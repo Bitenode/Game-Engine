@@ -90,6 +90,9 @@ public sealed partial class ProjectPanel : UserControl
                 MakeMenu("_Duplicate", async (_, __) => await DuplicateSelected()),
                 MakeMenu("_Delete", async (_, __) => await DeleteSelected()),
                 new Separator(),
+                MakeMenu("Load _Additive", async (_, __) => await LoadAdditiveSelected()),
+                MakeMenu("_Unload Additive", async (_, __) => await UnloadAdditiveSelected()),
+                new Separator(),
                 MakeMenu("_Refresh", (_, __) => Refresh()),
             }
         };
@@ -134,6 +137,7 @@ public sealed partial class ProjectPanel : UserControl
     private async void OnNewFolderClick(object? s, RoutedEventArgs e) => await NewFolder();
     private async void OnNewScriptClick(object? s, RoutedEventArgs e) => await NewScript();
     private async void OnNewSceneClick(object? s, RoutedEventArgs e) => await NewScene();
+    private async void OnEmptySceneClick(object? s, RoutedEventArgs e) => await NewScene();
     private async void OnNewMaterialClick(object? s, RoutedEventArgs e) => await NewMaterial();
     private async void OnImportFilesClick(object? s, RoutedEventArgs e) => await ImportFiles();
 
@@ -157,6 +161,11 @@ public sealed partial class ProjectPanel : UserControl
             ProjectPathText.IsVisible = p is not null && !string.IsNullOrWhiteSpace(p.RootPath);
             ToolTip.SetTip(ProjectPathText, p?.RootPath);
         }
+
+        var hasProject = p is not null;
+        if (BtnEmptyScene is not null) BtnEmptyScene.IsEnabled = hasProject;
+        if (BtnAdd is not null) BtnAdd.IsEnabled = hasProject;
+        if (BtnRefresh is not null) BtnRefresh.IsEnabled = hasProject;
 
         if (p is null)
         {
@@ -452,7 +461,7 @@ public sealed partial class ProjectPanel : UserControl
         var defaultDir = Directory.Exists(p.ScenesPath) ? p.ScenesPath : p.RootPath;
         var baseDir = CurrentDirOrFallback(defaultDir);
 
-        var name = await AskText("New Scene", "Enter scene file name:", "New Scene");
+        var name = await AskText("Empty Scene", "Enter scene file name:", "New Scene");
         if (string.IsNullOrWhiteSpace(name)) return;
 
         name = name.Trim();
@@ -462,20 +471,23 @@ public sealed partial class ProjectPanel : UserControl
         name = MakeSafeName(name);
         var path = UniquePath(Path.Combine(baseDir, name), isFolder: false);
 
-        var emptyScene = "{ \"name\": \"New Scene\", \"objects\": [] }";
-
         try
         {
-            File.WriteAllText(path, emptyScene);
+            SceneSerialization.SaveScene(path, Array.Empty<GameObject>());
             ProjectService.TouchModified();
         }
         catch (Exception ex)
         {
             await ShowError($"Failed to create scene:\n{ex.Message}");
+            return;
         }
 
         Refresh();
+        TryRevealPath(path);
     }
+
+    /// <summary>Prompt for a name and write an empty versioned `.scene` file.</summary>
+    public Task CreateEmptySceneAsync() => NewScene();
 
     private async Task NewMaterial()
     {
@@ -776,6 +788,31 @@ public sealed partial class ProjectPanel : UserControl
         if (node is null || node.IsFolder) return;
         if (!await OpenProjectPath(node.FullPath))
             Reveal(node);
+    }
+
+    async Task LoadAdditiveSelected()
+    {
+        var node = SelectedNode;
+        if (node is null || node.IsFolder) return;
+        if (!node.FullPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)) return;
+        if (OwnerWindow is MainWindow main && !await main.EnsureSafeToLoseUnsavedSceneAsync())
+            return;
+        int n = SceneManager.LoadAdditiveImmediate(node.FullPath);
+        Log.Info($"[Editor] Loaded additive scene '{node.Name}' ({n} roots).");
+    }
+
+    async Task UnloadAdditiveSelected()
+    {
+        var node = SelectedNode;
+        if (node is null || node.IsFolder) return;
+        if (!node.FullPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)) return;
+        if (OwnerWindow is MainWindow main && !await main.EnsureSafeToLoseUnsavedSceneAsync())
+            return;
+        string name = Path.GetFileNameWithoutExtension(node.FullPath);
+        if (SceneManager.UnloadAdditiveImmediate(name))
+            Log.Info($"[Editor] Unloaded additive scene '{name}'.");
+        else
+            Log.Warning($"[Editor] Additive scene '{name}' is not loaded.");
     }
 
     private async Task<bool> OpenProjectPath(string absPath)

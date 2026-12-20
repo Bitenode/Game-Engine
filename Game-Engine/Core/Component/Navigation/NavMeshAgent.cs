@@ -423,17 +423,44 @@ namespace Game_Engine.Core.Component
         /// Bake the navigation mesh from scene geometry (terrain + static mesh colliders).
         /// Call once after the scene is loaded or geometry changes.
         /// </summary>
+        public static float LastAgentHeight { get; private set; } = 2f;
+        public static float LastAgentRadius { get; private set; } = 0.5f;
+
+        /// <summary>Bake using the first enabled NavMeshAgent's height/radius when present.</summary>
+        public static void BakeFromScene(float maxSlope = 45f)
+        {
+            float h = 2f, r = 0.5f;
+            foreach (var a in _agents)
+            {
+                if (a == null || !a.IsActiveAndEnabled) continue;
+                h = a.Height;
+                r = a.Radius;
+                break;
+            }
+            Bake(h, r, maxSlope);
+        }
+
+        /// <summary>Bake if no mesh exists yet (Play enter).</summary>
+        public static void EnsureBaked()
+        {
+            if (!_baked) BakeFromScene();
+        }
+
         public static void Bake(float agentHeight = 2f, float agentRadius = 0.5f, float maxSlope = 45f)
         {
             var verts = new List<SN.Vector3>();
             var tris = new List<int>();
+            LastAgentHeight = agentHeight;
+            LastAgentRadius = agentRadius;
 
             foreach (var root in SceneService.Root)
-                CollectGeometry(root, SN.Matrix4x4.Identity, verts, tris, maxSlope);
+                CollectGeometry(root, SN.Matrix4x4.Identity, verts, tris, maxSlope, agentRadius);
 
-            if (verts.Count == 0)
+            if (verts.Count == 0 || tris.Count < 3)
             {
-                Log.Warning("[NavMesh] No geometry found for baking.");
+                Log.Warning("[NavMesh] No walkable geometry found for baking.");
+                _vertices = null;
+                _triangles = null;
                 _baked = false;
                 return;
             }
@@ -442,7 +469,7 @@ namespace Game_Engine.Core.Component
             _triangles = tris.ToArray();
             _baked = true;
 
-            Log.Success($"[NavMesh] Baked: {verts.Count} vertices, {tris.Count / 3} triangles");
+            Log.Success($"[NavMesh] Baked: {verts.Count} vertices, {tris.Count / 3} triangles (agent h={agentHeight:0.##} r={agentRadius:0.##})");
         }
 
         /// <summary>Clear the baked NavMesh data.</summary>
@@ -618,28 +645,54 @@ namespace Game_Engine.Core.Component
         // ─────────────────────────────────────────────────────────
 
         private static void CollectGeometry(GameObject go, SN.Matrix4x4 parentWorld,
-            List<SN.Vector3> verts, List<int> tris, float maxSlope)
+            List<SN.Vector3> verts, List<int> tris, float maxSlope, float agentRadius)
         {
             var world = TransformUtil.WorldFromTransform(go.Transform) * parentWorld;
+            bool is2D = false;
+            bool planet = false;
+            MeshFilter? meshFilter = null;
+            MeshCollider? meshCollider = null;
 
             foreach (var b in go.Behaviors)
             {
+                if (b is SpriteRenderer || b is Tilemap) is2D = true;
+                if (b is PlanetTerrain) planet = true;
+                if (b is MeshFilter mf) meshFilter = mf;
+                if (b is MeshCollider mc) meshCollider = mc;
                 if (b is Terrain terrain && terrain.Enabled && terrain.Heights != null)
-                {
                     CollectTerrainGeometry(terrain, world, verts, tris, maxSlope);
-                }
-                else if (b is MeshFilter mf && mf.Enabled && mf.Mesh != null)
+            }
+
+            if (planet)
+            {
+                Log.Info("[NavMesh] Skipping PlanetTerrain whole-planet bake. Add local Terrain or MeshCollider walkables for planet scenes.");
+            }
+            else if (!is2D)
+            {
+                bool collected = false;
+                if (meshCollider != null && meshCollider.Enabled)
                 {
-                    CollectMeshGeometry(mf.Mesh, world, verts, tris, maxSlope);
+                    if (meshCollider.Mesh != null)
+                    {
+                        CollectMeshGeometry(meshCollider.Mesh, world, verts, tris, maxSlope, agentRadius);
+                        collected = true;
+                    }
+                    else if (meshFilter?.Mesh != null && meshFilter.Enabled)
+                    {
+                        CollectMeshGeometry(meshFilter.Mesh, world, verts, tris, maxSlope, agentRadius);
+                        collected = true;
+                    }
                 }
+                if (!collected && meshFilter != null && meshFilter.Enabled && meshFilter.Mesh != null)
+                    CollectMeshGeometry(meshFilter.Mesh, world, verts, tris, maxSlope, agentRadius);
             }
 
             foreach (var child in go.Children)
-                CollectGeometry(child, world, verts, tris, maxSlope);
+                CollectGeometry(child, world, verts, tris, maxSlope, agentRadius);
         }
 
         private static void CollectMeshGeometry(Mesh mesh, SN.Matrix4x4 world,
-            List<SN.Vector3> verts, List<int> tris, float maxSlope)
+            List<SN.Vector3> verts, List<int> tris, float maxSlope, float agentRadius = 0.5f)
         {
             if (mesh.Vertices == null || mesh.TriIndices == null) return;
 
@@ -647,6 +700,7 @@ namespace Game_Engine.Core.Component
             for (int i = 0; i < mesh.Vertices.Length; i++)
                 verts.Add(SN.Vector3.Transform(mesh.Vertices[i], world));
 
+            float minEdge = MathF.Max(0.01f, agentRadius * 0.35f);
             for (int i = 0; i < mesh.TriIndices.Length; i += 3)
             {
                 var v0 = verts[baseIdx + mesh.TriIndices[i]];
@@ -658,8 +712,12 @@ namespace Game_Engine.Core.Component
                 {
                     normal = SN.Vector3.Normalize(normal);
                     float slopeAngle = MathF.Acos(Math.Clamp(
-                        SN.Vector3.Dot(normal, SN.Vector3.UnitY), -1f, 1f)) * (180f / MathF.PI);
-                    if (slopeAngle <= maxSlope)
+                        MathF.Abs(SN.Vector3.Dot(normal, SN.Vector3.UnitY)), 0f, 1f)) * (180f / MathF.PI);
+                    float e0 = SN.Vector3.Distance(v0, v1);
+                    float e1 = SN.Vector3.Distance(v1, v2);
+                    float e2 = SN.Vector3.Distance(v2, v0);
+                    float longest = MathF.Max(e0, MathF.Max(e1, e2));
+                    if (slopeAngle <= maxSlope && longest >= minEdge)
                     {
                         tris.Add(baseIdx + mesh.TriIndices[i]);
                         tris.Add(baseIdx + mesh.TriIndices[i + 1]);
@@ -713,7 +771,7 @@ namespace Game_Engine.Core.Component
             if (normal.LengthSquared() < 0.0001f) return;
             normal = SN.Vector3.Normalize(normal);
             float angle = MathF.Acos(Math.Clamp(
-                SN.Vector3.Dot(normal, SN.Vector3.UnitY), -1f, 1f)) * (180f / MathF.PI);
+                MathF.Abs(SN.Vector3.Dot(normal, SN.Vector3.UnitY)), 0f, 1f)) * (180f / MathF.PI);
             if (angle <= maxSlope)
             {
                 tris.Add(i0);

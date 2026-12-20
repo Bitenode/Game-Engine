@@ -31,6 +31,7 @@ namespace Game_Engine.Core
             _playing = true;
             _needsWarm = true;
             Time.Reset();
+            NavMesh.EnsureBaked();
             _updateWatch.Restart();
             _fixedWatch.Restart();
             Input.Input.ClearAll();
@@ -66,6 +67,8 @@ namespace Game_Engine.Core
             if (!_awakened) { SceneService.ForEachActiveBehavior(b => b.__Awake()); _awakened = true; }
             if (!_started) { SceneService.ForEachActiveBehavior(b => b.__Start()); _started = true; }
             if (_needsWarm) { WarmAllColliders(); _needsWarm = false; }
+
+            LoadingScreen.Tick();
 
             var dt = _updateWatch.IsRunning ? _updateWatch.Elapsed.TotalSeconds : 0.0;
             _updateWatch.Restart();
@@ -109,6 +112,7 @@ namespace Game_Engine.Core
             {
                 Time.BeginFixedUpdate(FixedDt);
                 PhysicsCache.Tick();
+                Physics2D.Step((float)FixedDt);
                 SceneService.TickActiveBehaviors(Profiler.ScriptPhase.FixedUpdate);
                 _fixedAccum -= FixedDt;
             }

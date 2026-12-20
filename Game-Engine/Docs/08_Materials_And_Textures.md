@@ -144,7 +144,7 @@ Materials are resolved at scene load time through the `MaterialRebind` system:
 ## Creating Materials
 
 ### In the Project Panel
-1. **Right-click** in the Project Panel → **New Material**
+1. Project Panel **+** flyout → **New Material**
 2. Name the `.material` file
 3. The file is created with default PBR properties
 

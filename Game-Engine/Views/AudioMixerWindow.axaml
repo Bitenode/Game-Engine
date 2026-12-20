@@ -1,0 +1,25 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Game_Engine.Views.AudioMixerWindow"
+        Title="Audio Mixer"
+        Width="520"
+        Height="560"
+        MinWidth="420"
+        MinHeight="360"
+        WindowStartupLocation="CenterOwner">
+  <DockPanel Margin="16">
+    <TextBlock DockPanel.Dock="Top"
+               TextWrapping="Wrap"
+               Opacity="0.8"
+               Margin="0,0,0,12"
+               Text="Edit mixer groups, volume, and mute. Save writes ProjectSettings/audio.mixer.json."/>
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,12,0,0">
+      <Button x:Name="BtnReset" Content="Reset defaults"/>
+      <Button x:Name="BtnSave" Content="Save"/>
+      <Button x:Name="BtnClose" Content="Close"/>
+    </StackPanel>
+    <ScrollViewer>
+      <StackPanel x:Name="GroupRows" Spacing="8"/>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

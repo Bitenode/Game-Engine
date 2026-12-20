@@ -19,7 +19,7 @@ namespace Game_Engine.Core.Component
         /// 1 = full floats; 2 = quantized int16; 3 = delta flags + floats (only changed channels).
         /// Must match on server and clients.
         /// </summary>
-        public static byte StatePayloadFormatVersion { get; set; } = 1;
+        public static byte StatePayloadFormatVersion { get; set; } = 3;
 
         /// <summary>
         /// Unique ID for replication. Prefer a stable non-zero value saved in the scene; if zero while networking is active,

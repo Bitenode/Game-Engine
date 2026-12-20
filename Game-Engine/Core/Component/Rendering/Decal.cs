@@ -111,6 +111,7 @@ namespace Game_Engine.Core.Component
             // Rebuild mesh / reload texture if something changed
             if (!_meshBuilt) BuildDecalMesh();
             if (_loadedTexPath != TexturePath) ApplyDecalMaterial();
+            ApplyDecalAppearance();
         }
 
         /// <summary>Mark for mesh rebuild.</summary>
@@ -194,6 +195,44 @@ namespace Game_Engine.Core.Component
             mf.Mesh = new Mesh(verts, lines, tris) { Normals = normals, UVs = uvs };
         }
 
+        /// <summary>Apply Color, Opacity, lifetime fade, and AngleFade to the MeshRenderer.</summary>
+        void ApplyDecalAppearance()
+        {
+            var mr = GetComponent<MeshRenderer>();
+            if (mr == null) return;
+
+            float opacity = Math.Clamp(EffectiveOpacity, 0f, 1f);
+            var cam = CameraService.MainOrFirst();
+            if (cam?.gameObject != null && AngleFade > 0.01f)
+            {
+                var camPos = cam.gameObject.Transform.Position;
+                var myPos = Transform.Position;
+                var toCam = new SN.Vector3((float)(camPos.X - myPos.X), (float)(camPos.Y - myPos.Y), (float)(camPos.Z - myPos.Z));
+                if (toCam.LengthSquared() > 1e-8f)
+                {
+                    toCam = SN.Vector3.Normalize(toCam);
+                    SN.Vector3 n = Projection switch
+                    {
+                        DecalProjection.Up => SN.Vector3.UnitY,
+                        DecalProjection.Down => -SN.Vector3.UnitY,
+                        _ => -SN.Vector3.UnitZ
+                    };
+                    float facing = Math.Clamp(SN.Vector3.Dot(n, toCam), 0f, 1f);
+                    float limit = MathF.Cos(Math.Clamp(AngleFade, 0f, 90f) * MathF.PI / 180f);
+                    if (facing < limit)
+                        opacity *= facing / Math.Max(limit, 1e-4f);
+                }
+            }
+
+            byte r = (byte)Math.Clamp((int)(Color.X * 255f), 0, 255);
+            byte g = (byte)Math.Clamp((int)(Color.Y * 255f), 0, 255);
+            byte b = (byte)Math.Clamp((int)(Color.Z * 255f), 0, 255);
+            byte a = (byte)Math.Clamp((int)(Color.W * opacity * 255f), 0, 255);
+            mr.Color = Avalonia.Media.Color.FromArgb(a, r, g, b);
+            if (mr.Material != null)
+                mr.Material.BaseColor = mr.Color;
+        }
+
         /// <summary>Create a fresh material with the decal's own texture so it doesn't share another object's material.</summary>
         void ApplyDecalMaterial()
         {
@@ -245,8 +284,8 @@ namespace Game_Engine.Core.Component
             }
 
             mr.Material = mat;
-            mr.Color = Avalonia.Media.Color.FromArgb(255, 255, 255, 255);
             mr.DoubleSided = true;
+            ApplyDecalAppearance();
         }
 
         /// <summary>Resolve a texture path the same way other importers do.</summary>

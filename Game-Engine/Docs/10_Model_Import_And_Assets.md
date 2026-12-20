@@ -369,12 +369,12 @@ Single-click **materials**, **prefabs**, **models**, and **images** previews the
 | **Open script**           | Double-click / Open `.cs`                | Script Editor |
 | **Load scene**            | Double-click / Open `.scene`             | Editor (replaces current scene; unsaved prompt) |
 | **Shader / graphs**       | Double-click / Open `.shader`, `.shadergraph`, `.biomegraph`, `.blueprint`, `.boneanim` | Shader Editor, Biome Graph, Blueprint, or Animation tab |
-| **Create script**         | Right-click > New Script                 | Creates template `.cs` file |
-| **Create scene**          | Right-click > New Scene                  | Creates empty `.scene` file |
-| **Create material**       | Right-click > New Material               | Creates default `.material` file |
-| **Create folder**         | Right-click > New Folder                 | Creates subdirectory |
-| **Import files**          | Right-click > Import                     | Opens file dialog |
-| **Reveal in Explorer**    | Right-click > Show in Explorer           | OS file manager |
+| **Create script**         | **+** flyout > New C# Script              | Creates template `.cs` file |
+| **Create scene**          | **Empty Scene** toolbar, or **+** > New Scene | Creates empty `.scene` file |
+| **Create material**       | **+** flyout > New Material               | Creates default `.material` file |
+| **Create folder**         | **+** flyout > New Folder                 | Creates subdirectory |
+| **Import files**          | **+** flyout > Import Files               | Opens file dialog |
+| **Reveal in Explorer**    | Right-click > Reveal in Explorer          | OS file manager |
 | **Refresh**               | Right-click > Refresh                    | Reloads file tree |
 | **Drag into scene**       | Drag model or `.prefab` to Scene / Hierarchy | Import or instantiate (see Editor Guide) |
 

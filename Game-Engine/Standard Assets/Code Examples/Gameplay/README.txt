@@ -19,7 +19,9 @@ UI:         HealthBarBinder, ScoreDisplay, InteractPrompt, SimpleInventory
 Playable loop
 -------------
 Open Scenes/2D Playground.scene and press Play.
-WASD moves the sprite, P or Escape pauses (Time.paused), F5/F9 save/load Health + inventory.
+A/D move, W/Up/Space jump. The player uses Rigidbody2D + BoxCollider2D and stands on the bottom tile row.
+P or Escape pauses (Time.paused), F5/F9 save/load Health + inventory + transforms.
+Main Menu / Playground async loads show the built-in loading overlay.
 HUD buttons take damage, heal, and add a coin. Tab / D-pad move UI focus; Enter / A submit.
 
 Notes
