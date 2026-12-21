@@ -61,12 +61,34 @@ Runtime loading goes through `Texture2D.FromFile` (cached by absolute path):
 1. Image file is read from disk (PNG, JPG, BMP, WebP, TGA, TIFF, DDS, **PSD**, **PSB**, …)
 2. **SkiaSharp** decodes most formats to an RGBA byte array; **TGA/TIFF** and **PSD/PSB** fall back to **Magick.NET** when Skia cannot decode them
 3. The `Texture2D` object is created with width, height, and pixel data
-4. On first render, `ResourceCache.GetTexture()` uploads to the GPU:
+4. On first render, `ResourceCache.GetTexture()` uploads to the GPU using the image's [import settings](#texture-import-settings). Without a sidecar the defaults are:
    - Format: `GL_RGBA8` (8 bits per channel)
    - Mipmaps are auto-generated (`GL_GenerateMipmap`)
-   - Filtering: **Trilinear** (linear mipmap for minification, linear for magnification)
+   - Filtering: **Trilinear** (linear mipmap for minification, linear for magnification), 16× anisotropy
    - Wrapping: **Repeat** on both S and T axes
-5. The `GPUTexture` handle is cached — subsequent renders reuse the cached GPU resource
+   - Images loaded by `SpriteRenderer` / `Tilemap` instead default to **Point**, **Clamp**, no mipmaps
+5. The `GPUTexture` handle is cached — subsequent renders reuse the cached GPU resource. Changing import settings bumps a revision so every Scene/Game view re-uploads that texture on its next bind
+
+### Texture Import Settings
+Each image can have an import-settings sidecar, `<image>.import.json` (e.g. `hero.png.import.json`), next to it.
+Select an image in the **Project** panel; the Inspector shows **Import Settings**:
+
+| Setting | Values | Default |
+|---|---|---|
+| Texture Type | Default, Sprite, NormalMap, UI (choosing one applies its defaults) | Default |
+| Filter | Point, Bilinear, Trilinear | Trilinear |
+| Wrap | Repeat, Clamp, Mirror | Repeat |
+| Generate mipmaps | on/off | on |
+| Anisotropy | 1–16 (ignored for Point) | 16 |
+| sRGB | on/off (never for NormalMap) | off |
+
+- **Pixel Art preset**: Point + Clamp + no mipmaps, so pixel art stays sharp with no edge bleeding.
+- **Apply** writes the sidecar; every Scene/Game view re-uploads the texture on its next frame. **Revert** discards unsaved edits; **Reset to defaults** deletes the sidecar.
+- **No sidecar** = engine defaults, so existing projects look the same — except sprite/tilemap images, which use the **Sprite** defaults until you save a sidecar. If one image is used both as a sprite and on a 3D material, save a sidecar to pick one behavior.
+- Settings apply to every texture uploaded through `ResourceCache.GetTexture`: materials (including BCn `.dds`-compressed textures), sprites, tilemaps, UI images and the sky. Terrain texture arrays and PlanetGpuGrass uploads ignore them.
+- sRGB uploads `SRGB8_ALPHA8` (or the sRGB BCn variant), so sampling returns linear color. Leave it off unless your shader expects linear input — the current shaders treat texture values as-is.
+- Renaming or moving an image in the Project panel moves its sidecar with it. Player builds copy `*.import.json` next to each packaged image, and the player reads them at runtime.
+- Code: `TextureImportSettings.Load/Save/Resolve`, `TextureImportSettings.ToGl(settings)` (pure GL mapping), `ResourceCache.InvalidateTexture(path)`.
 
 ### Fallback Texture
 When a texture is missing or fails to load, a **1x1 white fallback texture** is used (`ResourceCache.GetWhiteTexture()`). This ensures rendering continues without visual artifacts.

@@ -56,6 +56,7 @@ namespace Game_Engine.Views
 
             // Clip management
             BtnNewClip.Click += OnNewClip;
+            BtnSaveClip.Click += (_, _) => SaveActiveClips(verbose: true);
             CbClip.SelectionChanged += OnClipChanged;
             BtnAddTrack.Click += OnAddTrack;
 
@@ -896,8 +897,15 @@ namespace Game_Engine.Views
 
         private void RefreshBoneTreeSection()
         {
+            RefreshBoneTreeSectionCore();
+            RefreshEventsSection();
+        }
+
+        private void RefreshBoneTreeSectionCore()
+        {
             BoneTreeSection.Children.Clear();
             _selectedBoneIndex = -1;
+            var keepBoneClip = _boneClip;
             _boneClip = null;
             _activeSkeleton = null;
 
@@ -924,8 +932,9 @@ namespace Game_Engine.Views
             // Auto-discover .boneanim files from the model's animation directory
             var discoveredAnims = DiscoverBoneAnimFiles(_selectedGO);
 
-            // Find bone clip from Animator
-            if (_animator != null)
+            // Keep the clip the user picked; otherwise fall back to the Animator's first bone clip
+            _boneClip = keepBoneClip;
+            if (_boneClip == null && _animator != null)
             {
                 foreach (var (_, state) in _animator.States)
                 {
@@ -1219,6 +1228,7 @@ namespace Game_Engine.Views
         {
             TrackListPanel.Children.Clear();
             _trackValueBoxes.Clear();
+            RefreshEventsSection();
             if (_clip == null) return;
 
             var paths = _clip.TrackPaths.ToList();
@@ -1506,6 +1516,305 @@ namespace Game_Engine.Views
             Canvas.InvalidateVisual();
         }
 
+        // ── Animation Events ──
+
+        private int _selectedEventIndex = -1;
+        private string _eventsStatus = "";
+
+        /// <summary>Events list of the clip shown in the timeline (property clip first, else bone clip).</summary>
+        public List<AnimationEvent>? CurrentEvents => _clip != null ? _clip.Events : _boneClip?.Events;
+
+        /// <summary>Duration of the clip shown in the timeline.</summary>
+        public float CurrentClipDuration => _clip?.Duration ?? _boneClip?.Duration ?? 0f;
+
+        public int SelectedEventIndex
+        {
+            get => _selectedEventIndex;
+            set
+            {
+                if (_selectedEventIndex == value) return;
+                _selectedEventIndex = value;
+                RefreshEventsSection();
+                Canvas.InvalidateVisual();
+            }
+        }
+
+        private object? EventClipOwner => (object?)_clip ?? _boneClip;
+
+        public List<AnimationEvent>? SnapshotEvents() => CurrentEvents?.Select(ev => ev.Clone()).ToList();
+
+        /// <summary>Record an already-applied change to <see cref="CurrentEvents"/> (undoable) and auto-save the clip.</summary>
+        public void RecordEventsEdit(string label, List<AnimationEvent> before)
+        {
+            var events = CurrentEvents;
+            var owner = EventClipOwner;
+            if (events == null || owner == null) return;
+            events.Sort((a, b) => a.Time.CompareTo(b.Time));
+            var after = events.Select(ev => ev.Clone()).ToList();
+            if (SameEvents(before, after)) { RefreshEventsSection(); Canvas.InvalidateVisual(); return; }
+            UndoService.Record(new ActionCmd(label,
+                () => RestoreEvents(owner, events, before),
+                () => RestoreEvents(owner, events, after)), label);
+            AfterEventsChanged(owner);
+        }
+
+        /// <summary>Apply <paramref name="mutate"/> to the active clip's events as one undoable step.</summary>
+        public void EditEvents(string label, Action<List<AnimationEvent>> mutate)
+        {
+            var events = CurrentEvents;
+            var before = SnapshotEvents();
+            if (events == null || before == null) return;
+            mutate(events);
+            RecordEventsEdit(label, before);
+        }
+
+        private static bool SameEvents(List<AnimationEvent> a, List<AnimationEvent> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                var x = a[i]; var y = b[i];
+                if (x.Time != y.Time || x.MethodName != y.MethodName || x.StringParam != y.StringParam
+                    || x.FloatParam != y.FloatParam || x.IntParam != y.IntParam)
+                    return false;
+            }
+            return true;
+        }
+
+        private void RestoreEvents(object owner, List<AnimationEvent> list, List<AnimationEvent> snapshot)
+        {
+            list.Clear();
+            list.AddRange(snapshot.Select(ev => ev.Clone()));
+            AfterEventsChanged(owner);
+        }
+
+        private void AfterEventsChanged(object owner)
+        {
+            _eventsStatus = SaveClip(owner) ? "saved" : "not saved: clip has no asset file";
+            if (_selectedEventIndex >= (CurrentEvents?.Count ?? 0)) _selectedEventIndex = -1;
+            Dispatcher.UIThread.Post(() =>
+            {
+                RefreshEventsSection();
+                Canvas.InvalidateVisual();
+            });
+        }
+
+        private static bool SaveClip(object? owner)
+        {
+            try
+            {
+                return owner switch
+                {
+                    AnimationClip c => AnimationClipAsset.SaveToRegisteredPath(c),
+                    BoneAnimationClip b => BoneAnimationClipAsset.SaveToRegisteredPath(b),
+                    _ => false
+                };
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Animation] Failed to save clip: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>Save the property clip and bone clip shown in the panel to their asset files.</summary>
+        private void SaveActiveClips(bool verbose)
+        {
+            var saved = new List<string>();
+            var skipped = new List<string>();
+            if (_clip != null) (SaveClip(_clip) ? saved : skipped).Add(_clip.Name);
+            if (_boneClip != null) (SaveClip(_boneClip) ? saved : skipped).Add("[Bone] " + _boneClip.Name);
+            if (!verbose) return;
+            if (saved.Count > 0) Log.Info($"[Animation] Saved {string.Join(", ", saved)}");
+            if (skipped.Count > 0) Log.Warning($"[Animation] No asset file registered for {string.Join(", ", skipped)} (create it with '+ New' or import a .boneanim)");
+            if (saved.Count == 0 && skipped.Count == 0) Log.Info("[Animation] Nothing to save");
+        }
+
+        /// <summary>Add an event at <paramref name="time"/> and select it.</summary>
+        public void AddEventAt(float time)
+        {
+            var events = CurrentEvents;
+            if (events == null) return;
+            float dur = CurrentClipDuration;
+            time = dur > 0f ? Math.Clamp(time, 0f, dur) : Math.Max(0f, time);
+            var ev = new AnimationEvent { Time = time, MethodName = "OnAnimationEvent" };
+            EditEvents("Add Animation Event", list => list.Add(ev));
+            _selectedEventIndex = events.IndexOf(ev);
+        }
+
+        private static string FormatF(float v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+        private static bool TryParseF(string? s, out float v) =>
+            float.TryParse((s ?? "").Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out v);
+
+        private TextBox EventField(string text, string tip, double width, Action<string> commit)
+        {
+            var box = new TextBox
+            {
+                Text = text,
+                Classes = { "trackValue" },
+                MinWidth = width, MaxWidth = width > 60 ? 1000 : 60,
+                Width = width > 60 ? double.NaN : width
+            };
+            ToolTip.SetTip(box, tip);
+            string last = text;
+            void Commit()
+            {
+                var now = box.Text ?? "";
+                if (now == last) return;
+                last = now;
+                commit(now);
+            }
+            box.LostFocus += (_, _) => Commit();
+            box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
+            return box;
+        }
+
+        public void RefreshEventsSection()
+        {
+            EventsSection.Children.Clear();
+            var events = CurrentEvents;
+            bool visible = events != null;
+            EventsSection.IsVisible = visible;
+            EventsSeparator.IsVisible = visible;
+            if (events == null) return;
+
+            string clipLabel = _clip != null ? _clip.Name : "[Bone] " + _boneClip!.Name;
+
+            var header = new DockPanel { Margin = new Thickness(4, 2, 4, 2) };
+            var addBtn = new Button
+            {
+                Content = "+ Event", Classes = { "action" }, Height = 20, FontSize = 9,
+                Padding = new Thickness(6, 0), Margin = new Thickness(4, 0, 0, 0)
+            };
+            ToolTip.SetTip(addBtn, "Add an event at the playhead (or double-click the event lane under the ruler)");
+            addBtn.Click += (_, _) => AddEventAt(_playheadTime);
+            DockPanel.SetDock(addBtn, Dock.Right);
+            header.Children.Add(addBtn);
+            header.Children.Add(new TextBlock
+            {
+                Text = $"Events · {clipLabel}",
+                FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = GroupHeaderBrush,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            EventsSection.Children.Add(header);
+
+            if (events.Count == 0)
+            {
+                EventsSection.Children.Add(new TextBlock
+                {
+                    Text = "No events. Events call a method by name on every Behavior of the animated GameObject when playback reaches their time.",
+                    FontSize = 10, Foreground = GroupHeaderBrush, TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(6, 0, 6, 4)
+                });
+            }
+
+            for (int i = 0; i < events.Count; i++)
+            {
+                var ev = events[i];
+                int index = i;
+                bool selected = index == _selectedEventIndex;
+
+                var card = new Border
+                {
+                    Background = GroupBgBrush,
+                    BorderBrush = selected ? new SolidColorBrush(Color.FromRgb(255, 150, 60)) : GroupBorderBrush,
+                    BorderThickness = selected ? new Thickness(1) : new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(4, 3),
+                    Margin = new Thickness(0, 1)
+                };
+                var stack = new StackPanel { Spacing = 2 };
+
+                var row1 = new Avalonia.Controls.Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto") };
+                var selectBtn = new Button
+                {
+                    Content = "◆", Width = 18, Height = 18, FontSize = 9, Padding = new Thickness(0),
+                    Classes = { "keyBtn" },
+                    HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                    VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                    [Avalonia.Controls.Grid.ColumnProperty] = 0
+                };
+                ToolTip.SetTip(selectBtn, "Select and move the playhead to this event");
+                selectBtn.Click += (_, _) =>
+                {
+                    _selectedEventIndex = index;
+                    OnPlayheadScrub(ev.Time);
+                    RefreshEventsSection();
+                };
+                row1.Children.Add(selectBtn);
+
+                var timeBox = EventField(FormatF(ev.Time), "Time (seconds)", 48, s =>
+                {
+                    if (!TryParseF(s, out var t)) { RefreshEventsSection(); return; }
+                    float dur = CurrentClipDuration;
+                    t = dur > 0f ? Math.Clamp(t, 0f, dur) : Math.Max(0f, t);
+                    EditEvents("Edit Event Time", _ => ev.Time = t);
+                });
+                timeBox.Margin = new Thickness(3, 0);
+                Avalonia.Controls.Grid.SetColumn(timeBox, 1);
+                row1.Children.Add(timeBox);
+
+                var methodBox = EventField(ev.MethodName, "Method name called on the GameObject's Behaviors", 80, s =>
+                    EditEvents("Edit Event Function", _ => ev.MethodName = s.Trim()));
+                methodBox.PlaceholderText = "MethodName";
+                Avalonia.Controls.Grid.SetColumn(methodBox, 2);
+                row1.Children.Add(methodBox);
+
+                var removeBtn = new Button
+                {
+                    Content = "x", Width = 18, Height = 18, FontSize = 9, Padding = new Thickness(0),
+                    Classes = { "remove" }, Margin = new Thickness(3, 0, 0, 0),
+                    HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                    VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                    [Avalonia.Controls.Grid.ColumnProperty] = 3
+                };
+                removeBtn.Click += (_, _) =>
+                {
+                    _selectedEventIndex = -1;
+                    EditEvents("Remove Animation Event", list => list.Remove(ev));
+                };
+                row1.Children.Add(removeBtn);
+                stack.Children.Add(row1);
+
+                var row2 = new StackPanel
+                {
+                    Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 3,
+                    Margin = new Thickness(21, 0, 0, 0)
+                };
+                row2.Children.Add(new TextBlock { Text = "str", FontSize = 10, Foreground = GroupHeaderBrush, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center });
+                var strBox = EventField(ev.StringParam, "Optional string argument", 60, s =>
+                    EditEvents("Edit Event Argument", _ => ev.StringParam = s));
+                row2.Children.Add(strBox);
+                row2.Children.Add(new TextBlock { Text = "float", FontSize = 10, Foreground = GroupHeaderBrush, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center });
+                row2.Children.Add(EventField(FormatF(ev.FloatParam), "Optional float argument", 44, s =>
+                {
+                    if (!TryParseF(s, out var f)) { RefreshEventsSection(); return; }
+                    EditEvents("Edit Event Argument", _ => ev.FloatParam = f);
+                }));
+                row2.Children.Add(new TextBlock { Text = "int", FontSize = 10, Foreground = GroupHeaderBrush, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center });
+                row2.Children.Add(EventField(ev.IntParam.ToString(System.Globalization.CultureInfo.InvariantCulture), "Optional int argument", 36, s =>
+                {
+                    if (!int.TryParse(s.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n))
+                    { RefreshEventsSection(); return; }
+                    EditEvents("Edit Event Argument", _ => ev.IntParam = n);
+                }));
+                stack.Children.Add(row2);
+
+                card.Child = stack;
+                EventsSection.Children.Add(card);
+            }
+
+            EventsSection.Children.Add(new TextBlock
+            {
+                Text = "Signature: void Method() / (string) / (float) / (int) / (AnimationEvent)"
+                       + (string.IsNullOrEmpty(_eventsStatus) ? "" : $"  ·  {_eventsStatus}"),
+                FontSize = 9, Foreground = GroupHeaderBrush, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(6, 2, 6, 4)
+            });
+        }
+
         // ── View Switching ──
 
         private void SwitchView()
@@ -1679,12 +1988,26 @@ namespace Game_Engine.Views
         private static readonly Pen CurvePenTemplate = new Pen(Brushes.White, 1.5);
 
         private const float RulerHeight = 24f;
+        private const float EventLaneHeight = 18f;
+        private const float TracksTop = RulerHeight + EventLaneHeight;
         private const float TrackHeight = 22f;
         private const float KeyDiamond = 5f;
+
+        private static readonly IBrush EventLaneBg = new SolidColorBrush(Color.FromRgb(31, 33, 37));
+        private static readonly IBrush EventBrush = new SolidColorBrush(Color.FromRgb(120, 200, 255));
+        private static readonly IBrush EventSelectedBrush = new SolidColorBrush(Color.FromRgb(255, 150, 60));
+        private static readonly IBrush EventLabelBrush = new SolidColorBrush(Color.FromRgb(170, 185, 205));
+        private static readonly Pen EventLinePen = new Pen(new SolidColorBrush(Color.FromArgb(70, 120, 200, 255)), 1);
+        private static readonly IBrush ClipEndBrush = new SolidColorBrush(Color.FromArgb(30, 0, 0, 0));
+
+        // Event drag state
+        private AnimationEvent? _dragEvent;
+        private List<AnimationEvent>? _dragEventBefore;
 
         public override void Render(DrawingContext dc)
         {
             var clip = Panel?.CurrentClip;
+            var boneClip = Panel?.CurrentBoneClip;
             var bounds = Bounds;
             double w = bounds.Width, h = bounds.Height;
 
@@ -1693,6 +2016,17 @@ namespace Game_Engine.Views
 
             // Ruler bar
             dc.DrawRectangle(RulerBg, null, new Rect(0, 0, w, RulerHeight));
+
+            if (clip == null && boneClip != null)
+            {
+                DrawRuler(dc, w, boneClip.Duration);
+                DrawGrid(dc, w, h, boneClip.Duration);
+                DrawClipEnd(dc, w, h, boneClip.Duration);
+                DrawBoneTracks(dc, w, h, boneClip);
+                DrawEventLane(dc, w, h, boneClip.Events);
+                DrawPlayhead(dc, w, h);
+                return;
+            }
 
             if (clip == null)
             {
@@ -1713,12 +2047,112 @@ namespace Game_Engine.Views
             // ── Grid lines ──
             DrawGrid(dc, w, h, clip.Duration);
 
+            DrawClipEnd(dc, w, h, clip.Duration);
+
             if (showCurves)
                 DrawCurveView(dc, w, h, clip);
             else
                 DrawTimelineView(dc, w, h, clip);
 
-            // ── Playhead ──
+            DrawEventLane(dc, w, h, clip.Events);
+            DrawPlayhead(dc, w, h);
+        }
+
+        private void DrawClipEnd(DrawingContext dc, double w, double h, float duration)
+        {
+            double endX = TimeToX(duration);
+            if (duration > 0f && endX < w)
+                dc.DrawRectangle(ClipEndBrush, null, new Rect(Math.Max(0, endX), RulerHeight, w - Math.Max(0, endX), h - RulerHeight));
+        }
+
+        private void DrawEventLane(DrawingContext dc, double w, double h, List<AnimationEvent> events)
+        {
+            dc.DrawRectangle(EventLaneBg, null, new Rect(0, RulerHeight, w, EventLaneHeight));
+            if (events.Count == 0)
+            {
+                var hint = new FormattedText("Events — double-click to add",
+                    System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                    new Typeface("Segoe UI"), 9, new SolidColorBrush(Color.FromRgb(90, 100, 118)));
+                dc.DrawText(hint, new Point(6, RulerHeight + (EventLaneHeight - hint.Height) / 2));
+                return;
+            }
+
+            int selected = Panel?.SelectedEventIndex ?? -1;
+            for (int i = 0; i < events.Count; i++)
+            {
+                var ev = events[i];
+                double x = TimeToX(ev.Time);
+                if (x < -40 || x > w + 4) continue;
+                bool isSel = i == selected || ReferenceEquals(ev, _dragEvent);
+                var brush = isSel ? EventSelectedBrush : EventBrush;
+
+                dc.DrawLine(EventLinePen, new Point(x, TracksTop), new Point(x, h));
+
+                // Flag marker: stem + pennant
+                double top = RulerHeight + 2, bottom = TracksTop - 2;
+                dc.DrawLine(new Pen(brush, 1.5), new Point(x, top), new Point(x, bottom));
+                var flag = new StreamGeometry();
+                using (var ctx = flag.Open())
+                {
+                    ctx.BeginFigure(new Point(x, top), true);
+                    ctx.LineTo(new Point(x + 8, top + 4));
+                    ctx.LineTo(new Point(x, top + 8));
+                    ctx.EndFigure(true);
+                }
+                dc.DrawGeometry(brush, null, flag);
+
+                if (!string.IsNullOrEmpty(ev.MethodName))
+                {
+                    var ft = new FormattedText(ev.MethodName,
+                        System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                        new Typeface("Segoe UI"), 9, isSel ? EventSelectedBrush : EventLabelBrush);
+                    dc.DrawText(ft, new Point(x + 10, RulerHeight + (EventLaneHeight - ft.Height) / 2));
+                }
+            }
+        }
+
+        private void DrawBoneTracks(DrawingContext dc, double w, double h, BoneAnimationClip clip)
+        {
+            int selBone = Panel?.SelectedBoneIndex ?? -1;
+            var tracks = clip.Tracks
+                .OrderByDescending(t => t.BoneIndex == selBone)
+                .ToList();
+            var labelBrush = new SolidColorBrush(Color.FromRgb(120, 135, 155));
+            for (int i = 0; i < tracks.Count; i++)
+            {
+                float y = TracksTop + i * TrackHeight;
+                if (y > h) break;
+                var track = tracks[i];
+                bool sel = track.BoneIndex == selBone && selBone >= 0;
+                var bg = sel ? new SolidColorBrush(Color.FromArgb(50, 70, 160, 255)) : (i % 2 == 0 ? TrackBg1 : TrackBg2);
+                dc.DrawRectangle(bg, null, new Rect(0, y, w, TrackHeight));
+
+                double ky = y + TrackHeight / 2;
+                foreach (var kf in track.Keyframes)
+                {
+                    double kx = TimeToX(kf.Time);
+                    if (kx < -KeyDiamond || kx > w + KeyDiamond) continue;
+                    var diamond = new StreamGeometry();
+                    using (var ctx = diamond.Open())
+                    {
+                        ctx.BeginFigure(new Point(kx, ky - 3.5), true);
+                        ctx.LineTo(new Point(kx + 3.5, ky));
+                        ctx.LineTo(new Point(kx, ky + 3.5));
+                        ctx.LineTo(new Point(kx - 3.5, ky));
+                        ctx.EndFigure(true);
+                    }
+                    dc.DrawGeometry(KeyBrush, null, diamond);
+                }
+
+                var ft = new FormattedText(track.BoneName,
+                    System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                    new Typeface("Segoe UI"), 9, labelBrush);
+                dc.DrawText(ft, new Point(4, y + (TrackHeight - ft.Height) / 2));
+            }
+        }
+
+        private void DrawPlayhead(DrawingContext dc, double w, double h)
+        {
             float phTime = Panel?.PlayheadTime ?? 0f;
             double phX = TimeToX(phTime);
             if (phX >= 0 && phX <= w)
@@ -1785,7 +2219,7 @@ namespace Game_Engine.Views
             var tracks = clip.Tracks.Keys.ToList();
             for (int i = 0; i < tracks.Count; i++)
             {
-                float y = RulerHeight + i * TrackHeight;
+                float y = TracksTop + i * TrackHeight;
                 var bg = i % 2 == 0 ? TrackBg1 : TrackBg2;
                 dc.DrawRectangle(bg, null, new Rect(0, y, w, TrackHeight));
 
@@ -1816,7 +2250,7 @@ namespace Game_Engine.Views
         private void DrawCurveView(DrawingContext dc, double w, double h, AnimationClip clip)
         {
             var tracks = clip.Tracks.Keys.ToList();
-            double graphTop = RulerHeight + 10;
+            double graphTop = TracksTop + 10;
             double graphBottom = h - 10;
             double graphH = graphBottom - graphTop;
             if (graphH < 20) return;
@@ -1942,6 +2376,36 @@ namespace Game_Engine.Views
                 return;
             }
 
+            // Event lane: select / drag / right-click delete
+            if (pos.Y < TracksTop && Panel?.CurrentEvents is { } events)
+            {
+                int hit = HitEvent(events, pos.X);
+                bool right = e.GetCurrentPoint(this).Properties.IsRightButtonPressed;
+                if (hit >= 0)
+                {
+                    var ev = events[hit];
+                    if (right)
+                    {
+                        Panel.SelectedEventIndex = -1;
+                        Panel.EditEvents("Remove Animation Event", list => list.Remove(ev));
+                    }
+                    else
+                    {
+                        Panel.SelectedEventIndex = hit;
+                        _dragEvent = ev;
+                        _dragEventBefore = Panel.SnapshotEvents();
+                    }
+                    InvalidateVisual();
+                }
+                else if (!right)
+                {
+                    Panel.SelectedEventIndex = -1;
+                    Panel.OnPlayheadScrub(Math.Max(0, XToTime((float)pos.X)));
+                }
+                e.Handled = true;
+                return;
+            }
+
             // Check for keyframe hit (in timeline mode)
             if (Panel?.ShowCurves != true)
             {
@@ -1951,7 +2415,7 @@ namespace Game_Engine.Views
                     var tracks = clip.Tracks.Keys.ToList();
                     for (int i = 0; i < tracks.Count; i++)
                     {
-                        float y = RulerHeight + i * TrackHeight + TrackHeight / 2;
+                        float y = TracksTop + i * TrackHeight + TrackHeight / 2;
                         var keys = clip.Tracks[tracks[i]];
                         for (int k = 0; k < keys.Count; k++)
                         {
@@ -1998,6 +2462,17 @@ namespace Game_Engine.Views
                 return;
             }
 
+            if (_dragEvent != null && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            {
+                float t = Math.Max(0f, XToTime((float)pos.X));
+                float dur = Panel?.CurrentClipDuration ?? 0f;
+                if (dur > 0f) t = Math.Min(t, dur);
+                _dragEvent.Time = t;
+                InvalidateVisual();
+                _lastMouse = pos;
+                return;
+            }
+
             // Drag keyframe
             if (_dragKeyTrack >= 0 && _dragKeyIdx >= 0 && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             {
@@ -2032,6 +2507,35 @@ namespace Game_Engine.Views
             _draggingPlayhead = false;
             _dragKeyTrack = -1;
             _dragKeyIdx = -1;
+
+            if (_dragEvent != null)
+            {
+                var ev = _dragEvent;
+                var before = _dragEventBefore;
+                _dragEvent = null;
+                _dragEventBefore = null;
+                if (Panel != null && before != null)
+                {
+                    Panel.RecordEventsEdit("Move Animation Event", before);
+                    var events = Panel.CurrentEvents;
+                    if (events != null) Panel.SelectedEventIndex = events.IndexOf(ev);
+                }
+                InvalidateVisual();
+            }
+        }
+
+        private int HitEvent(List<AnimationEvent> events, double x)
+        {
+            int best = -1;
+            double bestDist = 7;
+            for (int i = 0; i < events.Count; i++)
+            {
+                double ex = TimeToX(events[i].Time);
+                // Marker pennant extends to the right of the stem
+                double d = x >= ex ? Math.Max(0, x - ex - 6) : ex - x;
+                if (d < bestDist) { bestDist = d; best = i; }
+            }
+            return best;
         }
 
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
@@ -2054,14 +2558,23 @@ namespace Game_Engine.Views
 
         public void HandleDoubleTapped(Point pos)
         {
+            // Double-click in the event lane: add an event (unless on an existing marker)
+            if (pos.Y >= RulerHeight && pos.Y < TracksTop)
+            {
+                var events = Panel?.CurrentEvents;
+                if (events != null && HitEvent(events, pos.X) < 0)
+                    Panel!.AddEventAt(Math.Max(0f, XToTime((float)pos.X)));
+                return;
+            }
+
             // Double-click in timeline: add keyframe
-            if (Panel?.ShowCurves != true && pos.Y > RulerHeight)
+            if (Panel?.ShowCurves != true && pos.Y > TracksTop)
             {
                 var clip = Panel?.CurrentClip;
                 if (clip == null) return;
 
                 var tracks = clip.Tracks.Keys.ToList();
-                int trackIdx = (int)((pos.Y - RulerHeight) / TrackHeight);
+                int trackIdx = (int)((pos.Y - TracksTop) / TrackHeight);
                 if (trackIdx >= 0 && trackIdx < tracks.Count)
                 {
                     float time = XToTime((float)pos.X);
@@ -2144,13 +2657,9 @@ namespace Game_Engine.Views
             for (int ti = 0; ti < transitions.Count; ti++)
             {
                 var t = transitions[ti];
-                var from = states.FirstOrDefault(s => s.Name == t.FromState);
-                var to = states.FirstOrDefault(s => s.Name == t.ToState);
-                if (from == null || to == null) continue;
+                if (!TryEndpoints(t, states, out var fp, out var tp)) continue;
 
                 bool isSelectedTrans = (ti == _selectedTransIdx);
-                var fp = NodeCenter(from);
-                var tp = NodeCenter(to);
 
                 dc.DrawLine(isSelectedTrans ? ArrowSelectedPen : ArrowPen, fp, tp);
 
@@ -2176,7 +2685,7 @@ namespace Game_Engine.Views
                     dc.DrawGeometry(ArrowBrush, null, arrow);
 
                     // Label
-                    string label = !string.IsNullOrEmpty(t.Condition) ? t.Condition : (t.HasExitTime ? $"exit@{t.ExitTime:0.##}" : "");
+                    string label = t.Summary();
                     if (!string.IsNullOrEmpty(label))
                     {
                         var ft = new FormattedText(label,
@@ -2188,6 +2697,17 @@ namespace Game_Engine.Views
                 }
             }
 
+            // "Any State" pseudo-node (only when used)
+            if (transitions.Any(t => t.IsAnyState))
+            {
+                var ar = AnyStateRect();
+                dc.DrawRectangle(AnyStateBg, NodePen, ar, 6, 6);
+                var aft = new FormattedText("Any State",
+                    System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                    new Typeface("Segoe UI", FontStyle.Italic), 11, NodeText);
+                dc.DrawText(aft, new Point(ar.X + ar.Width / 2 - aft.Width / 2, ar.Y + ar.Height / 2 - aft.Height / 2));
+            }
+
             // Draw nodes
             for (int i = 0; i < states.Count; i++)
             {
@@ -2195,9 +2715,10 @@ namespace Game_Engine.Views
                 var rect = NodeRect(state);
                 bool isActive = anim.CurrentStateName == state.Name;
                 bool isSelected = (i == _selectedNodeIdx);
+                bool isDefault = string.Equals(anim.DefaultStateName, state.Name, StringComparison.Ordinal);
 
                 IBrush bg = isActive ? NodeActiveBg : isSelected ? NodeSelectedBg : NodeBg;
-                Pen pen = isSelected ? NodeSelectedPen : NodePen;
+                Pen pen = isSelected ? NodeSelectedPen : isDefault ? NodeDefaultPen : NodePen;
 
                 dc.DrawRectangle(bg, pen,
                     new Rect(rect.X, rect.Y, rect.Width, rect.Height), 6, 6);
@@ -2206,8 +2727,62 @@ namespace Game_Engine.Views
                     System.Globalization.CultureInfo.CurrentCulture,
                     FlowDirection.LeftToRight,
                     new Typeface("Segoe UI", FontStyle.Normal, (isActive || isSelected) ? FontWeight.Bold : FontWeight.Normal), 12, NodeText);
-                dc.DrawText(ft, new Point(rect.X + rect.Width / 2 - ft.Width / 2, rect.Y + rect.Height / 2 - ft.Height / 2));
+
+                if (state.BlendTree is { } tree)
+                {
+                    dc.DrawText(ft, new Point(rect.X + rect.Width / 2 - ft.Width / 2, rect.Y + 4));
+                    string param = tree.Is2D ? $"{tree.ParameterX}, {tree.ParameterY}" : tree.ParameterX;
+                    var sub = new FormattedText($"Blend Tree ({tree.Children.Count}) · {param}",
+                        System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                        new Typeface("Segoe UI"), 9, BlendTreeLabelBrush);
+                    dc.DrawText(sub, new Point(rect.X + rect.Width / 2 - Math.Min(sub.Width, rect.Width - 6) / 2, rect.Bottom - sub.Height - 3));
+                }
+                else
+                {
+                    dc.DrawText(ft, new Point(rect.X + rect.Width / 2 - ft.Width / 2, rect.Y + rect.Height / 2 - ft.Height / 2));
+                }
+
+                if (isDefault)
+                    dc.DrawEllipse(DefaultDotBrush, null, new Point(rect.X + 8, rect.Y + 8), 3, 3);
             }
+        }
+
+        private static readonly IBrush AnyStateBg = new SolidColorBrush(Color.FromRgb(60, 50, 80));
+        private static readonly IBrush BlendTreeLabelBrush = new SolidColorBrush(Color.FromRgb(150, 210, 170));
+        private static readonly IBrush DefaultDotBrush = new SolidColorBrush(Color.FromRgb(240, 150, 50));
+        private static readonly Pen NodeDefaultPen = new Pen(new SolidColorBrush(Color.FromRgb(240, 150, 50)), 1.5);
+
+        private Rect AnyStateRect() => new Rect(_panX + 10, _panY + 10, NodeW, NodeH * 0.75);
+
+        private bool TryEndpoints(AnimTransition t, List<AnimState> states, out Point from, out Point to)
+        {
+            from = to = default;
+            var toState = states.FirstOrDefault(s => s.Name == t.ToState);
+            if (toState == null) return false;
+            to = NodeCenter(toState);
+            if (t.IsAnyState)
+            {
+                from = AnyStateRect().Center;
+                return true;
+            }
+            var fromState = states.FirstOrDefault(s => s.Name == t.FromState);
+            if (fromState == null) return false;
+            from = NodeCenter(fromState);
+            return true;
+        }
+
+        /// <summary>Apply a state-machine edit as one undoable step (snapshot based).</summary>
+        private void RecordEdit(Animator anim, string label, Action mutate)
+        {
+            var before = anim.CaptureSnapshot();
+            mutate();
+            anim.SyncToDTO();
+            var after = anim.CaptureSnapshot();
+            UndoService.Record(new ActionCmd(label,
+                () => { anim.RestoreSnapshot(before); Dispatcher.UIThread.Post(InvalidateVisual); },
+                () => { anim.RestoreSnapshot(after); Dispatcher.UIThread.Post(InvalidateVisual); }), label);
+            SceneService.NotifyChanged();
+            InvalidateVisual();
         }
 
         private Point NodeCenter(AnimState state)
@@ -2264,12 +2839,7 @@ namespace Game_Engine.Views
             for (int ti = 0; ti < transitions.Count; ti++)
             {
                 var t = transitions[ti];
-                var from = states.FirstOrDefault(s => s.Name == t.FromState);
-                var to = states.FirstOrDefault(s => s.Name == t.ToState);
-                if (from == null || to == null) continue;
-
-                var fp = NodeCenter(from);
-                var tp = NodeCenter(to);
+                if (!TryEndpoints(t, states, out var fp, out var tp)) continue;
                 if (DistanceToSegment(pos, fp, tp) < 8.0)
                 {
                     _selectedTransIdx = ti;
@@ -2381,17 +2951,15 @@ namespace Game_Engine.Views
                 var name = nameBox.Text?.Trim();
                 if (string.IsNullOrEmpty(name)) return;
 
-                var clip = new AnimationClip { Name = name, Duration = 1f };
-                anim.AddState(name, clip);
+                RecordEdit(anim, "Add Animator State", () =>
+                {
+                    var clip = new AnimationClip { Name = name, Duration = 1f };
+                    anim.AddState(name, clip);
 
-                // Set editor position near click
-                var states = anim.States;
-                if (states.TryGetValue(name, out var state))
-                    state.EditorPosition = new System.Numerics.Vector2((float)(pos.X - _panX), (float)(pos.Y - _panY));
-
-                anim.SyncToDTO();
-                SceneService.NotifyChanged();
-                InvalidateVisual();
+                    // Set editor position near click
+                    if (anim.States.TryGetValue(name, out var state))
+                        state.EditorPosition = new System.Numerics.Vector2((float)(pos.X - _panX), (float)(pos.Y - _panY));
+                });
             };
             menu.Items.Add(addState);
 
@@ -2402,14 +2970,25 @@ namespace Game_Engine.Views
                 addTrans.Click += async (_, _) =>
                 {
                     var stateNames = anim.States.Keys.ToList();
-                    var fromBox = new ComboBox { ItemsSource = stateNames, SelectedIndex = 0, MinWidth = 120 };
+                    var fromNames = new List<string> { "Any State" };
+                    fromNames.AddRange(stateNames);
+                    var fromBox = new ComboBox { ItemsSource = fromNames, SelectedIndex = 1, MinWidth = 120 };
                     var toBox = new ComboBox { ItemsSource = stateNames, SelectedIndex = Math.Min(1, stateNames.Count - 1), MinWidth = 120 };
-                    var condBox = new TextBox { PlaceholderText = "Parameter name (optional)", Width = 180 };
+                    var declared = anim.Parameters.Select(p => p.Name).ToList();
+                    var condBox = new TextBox
+                    {
+                        PlaceholderText = declared.Count > 0 ? "Parameter (" + string.Join(", ", declared) + ")" : "Parameter name (optional)",
+                        Width = 240
+                    };
+                    var modes = new List<string> { "Auto", "If (true)", "IfNot (false)", "Greater", "Less", "Equals", "NotEquals", "Trigger" };
+                    var modeBox = new ComboBox { ItemsSource = modes, SelectedIndex = 0, MinWidth = 120 };
+                    var thresholdBox = new TextBox { Text = "0", Width = 70 };
+                    var exitBox = new CheckBox { Content = "Has exit time", IsChecked = false };
                     var okBtn = new Button { Content = "Add", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
 
                     var dialog = new Window
                     {
-                        Title = "Add Transition", Width = 300, Height = 260,
+                        Title = "Add Transition", Width = 300, Height = 420,
                         WindowStartupLocation = WindowStartupLocation.CenterOwner,
                         Content = new StackPanel
                         {
@@ -2418,7 +2997,13 @@ namespace Game_Engine.Views
                             {
                                 new TextBlock { Text = "From:" }, fromBox,
                                 new TextBlock { Text = "To:" }, toBox,
-                                new TextBlock { Text = "Condition:" }, condBox,
+                                new TextBlock { Text = "Condition (more can be added in the Inspector):" }, condBox,
+                                new StackPanel
+                                {
+                                    Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 6,
+                                    Children = { modeBox, thresholdBox }
+                                },
+                                exitBox,
                                 okBtn
                             }
                         }
@@ -2434,18 +3019,49 @@ namespace Game_Engine.Views
                     var from = fromBox.SelectedItem as string;
                     var to = toBox.SelectedItem as string;
                     if (from == null || to == null || from == to) return;
+                    if (from == "Any State") from = AnimTransition.AnyState;
 
-                    anim.AddTransition(new AnimTransition
+                    var transition = new AnimTransition
                     {
                         FromState = from,
                         ToState = to,
-                        Condition = condBox.Text?.Trim() ?? "",
-                        TransitionDuration = 0.2f
-                    });
+                        TransitionDuration = 0.2f,
+                        HasExitTime = exitBox.IsChecked == true,
+                        ExitTime = 1f
+                    };
 
-                    anim.SyncToDTO();
-                    SceneService.NotifyChanged();
-                    InvalidateVisual();
+                    var paramName = condBox.Text?.Trim() ?? "";
+                    if (paramName.Length > 0)
+                    {
+                        float.TryParse((thresholdBox.Text ?? "0").Replace(',', '.'),
+                            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var threshold);
+                        var param = anim.GetParameter(paramName);
+                        AnimConditionMode mode = modeBox.SelectedIndex switch
+                        {
+                            1 => AnimConditionMode.If,
+                            2 => AnimConditionMode.IfNot,
+                            3 => AnimConditionMode.Greater,
+                            4 => AnimConditionMode.Less,
+                            5 => AnimConditionMode.Equals,
+                            6 => AnimConditionMode.NotEquals,
+                            7 => AnimConditionMode.Trigger,
+                            _ => param?.Type switch
+                            {
+                                AnimatorParameterType.Bool => AnimConditionMode.If,
+                                AnimatorParameterType.Trigger => AnimConditionMode.Trigger,
+                                AnimatorParameterType.Float or AnimatorParameterType.Int => AnimConditionMode.Greater,
+                                _ => AnimConditionMode.Legacy
+                            }
+                        };
+                        transition.Conditions.Add(new AnimCondition(paramName, mode, threshold));
+                    }
+                    else if (!transition.HasExitTime)
+                    {
+                        // A transition with neither conditions nor exit time never fires.
+                        transition.HasExitTime = true;
+                    }
+
+                    RecordEdit(anim, "Add Animator Transition", () => anim.AddTransition(transition));
                 };
                 menu.Items.Add(addTrans);
             }
@@ -2458,16 +3074,17 @@ namespace Game_Engine.Views
                 if (rect.Contains(pos))
                 {
                     var deleteName = states2[i].Name;
+                    var defaultItem = new MenuItem { Header = $"Set '{deleteName}' as Default" };
+                    defaultItem.Click += (_, _) =>
+                        RecordEdit(anim, "Set Default State", () => anim.DefaultStateName = deleteName);
                     var deleteItem = new MenuItem { Header = $"Delete '{deleteName}'" };
                     deleteItem.Click += (_, _) =>
                     {
-                        anim.RemoveState(deleteName);
                         _selectedNodeIdx = -1;
-                        anim.SyncToDTO();
-                        SceneService.NotifyChanged();
-                        InvalidateVisual();
+                        RecordEdit(anim, "Delete Animator State", () => anim.RemoveState(deleteName));
                     };
                     menu.Items.Add(new Separator());
+                    menu.Items.Add(defaultItem);
                     menu.Items.Add(deleteItem);
                     break;
                 }
@@ -2478,21 +3095,17 @@ namespace Game_Engine.Views
             for (int ti = 0; ti < transForMenu.Count; ti++)
             {
                 var t = transForMenu[ti];
-                var from = states2.FirstOrDefault(s => s.Name == t.FromState);
-                var to = states2.FirstOrDefault(s => s.Name == t.ToState);
-                if (from == null || to == null) continue;
+                if (!TryEndpoints(t, states2, out var fromPt, out var toPt)) continue;
 
-                if (DistanceToSegment(pos, NodeCenter(from), NodeCenter(to)) < 8.0)
+                if (DistanceToSegment(pos, fromPt, toPt) < 8.0)
                 {
                     var capturedTrans = t;
-                    var deleteTransItem = new MenuItem { Header = $"Delete transition '{t.FromState}' \u2192 '{t.ToState}'" };
+                    string fromLabel = t.IsAnyState ? "Any State" : t.FromState;
+                    var deleteTransItem = new MenuItem { Header = $"Delete transition '{fromLabel}' \u2192 '{t.ToState}'" };
                     deleteTransItem.Click += (_, _) =>
                     {
-                        anim.RemoveTransition(capturedTrans);
                         _selectedTransIdx = -1;
-                        anim.SyncToDTO();
-                        SceneService.NotifyChanged();
-                        InvalidateVisual();
+                        RecordEdit(anim, "Delete Animator Transition", () => anim.RemoveTransition(capturedTrans));
                     };
                     menu.Items.Add(new Separator());
                     menu.Items.Add(deleteTransItem);
@@ -2513,11 +3126,9 @@ namespace Game_Engine.Views
             {
                 if (_selectedTransIdx >= 0 && _selectedTransIdx < anim.Transitions.Count)
                 {
-                    anim.RemoveTransition(anim.Transitions[_selectedTransIdx]);
+                    var tr = anim.Transitions[_selectedTransIdx];
                     _selectedTransIdx = -1;
-                    anim.SyncToDTO();
-                    SceneService.NotifyChanged();
-                    InvalidateVisual();
+                    RecordEdit(anim, "Delete Animator Transition", () => anim.RemoveTransition(tr));
                     e.Handled = true;
                 }
                 else if (_selectedNodeIdx >= 0)
@@ -2525,11 +3136,9 @@ namespace Game_Engine.Views
                     var states = anim.States.Values.ToList();
                     if (_selectedNodeIdx < states.Count)
                     {
-                        anim.RemoveState(states[_selectedNodeIdx].Name);
+                        var name = states[_selectedNodeIdx].Name;
                         _selectedNodeIdx = -1;
-                        anim.SyncToDTO();
-                        SceneService.NotifyChanged();
-                        InvalidateVisual();
+                        RecordEdit(anim, "Delete Animator State", () => anim.RemoveState(name));
                         e.Handled = true;
                     }
                 }

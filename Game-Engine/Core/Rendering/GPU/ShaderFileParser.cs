@@ -441,6 +441,7 @@ struct SurfaceOutput
         var sb = new StringBuilder();
         sb.Append(GenerateSurfaceHeader(propUniforms));
         sb.AppendLine("out vec4 FragColor;");
+        sb.AppendLine("uniform int uNoReceiveShadows;");
         sb.AppendLine();
         sb.AppendLine(parsed.SurfaceSource);
         sb.AppendLine();
@@ -508,7 +509,7 @@ struct SurfaceOutput
             sb.AppendLine("        L = normalize(-uLightDir);");
             sb.AppendLine("    }");
             sb.AppendLine("    float shadow = 1.0;");
-            sb.AppendLine("    if (uHasShadow != 0 && uLightIsPoint == 0)");
+            sb.AppendLine("    if (uHasShadow != 0 && uLightIsPoint == 0 && uNoReceiveShadows == 0)");
             sb.AppendLine("    {");
             sb.AppendLine("        float baseBias = uShadowBias > 0.0 ? uShadowBias : 0.006;");
             sb.AppendLine("        shadow = SampleShadowCascaded(vWorldPos, geoN, uSunDir, baseBias, 0.04);");
@@ -555,6 +556,7 @@ struct SurfaceOutput
         sb.AppendLine("layout(location = 0) out vec4 gAlbedoMetallic;");
         sb.AppendLine("layout(location = 1) out vec4 gNormalRoughness;");
         sb.AppendLine("layout(location = 2) out vec4 gEmissiveAO;");
+        sb.AppendLine("uniform int uNoReceiveShadows;");
         sb.AppendLine();
         sb.AppendLine(parsed.SurfaceSource);
         sb.AppendLine();
@@ -597,7 +599,8 @@ struct SurfaceOutput
         sb.AppendLine("    }");
         sb.AppendLine("    gAlbedoMetallic  = vec4(OUT.Albedo, clamp(OUT.Metallic, 0.0, 1.0));");
         sb.AppendLine("    gNormalRoughness = vec4(N * 0.5 + 0.5, clamp(OUT.Roughness, 0.04, 1.0));");
-        sb.AppendLine("    gEmissiveAO      = vec4(OUT.Emission, clamp(OUT.AO, 0.0, 1.0));");
+        sb.AppendLine("    float aoPacked = (clamp(OUT.AO, 0.0, 1.0) * 127.0 + (uNoReceiveShadows == 0 ? 128.0 : 0.0)) / 255.0;");
+        sb.AppendLine("    gEmissiveAO      = vec4(OUT.Emission, aoPacked);");
         sb.AppendLine("}");
         return sb.ToString();
     }

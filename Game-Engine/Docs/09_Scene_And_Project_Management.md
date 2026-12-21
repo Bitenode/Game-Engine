@@ -279,6 +279,12 @@ The following refresh operations occur:
 | `Redo()` | Redo the last undone command |
 | `RefreshUI()` | Force Inspector and Scene refresh |
 | `Clear()` | Clear both stacks |
+| `BeginPlaySession()` / `EndPlaySession(remap)` | Save the edit-mode stacks on Play and restore them on Stop (see below) |
+
+### Undo across Play / Stop
+Pressing **Play** saves the edit-mode undo/redo stacks; edits made during Play get their own stacks. On **Stop**, the scene is rebuilt from the snapshot, then the saved stacks are restored and every command's object references are remapped onto the restored objects (`PlayModeUndoRemap`: matched by hierarchy position and name, Transforms and behaviors by type order). So Ctrl+Z after Stop undoes your last edit-mode change. Play-time undo entries are discarded on Stop. Additively loaded scene roots are not remapped.
+
+Multi-object Inspector edits apply as one command; asset rename/move (`AssetReferenceRewriter.MoveAssetUndoable`) is one command that moves the file back and rewrites references again.
 
 ---
 
@@ -359,6 +365,7 @@ When pressing **Play** in the Game View, the engine creates a snapshot of the en
 4. The scene is **deserialized from the snapshot**, restoring the exact pre-play state
 5. Material textures are restored
 6. The selection, hierarchy, and inspector are refreshed
+7. Coroutines and pending `Invoke` calls are cleared; the edit-mode undo history is restored (see **Undo across Play / Stop**)
 
 This ensures that **runtime changes don't persist** — moved objects, modified properties, spawned/destroyed objects all revert on stop.
 

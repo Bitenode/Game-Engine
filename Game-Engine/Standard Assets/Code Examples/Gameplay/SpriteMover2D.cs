@@ -8,7 +8,7 @@ using Game_Engine.Core.Physics;
 /// <summary>
 /// Moves this object on the XY plane with WASD / arrows. Honors <see cref="Time.deltaTime"/> (pause / timeScale).
 /// When a <see cref="Rigidbody2D"/> is present, A/D set horizontal velocity and W/Up jumps if grounded.
-/// Otherwise a <see cref="BoxCollider2D"/> uses <see cref="Physics2D.MoveAndSlide"/>.
+/// Otherwise a <see cref="Collider2D"/> (box or circle) uses <see cref="Physics2D.MoveAndSlide"/>.
 /// </summary>
 [ComponentCategory("Samples/Gameplay")]
 public sealed class SpriteMover2D : Behavior
@@ -42,7 +42,7 @@ public sealed class SpriteMover2D : Behavior
         float len = MathF.Sqrt(dx * dx + dy * dy);
         dx /= len; dy /= len;
         var delta = new System.Numerics.Vector2(dx * Speed * Time.deltaTime, dy * Speed * Time.deltaTime);
-        var col = GetComponent<BoxCollider2D>();
+        var col = GetComponent<Collider2D>();
         if (col != null)
             Physics2D.MoveAndSlide(col, delta);
         else

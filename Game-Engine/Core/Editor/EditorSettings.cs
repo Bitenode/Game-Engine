@@ -27,6 +27,19 @@ public static class EditorSettings
     /// <summary>Default for “include standard assets” when creating a new project.</summary>
     public static bool IncludeStandardAssetsWhenCreatingProject { get; set; } = true;
 
+    public const float DefaultSceneSnapMoveStep = 0.5f;
+    public const float DefaultSceneSnapAngleDegrees = 15f;
+    public const float DefaultSceneSnapScaleIncrement = 0.1f;
+
+    /// <summary>Scene View gizmo snapping toggle (Ctrl+G; holding Ctrl while dragging inverts it).</summary>
+    public static bool SceneSnapEnabled { get; set; }
+    /// <summary>Move gizmo snap step in world units.</summary>
+    public static float SceneSnapMoveStep { get; set; } = DefaultSceneSnapMoveStep;
+    /// <summary>Rotate gizmo snap step in degrees.</summary>
+    public static float SceneSnapAngleDegrees { get; set; } = DefaultSceneSnapAngleDegrees;
+    /// <summary>Scale gizmo snap increment (multiplier steps).</summary>
+    public static float SceneSnapScaleIncrement { get; set; } = DefaultSceneSnapScaleIncrement;
+
     public const double ScriptEditorDefaultWidth = 1280;
     public const double ScriptEditorDefaultHeight = 800;
     public const double ScriptEditorDefaultTreeWidth = 280;
@@ -88,6 +101,10 @@ public static class EditorSettings
             ShowWelcomeDialogOnStartup = true;
             IncludeStandardAssetsWhenCreatingProject = true;
             ScriptEditorTreeColumnWidth = ScriptEditorDefaultTreeWidth;
+            SceneSnapEnabled = false;
+            SceneSnapMoveStep = DefaultSceneSnapMoveStep;
+            SceneSnapAngleDegrees = DefaultSceneSnapAngleDegrees;
+            SceneSnapScaleIncrement = DefaultSceneSnapScaleIncrement;
             s_scriptEditorRecents.Clear();
             return;
         }
@@ -107,6 +124,10 @@ public static class EditorSettings
         ScriptEditorTreeColumnWidth = dto?.ScriptEditorTreeColumnWidth is > 120 and < 2000
             ? dto.ScriptEditorTreeColumnWidth!.Value
             : ScriptEditorDefaultTreeWidth;
+        SceneSnapEnabled = dto?.SceneSnapEnabled ?? false;
+        SceneSnapMoveStep = PositiveOr(dto?.SceneSnapMoveStep, DefaultSceneSnapMoveStep);
+        SceneSnapAngleDegrees = PositiveOr(dto?.SceneSnapAngleDegrees, DefaultSceneSnapAngleDegrees);
+        SceneSnapScaleIncrement = PositiveOr(dto?.SceneSnapScaleIncrement, DefaultSceneSnapScaleIncrement);
         s_scriptEditorRecents.Clear();
         if (dto?.ScriptEditorRecents != null)
         {
@@ -139,11 +160,18 @@ public static class EditorSettings
                 ScriptEditorWindowY = ScriptEditorWindowY,
                 ScriptEditorWindowMaximized = ScriptEditorWindowMaximized,
                 ScriptEditorTreeColumnWidth = ScriptEditorTreeColumnWidth,
+                SceneSnapEnabled = SceneSnapEnabled,
+                SceneSnapMoveStep = SceneSnapMoveStep,
+                SceneSnapAngleDegrees = SceneSnapAngleDegrees,
+                SceneSnapScaleIncrement = SceneSnapScaleIncrement,
                 ScriptEditorRecents = s_scriptEditorRecents.ToList()
             }, JsonOpts));
         }
         catch { /* ignore */ }
     }
+
+    private static float PositiveOr(float? value, float fallback)
+        => value is > 0f and < 100000f ? value.Value : fallback;
 
     private sealed class Dto
     {
@@ -159,6 +187,10 @@ public static class EditorSettings
         public double? ScriptEditorWindowY { get; set; }
         public bool ScriptEditorWindowMaximized { get; set; }
         public double? ScriptEditorTreeColumnWidth { get; set; }
+        public bool SceneSnapEnabled { get; set; }
+        public float? SceneSnapMoveStep { get; set; }
+        public float? SceneSnapAngleDegrees { get; set; }
+        public float? SceneSnapScaleIncrement { get; set; }
         public List<string>? ScriptEditorRecents { get; set; }
     }
 }

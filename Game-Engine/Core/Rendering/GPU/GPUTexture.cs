@@ -21,6 +21,12 @@ public sealed class GPUTexture : IDisposable
     public int Layers { get; private set; } = 1;
     public TextureTarget Target { get; private set; } = TextureTarget.Texture2D;
 
+    /// <summary>Import settings this texture was uploaded with; null means engine defaults.</summary>
+    public TextureImportSettings? ImportSettings { get; private set; }
+
+    /// <summary><see cref="TextureImportSettings.Revision"/> at which <see cref="ImportSettings"/> was last checked.</summary>
+    public int ImportRevision { get; set; } = -1;
+
     public GPUTexture(GL gl)
     {
         _gl = gl;
@@ -50,6 +56,7 @@ public sealed class GPUTexture : IDisposable
         }
 
         _gl.GenerateMipmap(TextureTarget.Texture2D);
+        TrackMemory(4, mipmapped: true);
 
         // Default filtering: trilinear
         _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter,
@@ -72,6 +79,73 @@ public sealed class GPUTexture : IDisposable
     }
 
     /// <summary>
+    /// Upload with per-image import settings (filter, wrap, mipmaps, anisotropy, sRGB).
+    /// Null settings take the engine-default <see cref="Upload(Texture2D)"/> path.
+    /// </summary>
+    public unsafe void Upload(Texture2D tex, TextureImportSettings? import)
+    {
+        if (import == null)
+        {
+            Upload(tex);
+            ImportSettings = null;
+            return;
+        }
+        if (tex == null || tex.Rgba == null) return;
+
+        Width = tex.Width;
+        Height = tex.Height;
+        var p = TextureImportSettings.ToGl(import, hasMipChain: Width > 1 || Height > 1);
+
+        _gl.BindTexture(TextureTarget.Texture2D, Handle);
+        _gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
+        for (int i = 0; i < 16 && _gl.GetError() != GLEnum.NoError; i++) { }
+
+        fixed (byte* ptr = tex.Rgba)
+        {
+            _gl.TexImage2D(TextureTarget.Texture2D, 0,
+                (InternalFormat)p.InternalFormat,
+                (uint)Width, (uint)Height, 0,
+                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+            if (p.InternalFormat != (int)InternalFormat.Rgba8 && _gl.GetError() != GLEnum.NoError)
+            {
+                Debug.WriteLine($"[GPUTexture] sRGB upload rejected; falling back to RGBA8 for {tex.SourcePath}");
+                _gl.TexImage2D(TextureTarget.Texture2D, 0,
+                    InternalFormat.Rgba8,
+                    (uint)Width, (uint)Height, 0,
+                    PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+            }
+        }
+
+        if (p.GenerateMipmaps)
+            _gl.GenerateMipmap(TextureTarget.Texture2D);
+        TrackMemory(4, p.GenerateMipmaps);
+        ApplySamplerParams(p, mipLevels: p.GenerateMipmaps ? -1 : 1);
+
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
+        ImportSettings = import.Clone();
+    }
+
+    /// <summary>
+    /// Set filter/wrap/anisotropy on the currently bound 2D texture. <paramref name="mipLevels"/> of 1 clamps
+    /// <c>GL_TEXTURE_MAX_LEVEL</c> to 0 so a texture without a mip chain stays complete; -1 leaves it alone.
+    /// </summary>
+    void ApplySamplerParams(in TextureGlParams p, int mipLevels)
+    {
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, p.MinFilter);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, p.MagFilter);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, p.WrapS);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, p.WrapT);
+        if (mipLevels > 0)
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMaxLevel, mipLevels - 1);
+
+        const TextureParameterName GL_TEXTURE_MAX_ANISOTROPY = (TextureParameterName)0x84FE;
+        try { _gl.TexParameter(TextureTarget.Texture2D, GL_TEXTURE_MAX_ANISOTROPY, p.MaxAnisotropy); }
+        catch { }
+        // Drivers without anisotropic filtering report INVALID_ENUM; do not leave it for the next caller.
+        for (int i = 0; i < 16 && _gl.GetError() != GLEnum.NoError; i++) { }
+    }
+
+    /// <summary>
     /// RGBA upload without mipmaps. Required for alpha-tested grass cards — mip
     /// chains average alpha toward zero and the whole blade discards.
     /// </summary>
@@ -81,6 +155,7 @@ public sealed class GPUTexture : IDisposable
 
         Width = tex.Width;
         Height = tex.Height;
+        TrackMemory(4, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
         _gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
@@ -108,7 +183,8 @@ public sealed class GPUTexture : IDisposable
     /// Upload BCn-compressed mips from a DDS face. Returns false on size/GL mismatch (caller should use RGBA path).
     /// <paramref name="stripSidecar"/> is true when DDS mip sizes do not match BCn layout — safe to delete sidecar and re-encode.
     /// </summary>
-    public unsafe bool TryUploadCompressedFromDds(DdsFile dds, CompressionFormat bcFormat, out bool stripSidecar)
+    public unsafe bool TryUploadCompressedFromDds(DdsFile dds, CompressionFormat bcFormat, out bool stripSidecar,
+        TextureImportSettings? import = null)
     {
         stripSidecar = false;
         if (dds.Faces.Count == 0 || dds.Faces[0].MipMaps.Length == 0) return false;
@@ -118,6 +194,8 @@ public sealed class GPUTexture : IDisposable
 
         var glFmt = TextureBcCompression.ToGlInternalFormat(bcFormat);
         if ((uint)glFmt == 0) return false;
+        if (import is { Srgb: true } && import.Type != TextureImportType.NormalMap)
+            glFmt = (InternalFormat)TextureImportSettings.ToSrgbCompressedFormat((int)glFmt);
 
         for (int level = 0; level < mips.Length; level++)
         {
@@ -137,7 +215,8 @@ public sealed class GPUTexture : IDisposable
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
         while (_gl.GetError() != GLEnum.NoError) { }
 
-        for (int level = 0; level < mips.Length; level++)
+        int uploadLevels = import is { Mipmaps: false } ? 1 : mips.Length;
+        for (int level = 0; level < uploadLevels; level++)
         {
             var mip = mips[level];
             fixed (byte* p = mip.Data)
@@ -151,6 +230,19 @@ public sealed class GPUTexture : IDisposable
                 _gl.BindTexture(TextureTarget.Texture2D, 0);
                 return false;
             }
+        }
+
+        long compressedBytes = 0;
+        for (int level = 0; level < uploadLevels; level++) compressedBytes += mips[level].Data.Length;
+        GpuMemoryStats.SetTexture(this, compressedBytes);
+
+        if (import != null)
+        {
+            // MAX_LEVEL beyond the uploaded levels leaves the texture incomplete (samples black).
+            ApplySamplerParams(TextureImportSettings.ToGl(import, hasMipChain: uploadLevels > 1), uploadLevels);
+            _gl.BindTexture(TextureTarget.Texture2D, 0);
+            ImportSettings = import.Clone();
+            return true;
         }
 
         _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter,
@@ -187,6 +279,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        TrackMemory(4, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
 
@@ -228,6 +321,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        TrackMemory(4, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
 
@@ -267,6 +361,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        TrackMemory(4, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
 
@@ -294,6 +389,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        TrackMemory(8, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
 
@@ -322,6 +418,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        TrackMemory(8, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
 
@@ -351,6 +448,7 @@ public sealed class GPUTexture : IDisposable
         if (data == null || data.Length < width * height * 4) return;
         Width = width;
         Height = height;
+        TrackMemory(16, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
 
@@ -399,6 +497,7 @@ public sealed class GPUTexture : IDisposable
 #else
         Width = faceResolution * 3;
         Height = faceResolution * 2;
+        TrackMemory(8, mipmapped: false);
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
         _gl.TexImage2D(TextureTarget.Texture2D, 0,
             InternalFormat.Rgba16f,
@@ -439,6 +538,7 @@ public sealed class GPUTexture : IDisposable
             return;
         Width = w;
         Height = h;
+        TrackMemory(4, mipmapped: false);
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
         _gl.TexImage2D(TextureTarget.Texture2D, 0,
             InternalFormat.Rgba8,
@@ -492,6 +592,7 @@ public sealed class GPUTexture : IDisposable
 
         Width = faceResolution * 3;
         Height = faceResolution * 2;
+        TrackMemory(4, mipmapped: false);
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
         _gl.TexImage2D(TextureTarget.Texture2D, 0,
             InternalFormat.R32f,
@@ -537,6 +638,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        TrackMemory(1, mipmapped: false);
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
         _gl.TexImage2D(TextureTarget.Texture2D, 0,
             InternalFormat.R8,
@@ -570,6 +672,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        TrackMemory(16, mipmapped: false);
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
         _gl.TexImage2D(TextureTarget.Texture2D, 0,
             InternalFormat.Rgba32f,
@@ -634,6 +737,7 @@ public sealed class GPUTexture : IDisposable
         Height = height;
         Layers = layers;
         Target = TextureTarget.Texture2DArray;
+        TrackMemory(4, generateMipmaps, layers);
 
         _gl.BindTexture(TextureTarget.Texture2DArray, Handle);
         _gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
@@ -727,6 +831,7 @@ public sealed class GPUTexture : IDisposable
         Height = faceSize;
         Layers = 6;
         Target = TextureTarget.TextureCubeMap;
+        TrackMemory(4, mipmapped: true, layers: 6);
         _gl.BindTexture(TextureTarget.TextureCubeMap, Handle);
         for (int i = 0; i < 6; i++)
         {
@@ -756,6 +861,7 @@ public sealed class GPUTexture : IDisposable
         Height = 1;
         Layers = 6;
         Target = TextureTarget.TextureCubeMap;
+        TrackMemory(4, mipmapped: false, layers: 6);
         byte* pixel = stackalloc byte[4] { r, g, b, a };
         _gl.BindTexture(TextureTarget.TextureCubeMap, Handle);
         for (int i = 0; i < 6; i++)
@@ -788,5 +894,10 @@ public sealed class GPUTexture : IDisposable
     {
         _gl.DeleteTexture(Handle);
         Handle = 0;
+        GpuMemoryStats.ReleaseTexture(this);
     }
+
+    /// <summary>Report this texture's estimated size (current Width/Height) to <see cref="GpuMemoryStats"/>.</summary>
+    void TrackMemory(int bytesPerPixel, bool mipmapped, int layers = 1) =>
+        GpuMemoryStats.SetTexture(this, GpuMemoryStats.EstimateTextureBytes(Width, Height, bytesPerPixel, mipmapped, layers));
 }

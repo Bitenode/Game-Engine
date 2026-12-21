@@ -28,7 +28,9 @@ namespace Game_Engine.Core.Component
                         }
                     }
                 }
-                return Texture2D.FromFile(resolved);
+                var tex = Texture2D.FromFile(resolved);
+                Game_Engine.Core.Rendering.TextureImportSettings.RegisterSpriteUsage(tex.SourcePath ?? resolved);
+                return tex;
             }
             catch (Exception ex)
             {

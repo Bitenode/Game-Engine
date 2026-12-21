@@ -74,7 +74,7 @@ public static class BuildAssetCollector
 
     private static readonly HashSet<string> DocExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".material", ".prefab", ".biomegraph", ".json", ".shadergraph", ".terrain", ".planet", ".blueprint", ".mtl"
+        ".material", ".prefab", ".biomegraph", ".json", ".shadergraph", ".terrain", ".planet", ".blueprint", ".mtl", ".asset"
     };
 
     private static readonly HashSet<string> NeverPacked = new(StringComparer.OrdinalIgnoreCase)
@@ -110,6 +110,20 @@ public static class BuildAssetCollector
             pending.Enqueue(scene);
 
         ScanScripts();
+
+        // Data assets and string tables are loaded by path from code (DataAsset.Load, Localization), so ship them all.
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(assetsRoot, "*", SearchOption.AllDirectories))
+            {
+                var name = Path.GetFileName(f);
+                if (name.EndsWith(Data.DataAsset.Extension, StringComparison.OrdinalIgnoreCase)
+                    || LocalizationTable.IsTablePath(name)
+                    || name.Equals(Path.GetFileName(Localization.SettingsRelativePath), StringComparison.OrdinalIgnoreCase))
+                    AddFile(f);
+            }
+        }
+        catch (Exception ex) { Log.Warning("[Build] Could not scan data assets: " + ex.Message); }
 
         while (pending.Count > 0)
         {
@@ -213,6 +227,8 @@ public static class BuildAssetCollector
                     }
                     rel = ExternalFolder + "/" + name;
                     external[full] = rel;
+                    if (File.Exists(full + Game_Engine.Core.Rendering.TextureImportSettings.SidecarSuffix))
+                        external[full + Game_Engine.Core.Rendering.TextureImportSettings.SidecarSuffix] = rel + Game_Engine.Core.Rendering.TextureImportSettings.SidecarSuffix;
                     if (DocExtensions.Contains(Path.GetExtension(full)))
                         pending.Enqueue(full);
                 }
@@ -257,6 +273,9 @@ public static class BuildAssetCollector
             if (NeverPacked.Contains(ext)) return;
             if (inMaterial) result.MaterialTextures.Add(abs);
             if (!files.Add(abs)) return;
+            // Texture import settings (filter/wrap/mips) live in "<image>.import.json" beside the image.
+            if (File.Exists(abs + Game_Engine.Core.Rendering.TextureImportSettings.SidecarSuffix))
+                files.Add(abs + Game_Engine.Core.Rendering.TextureImportSettings.SidecarSuffix);
 
             if (DocExtensions.Contains(ext) && !visitedDocs.Contains(abs))
                 pending.Enqueue(abs);

@@ -1,0 +1,23 @@
+key,en,fr
+# Main menu (Standard Assets/Scenes/Main Menu.scene via MainMenuController),,
+menu.title,MY GAME,MON JEU
+menu.play,PLAY,JOUER
+menu.join,JOIN / LAN,REJOINDRE / LAN
+menu.settings,SETTINGS,PARAMÈTRES
+menu.quit,QUIT,QUITTER
+menu.prev,PREV,PRÉC.
+menu.next,NEXT,SUIV.
+menu.language,LANGUAGE: ENGLISH,LANGUE : FRANÇAIS
+menu.lobby_searching,LAN: searching…,LAN : recherche en cours…
+menu.lobby_none,LAN: (no games found),LAN : (aucune partie trouvée)
+menu.lobby_header,LAN lobbies ({0}) — Join uses [*]:,Salons LAN ({0}) — « Rejoindre » utilise [*] :
+settings.title,SETTINGS,PARAMÈTRES
+settings.master_volume,Master Volume,Volume général
+settings.sfx_volume,SFX Volume,Volume des effets
+settings.mouse_sensitivity,Mouse Sensitivity,Sensibilité de la souris
+settings.fullscreen,Fullscreen,Plein écran
+settings.vsync,VSync,Synchro verticale
+settings.back,BACK,RETOUR
+settings.language_hint,"Press L to change language","Appuyez sur L pour changer de langue"
+# Sample data asset (Standard Assets/Data/Sample Sword.asset),,
+item.sword,Sword,Épée

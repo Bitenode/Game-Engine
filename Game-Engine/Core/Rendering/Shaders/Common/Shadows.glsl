@@ -1,5 +1,23 @@
 #pragma once
 
+// G-buffer RT2.a (RGBA8) carries AO in 7 bits plus the per-draw MeshRenderer.ReceiveShadows flag
+// in the top bit: [0,127] = AO without shadows, [128,255] = AO with shadows.
+float PackAoReceiveShadows(float ao, bool receiveShadows)
+{
+    return (clamp(ao, 0.0, 1.0) * 127.0 + (receiveShadows ? 128.0 : 0.0)) / 255.0;
+}
+
+bool UnpackReceiveShadows(float packedA)
+{
+    return packedA * 255.0 >= 127.5;
+}
+
+float UnpackAo(float packedA)
+{
+    float v = packedA * 255.0;
+    return clamp((v >= 127.5 ? v - 128.0 : v) / 127.0, 0.0, 1.0);
+}
+
 // 3x3 PCF shadow sampling on a single shadow map (minimum visibility 0.10)
 float SampleShadowSingle(sampler2D shadowMap, vec2 uv, float compareDepth)
 {

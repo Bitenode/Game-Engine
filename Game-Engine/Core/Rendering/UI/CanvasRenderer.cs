@@ -37,6 +37,11 @@ namespace Game_Engine.Core.Rendering.UI
         private int _vboCapacityBytes;
         private int _eboCapacityBytes;
 
+        // Growable font atlases are uploaded here (not via ResourceCache) so new glyphs re-upload the texture.
+        private readonly Dictionary<DynamicFontAtlas, (GPUTexture Gpu, Texture2D Tex, int Revision)> _dynamicAtlases = new();
+        private Texture2D? _lastTexture;
+        private uint _lastTextureHandle;
+
         /// <summary>Per-vertex layout: pos(2) + uv(2) + color(4) = 32 bytes.</summary>
         [StructLayout(LayoutKind.Sequential)]
         public struct UIVertex
@@ -119,6 +124,7 @@ namespace Game_Engine.Core.Rendering.UI
         /// </summary>
         public void RenderOverlays(float viewportWidth, float viewportHeight, ResourceCache cache)
         {
+            DynamicFontAtlas.FlushAllPending();
             if (Canvas.All.Count == 0) return;
 
             // Sort canvases by SortOrder (low to high) without per-frame LINQ allocations
@@ -169,6 +175,7 @@ namespace Game_Engine.Core.Rendering.UI
         public void RenderWorldCanvas(Canvas canvas, in SN.Matrix4x4 viewProj, ResourceCache cache)
         {
             if (!canvas.IsActiveAndEnabled || canvas.RenderMode != CanvasRenderMode.WorldSpace) return;
+            DynamicFontAtlas.FlushAllPending();
 
             var go = canvas.gameObject;
             if (go == null) return;
@@ -208,8 +215,36 @@ namespace Game_Engine.Core.Rendering.UI
 
         // ── Batch building ──
 
+        private uint RememberTexture(Texture2D tex, uint handle)
+        {
+            _lastTexture = tex;
+            _lastTextureHandle = handle;
+            return handle;
+        }
+
+        private uint GetDynamicAtlasHandle(DynamicFontAtlas atlas)
+        {
+            var tex = atlas.Texture;
+            if (tex == null) return _whiteTexture;
+            int rev = atlas.Revision;
+            if (_dynamicAtlases.TryGetValue(atlas, out var entry))
+            {
+                if (ReferenceEquals(entry.Tex, tex) && entry.Revision == rev)
+                    return entry.Gpu.Handle;
+                entry.Gpu.Upload(tex);
+                _dynamicAtlases[atlas] = (entry.Gpu, tex, rev);
+                return entry.Gpu.Handle;
+            }
+            var gpu = new GPUTexture(_gl);
+            gpu.Upload(tex);
+            _dynamicAtlases[atlas] = (gpu, tex, rev);
+            return gpu.Handle;
+        }
+
         private void BuildBatches(Canvas canvas, in RectTransform.Rect canvasRect, ResourceCache cache)
         {
+            _lastTexture = null;
+            _lastTextureHandle = 0;
             _vertices.Clear();
             _indices.Clear();
             _batches.Clear();
@@ -310,8 +345,12 @@ namespace Game_Engine.Core.Rendering.UI
 
                 // Resolve Texture2D -> GPU handle via ResourceCache
                 uint texHandle;
-                if (quad.Texture != null && cache != null)
-                    texHandle = cache.GetTexture(quad.Texture).Handle;
+                if (quad.Texture != null && ReferenceEquals(quad.Texture, _lastTexture))
+                    texHandle = _lastTextureHandle;
+                else if (quad.Texture != null && DynamicFontAtlas.TryGet(quad.Texture, out var atlas))
+                    texHandle = RememberTexture(quad.Texture, GetDynamicAtlasHandle(atlas));
+                else if (quad.Texture != null && cache != null)
+                    texHandle = RememberTexture(quad.Texture, cache.GetTexture(quad.Texture).Handle);
                 else if (quad.TextureHandle != 0)
                     texHandle = quad.TextureHandle;
                 else
@@ -369,10 +408,13 @@ namespace Game_Engine.Core.Rendering.UI
                     return s == 0 ? cv0 : s == 1 ? cv1 : s == 2 ? cv2 : cv3;
                 }
 
-                _vertices.Add(new UIVertex { PosX = quad.X0, PosY = quad.Y0, UvX = PickU(0), UvY = PickV(0), R = quad.R, G = quad.G, B = quad.B, A = quad.A });
-                _vertices.Add(new UIVertex { PosX = quad.X1, PosY = quad.Y0, UvX = PickU(1), UvY = PickV(1), R = quad.R, G = quad.G, B = quad.B, A = quad.A });
-                _vertices.Add(new UIVertex { PosX = quad.X1, PosY = quad.Y1, UvX = PickU(2), UvY = PickV(2), R = quad.R, G = quad.G, B = quad.B, A = quad.A });
-                _vertices.Add(new UIVertex { PosX = quad.X0, PosY = quad.Y1, UvX = PickU(3), UvY = PickV(3), R = quad.R, G = quad.G, B = quad.B, A = quad.A });
+                // SkewX shears the quad horizontally around SkewOriginY (italic text).
+                float sk0 = (quad.Y0 - quad.SkewOriginY) * quad.SkewX;
+                float sk1 = (quad.Y1 - quad.SkewOriginY) * quad.SkewX;
+                _vertices.Add(new UIVertex { PosX = quad.X0 + sk0, PosY = quad.Y0, UvX = PickU(0), UvY = PickV(0), R = quad.R, G = quad.G, B = quad.B, A = quad.A });
+                _vertices.Add(new UIVertex { PosX = quad.X1 + sk0, PosY = quad.Y0, UvX = PickU(1), UvY = PickV(1), R = quad.R, G = quad.G, B = quad.B, A = quad.A });
+                _vertices.Add(new UIVertex { PosX = quad.X1 + sk1, PosY = quad.Y1, UvX = PickU(2), UvY = PickV(2), R = quad.R, G = quad.G, B = quad.B, A = quad.A });
+                _vertices.Add(new UIVertex { PosX = quad.X0 + sk1, PosY = quad.Y1, UvX = PickU(3), UvY = PickV(3), R = quad.R, G = quad.G, B = quad.B, A = quad.A });
 
                 _indices.Add(baseIdx + 0);
                 _indices.Add(baseIdx + 1);
@@ -521,6 +563,9 @@ namespace Game_Engine.Core.Rendering.UI
             if (_vbo != 0) { _gl.DeleteBuffer(_vbo); _vbo = 0; }
             if (_ebo != 0) { _gl.DeleteBuffer(_ebo); _ebo = 0; }
             if (_whiteTexture != 0) { _gl.DeleteTexture(_whiteTexture); _whiteTexture = 0; }
+            foreach (var entry in _dynamicAtlases.Values) entry.Gpu.Dispose();
+            _dynamicAtlases.Clear();
+            _lastTexture = null;
         }
     }
 }

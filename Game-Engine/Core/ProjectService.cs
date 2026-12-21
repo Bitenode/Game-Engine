@@ -56,6 +56,20 @@ namespace Game_Engine.Core
 
         public static event AssetSelectedHandler AssetSelected; // fired with absolute path
 
+        /// <summary>Raised after a project file or folder was moved/renamed and its references rewritten (old, new absolute paths).</summary>
+        public static event Action<string, string>? AssetMoved;
+
+        internal static void RaiseAssetMoved(string oldAbs, string newAbs)
+        {
+            if (!string.IsNullOrWhiteSpace(SelectedAssetPath))
+            {
+                var forms = Assets.AssetReferenceRewriter.BuildForms(oldAbs, newAbs, Current?.RootPath);
+                if (Assets.AssetReferenceRewriter.TryRemap(Path.GetFullPath(SelectedAssetPath), forms, out var moved))
+                    SelectedAssetPath = moved;
+            }
+            AssetMoved?.Invoke(oldAbs, newAbs);
+        }
+
         public static string SelectedAssetPath { get; private set; }
 
         public static void SelectAssetForInspector(string absolutePath)
@@ -158,6 +172,21 @@ namespace Game_Engine.Core
             if (recovered)
                 WriteManifest(proj);
             ProjectRenderingSettings.Load(proj);
+            Data.DataAsset.ClearCache();
+            Localization.Reload();
+#if !PLAYER
+            Assets.AssetDatabase.Reset();
+            try
+            {
+                var refresh = Assets.AssetDatabase.Refresh(proj.RootPath);
+                if (refresh.Moves.Count > 0)
+                    Log.Info($"[Assets] {refresh.Moves.Count} file(s) moved outside the editor; {refresh.ReferencesUpdated} reference(s) updated.");
+            }
+            catch (Exception ex)
+            {
+                Log.Warning("[Assets] Asset database refresh failed: " + ex.Message);
+            }
+#endif
             ProjectOpened?.Invoke();
             Changed?.Invoke();
         }
@@ -171,6 +200,8 @@ namespace Game_Engine.Core
             Current = proj;
             EnsureFolders(proj);
             ProjectRenderingSettings.Load(proj);
+            Data.DataAsset.ClearCache();
+            Localization.Reload();
         }
 
         public static void Close()

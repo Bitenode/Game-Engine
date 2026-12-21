@@ -64,6 +64,15 @@ namespace Game_Engine.Core
             public int PlanetPendingJobs;
             public long TextureMemoryBytes;
             public long MeshMemoryBytes;
+            public int TextureCount;
+            public int MeshCount;
+            /// <summary>True when GPU timer queries produced the Gpu*Ms values below.</summary>
+            public bool GpuTimingsAvailable;
+            public double GpuShadowMs;
+            public double GpuSceneMs;
+            public double GpuPostMs;
+            public double GpuParticlesMs;
+            public double GpuUiMs;
             public double AllocKbThisFrame;
             public double AllocKbSmoothed;
             public double ManagedHeapMb;
@@ -117,6 +126,8 @@ namespace Game_Engine.Core
         private static double _uiMs;
         private static long _lastAllocatedBytes;
         private static double _smoothedAllocKb;
+        private static readonly double[] _gpuMs = new double[(int)Rendering.GPU.GpuPass.Count];
+        private static bool _gpuTimingsAvailable;
 
         /// <summary>Latest completed frame stats.</summary>
         public static FrameStats Latest => _historyCount > 0
@@ -221,8 +232,16 @@ namespace Game_Engine.Core
                 PlanetChunkCount = _planetChunkCount,
                 PlanetActiveJobs = _planetActiveJobs,
                 PlanetPendingJobs = _planetPendingJobs,
-                TextureMemoryBytes = 0,
-                MeshMemoryBytes = 0,
+                TextureMemoryBytes = Rendering.GPU.GpuMemoryStats.TextureBytes,
+                MeshMemoryBytes = Rendering.GPU.GpuMemoryStats.MeshBytes,
+                TextureCount = Rendering.GPU.GpuMemoryStats.TextureCount,
+                MeshCount = Rendering.GPU.GpuMemoryStats.MeshCount,
+                GpuTimingsAvailable = _gpuTimingsAvailable,
+                GpuShadowMs = _gpuMs[(int)Rendering.GPU.GpuPass.Shadow],
+                GpuSceneMs = _gpuMs[(int)Rendering.GPU.GpuPass.Scene],
+                GpuPostMs = _gpuMs[(int)Rendering.GPU.GpuPass.Post],
+                GpuParticlesMs = _gpuMs[(int)Rendering.GPU.GpuPass.Particles],
+                GpuUiMs = _gpuMs[(int)Rendering.GPU.GpuPass.Ui],
                 AllocKbThisFrame = allocKb,
                 AllocKbSmoothed = _smoothedAllocKb,
                 ManagedHeapMb = heapMb,
@@ -480,6 +499,18 @@ namespace Game_Engine.Core
             _deferredMs = deferredMs;
             _postFxMs = postFxMs;
             _uiMs = uiMs;
+        }
+
+        /// <summary>
+        /// Copy the latest GPU pass timings (they lag the CPU frame by one or two frames).
+        /// Values persist until the next call, so hosts can publish them every frame or less often.
+        /// </summary>
+        public static void SetGpuPassTimings(Rendering.GPU.GpuPassTimers timers)
+        {
+            if (!Enabled || timers == null) return;
+            _gpuTimingsAvailable = timers.IsWorking;
+            for (int i = 0; i < _gpuMs.Length; i++)
+                _gpuMs[i] = timers.GetMs((Rendering.GPU.GpuPass)i);
         }
 
         // ── Helpers ──

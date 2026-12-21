@@ -54,7 +54,7 @@ public sealed partial class ProjectPanel : UserControl
         DataContext = this;
 
         // Toolbar
-        BtnRefresh.Click += (_, __) => Refresh();
+        BtnRefresh.Click += (_, __) => RefreshDetectingMoves();
         FilterText.TextChanged += (_, __) =>
         {
             if (BtnClearFilter is not null)
@@ -106,6 +106,8 @@ public sealed partial class ProjectPanel : UserControl
                 MakeMenu("New _C# Script", async (_, __) => await NewScript()),
                 MakeMenu("New _Scene",     async (_, __) => await NewScene()),
                 MakeMenu("New _Material",  async (_, __) => await NewMaterial()),
+                MakeMenu("New _Data Asset…", async (_, __) => await NewDataAsset()),
+                MakeMenu("New _Localization Table", async (_, __) => await NewLocalizationTable()),
                 new Separator(),
                 MakeMenu("_Import Files�", async (_, __) => await ImportFiles()),
             }
@@ -139,6 +141,8 @@ public sealed partial class ProjectPanel : UserControl
     private async void OnNewSceneClick(object? s, RoutedEventArgs e) => await NewScene();
     private async void OnEmptySceneClick(object? s, RoutedEventArgs e) => await NewScene();
     private async void OnNewMaterialClick(object? s, RoutedEventArgs e) => await NewMaterial();
+    private async void OnNewDataAssetClick(object? s, RoutedEventArgs e) => await NewDataAsset();
+    private async void OnNewLocalizationTableClick(object? s, RoutedEventArgs e) => await NewLocalizationTable();
     private async void OnImportFilesClick(object? s, RoutedEventArgs e) => await ImportFiles();
 
     private Window? OwnerWindow => this.GetVisualRoot() as Window;
@@ -280,6 +284,7 @@ public sealed partial class ProjectPanel : UserControl
         foreach (var f in Directory.GetFiles(dir).OrderBy(Path.GetFileName))
         {
             var name = Path.GetFileName(f);
+            if (IsHiddenSidecar(name)) continue;
             if (!NameMatches(name, filterLower)) continue;
             node.Children.Add(new ProjectNode
             {
@@ -314,6 +319,7 @@ public sealed partial class ProjectPanel : UserControl
 
         foreach (var f in Directory.GetFiles(dir).OrderBy(Path.GetFileName))
         {
+            if (IsHiddenSidecar(Path.GetFileName(f))) continue;
             node.Children.Add(new ProjectNode
             {
                 Name = Path.GetFileName(f),
@@ -549,6 +555,158 @@ public sealed partial class ProjectPanel : UserControl
         await OpenProjectPath(path);
     }
 
+    private async Task NewDataAsset()
+    {
+        var p = ProjectService.Current;
+        if (p is null) return;
+
+        var types = Game_Engine.Core.Data.DataAsset.FindDataAssetTypes();
+        if (types.Count == 0)
+        {
+            await ShowError(
+                "No data asset types found.\n\n" +
+                "Create a script with a class deriving from DataAsset, e.g.\n\n" +
+                "using Game_Engine.Core.Data;\n\n" +
+                "public class ItemData : DataAsset\n{\n    public string DisplayName { get; set; } = \"\";\n    public int Price { get; set; }\n}\n\n" +
+                "then let scripts recompile and try again.");
+            return;
+        }
+
+        var picked = await PickDataAssetType(types);
+        if (picked is null) return;
+
+        var baseDir = CurrentDirOrFallback(p.AssetsPath);
+        var name = await AskText("New Data Asset", $"File name for the new {picked.Name}:", "New" + picked.Name + Game_Engine.Core.Data.DataAsset.Extension);
+        if (string.IsNullOrWhiteSpace(name)) return;
+        name = MakeSafeName(name.Trim());
+        if (!name.EndsWith(Game_Engine.Core.Data.DataAsset.Extension, StringComparison.OrdinalIgnoreCase))
+            name += Game_Engine.Core.Data.DataAsset.Extension;
+
+        var path = UniquePath(Path.Combine(baseDir, name), isFolder: false);
+        try
+        {
+            Game_Engine.Core.Data.DataAsset.CreateAsset(picked, path);
+            ProjectService.TouchModified();
+        }
+        catch (Exception ex)
+        {
+            await ShowError($"Failed to create data asset:\n{ex.Message}");
+            return;
+        }
+
+        Refresh();
+        TryRevealPath(path);
+        ProjectService.SelectAssetForInspector(path);
+    }
+
+    private async Task<Type?> PickDataAssetType(IReadOnlyList<Type> types)
+    {
+        var owner = OwnerWindow;
+        var sorted = types.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        string Label(Type t) => string.IsNullOrEmpty(t.Namespace) ? t.Name : $"{t.Name}   ({t.Namespace})";
+
+        var search = new TextBox { PlaceholderText = "Search types…" };
+        var list = new ListBox { Height = 260 };
+        void Fill()
+        {
+            var q = (search.Text ?? "").Trim();
+            list.ItemsSource = sorted
+                .Where(t => q.Length == 0 || t.FullName!.Contains(q, StringComparison.OrdinalIgnoreCase))
+                .Select(Label).ToList();
+            if (list.ItemCount > 0) list.SelectedIndex = 0;
+        }
+        search.TextChanged += (_, __) => Fill();
+        Fill();
+
+        var ok = new Button { Content = "Create", IsDefault = true, MinWidth = 80 };
+        var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 80 };
+        var dlg = new Window
+        {
+            Title = "Create Data Asset",
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = new StackPanel
+            {
+                Margin = new Thickness(12),
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock { Text = "Data asset type (classes deriving from DataAsset):" },
+                    search,
+                    list,
+                    new StackPanel
+                    {
+                        Orientation = Avalonia.Layout.Orientation.Horizontal,
+                        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { ok, cancel }
+                    }
+                }
+            }
+        };
+
+        Type? result = null;
+        void Accept()
+        {
+            var label = list.SelectedItem as string;
+            result = sorted.FirstOrDefault(t => Label(t) == label);
+            if (result != null) dlg.Close();
+        }
+        ok.Click += (_, __) => Accept();
+        list.DoubleTapped += (_, __) => Accept();
+        cancel.Click += (_, __) => { result = null; dlg.Close(); };
+
+        if (owner != null) await dlg.ShowDialog(owner);
+        else
+        {
+            var tcs = new TaskCompletionSource();
+            dlg.Closed += (_, __) => tcs.TrySetResult();
+            dlg.Show();
+            await tcs.Task;
+        }
+        return result;
+    }
+
+    private async Task NewLocalizationTable()
+    {
+        var p = ProjectService.Current;
+        if (p is null) return;
+
+        var baseDir = CurrentDirOrFallback(p.AssetsPath);
+        if (string.Equals(Path.GetFullPath(baseDir).TrimEnd('\\', '/'), Path.GetFullPath(p.AssetsPath).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+            baseDir = Path.Combine(p.AssetsPath, "Localization");
+
+        var name = await AskText("New Localization Table", "Table name (saved as <name>.strings.csv):", "Strings");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        name = MakeSafeName(name.Trim());
+        if (name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+        if (name.EndsWith(".strings", StringComparison.OrdinalIgnoreCase)) name = name[..^8];
+
+        string path;
+        try
+        {
+            Directory.CreateDirectory(baseDir);
+            path = UniquePath(Path.Combine(baseDir, name + LocalizationTable.CsvSuffix), isFolder: false);
+            var table = new LocalizationTable();
+            table.AddLanguage(Localization.DefaultLanguage);
+            table.Set(Localization.DefaultLanguage, "example.hello", "Hello!");
+            table.Save(path);
+            Localization.ReloadTables();
+            ProjectService.TouchModified();
+        }
+        catch (Exception ex)
+        {
+            await ShowError($"Failed to create localization table:\n{ex.Message}");
+            return;
+        }
+
+        Refresh();
+        TryRevealPath(path);
+        ProjectService.SelectAssetForInspector(path);
+    }
+
     private async Task ImportFiles()
     {
         var p = ProjectService.Current;
@@ -618,16 +776,47 @@ public sealed partial class ProjectPanel : UserControl
 
         var dir = Path.GetDirectoryName(oldPath) ?? "";
         var desired = Path.Combine(dir, targetName);
-        var dst = sel.IsFolder ? UniquePath(desired, true) : UniquePath(desired, false);
+        if (string.Equals(desired, oldPath, StringComparison.Ordinal)) return;
+        // Case-only renames target the same file on Windows, so UniquePath would append " 1".
+        var dst = string.Equals(desired, oldPath, StringComparison.OrdinalIgnoreCase)
+            ? desired
+            : UniquePath(desired, sel.IsFolder);
         try
         {
-            if (sel.IsFolder) Directory.Move(oldPath, dst);
-            else File.Move(oldPath, dst);
-            ProjectService.TouchModified();
+            MoveAssetWithUndo(oldPath, dst, "Rename");
         }
         catch (Exception ex)
         {
             await ShowError($"Rename failed:\n{ex.Message}");
+        }
+        Refresh();
+    }
+
+    /// <summary>
+    /// Move/rename a file or folder (plus its .meta/.import.json sidecars), rewrite every
+    /// reference to it in project text assets and the open scene, and record one undo step
+    /// that moves it back and rewrites the references again.
+    /// </summary>
+    private static void MoveAssetWithUndo(string src, string dst, string verb)
+        => Game_Engine.Core.Assets.AssetReferenceRewriter.MoveAssetUndoable(src, dst, verb);
+
+    /// <summary>Refresh the tree after re-scanning the asset database, so files moved
+    /// outside the editor keep their references (matched by name + size + content hash).</summary>
+    private void RefreshDetectingMoves()
+    {
+        var p = ProjectService.Current;
+        if (p is not null && !string.IsNullOrEmpty(p.RootPath))
+        {
+            try
+            {
+                var r = Game_Engine.Core.Assets.AssetDatabase.Refresh(p.RootPath, rewriteReferences: true, SceneService.Root);
+                if (r.Moves.Count > 0)
+                    Log.Info($"[Assets] Detected {r.Moves.Count} externally moved asset(s); updated {r.ReferencesUpdated} reference(s).");
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Assets] Asset database refresh failed: {ex.Message}");
+            }
         }
         Refresh();
     }
@@ -762,11 +951,22 @@ public sealed partial class ProjectPanel : UserControl
             ext.Equals(".mat", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase) ||
             EditorModelDrop.IsModelExtension(ext) ||
-            ObjectReferenceEditor.IsImagePath(node.FullPath))
+            ObjectReferenceEditor.IsImagePath(node.FullPath) ||
+            IsInspectorOnlyAsset(node.FullPath))
         {
             ProjectService.SelectAssetForInspector(node.FullPath);
         }
     }
+
+    /// <summary>Texture import settings travel with their image (rename/move) and are edited in the image Inspector.</summary>
+    private static bool IsHiddenSidecar(string fileName)
+        => fileName.EndsWith(".import.json", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Data assets and localization tables are edited in the Inspector.</summary>
+    private static bool IsInspectorOnlyAsset(string path)
+        => path.EndsWith(Game_Engine.Core.Data.DataAsset.Extension, StringComparison.OrdinalIgnoreCase)
+           || LocalizationTable.IsTablePath(path)
+           || Path.GetFileName(path).Equals("localization.settings.json", StringComparison.OrdinalIgnoreCase);
 
     private async void OnTreeDoubleTapped(object? s, RoutedEventArgs e)
     {
@@ -790,22 +990,60 @@ public sealed partial class ProjectPanel : UserControl
             Reveal(node);
     }
 
-    async Task LoadAdditiveSelected()
+    Task LoadAdditiveSelected()
     {
         var node = SelectedNode;
-        if (node is null || node.IsFolder) return;
-        if (!node.FullPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)) return;
-        if (OwnerWindow is MainWindow main && !await main.EnsureSafeToLoseUnsavedSceneAsync())
-            return;
-        int n = SceneManager.LoadAdditiveImmediate(node.FullPath);
-        Log.Info($"[Editor] Loaded additive scene '{node.Name}' ({n} roots).");
+        if (node is null || node.IsFolder || !node.FullPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Warning("[Editor] Load Additive: right-click a .scene file.");
+            return Task.CompletedTask;
+        }
+        if (SceneService.PlayMode)
+        {
+            Log.Warning("[Editor] Load Additive: stop Play first (Play changes are discarded on Stop).");
+            return Task.CompletedTask;
+        }
+        if (SceneService.CurrentScenePath is { } cur
+            && string.Equals(Path.GetFullPath(cur), Path.GetFullPath(node.FullPath), StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Warning($"[Editor] Load Additive: '{node.Name}' is already the open scene.");
+            return Task.CompletedTask;
+        }
+
+        int before = SceneService.Root.Count;
+        int n;
+        try
+        {
+            n = SceneManager.LoadAdditiveImmediate(node.FullPath);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[Editor] Load Additive failed for '{node.Name}': {ex.Message}");
+            return Task.CompletedTask;
+        }
+
+        if (n == 0)
+        {
+            Log.Warning($"[Editor] Load Additive: '{node.Name}' has no root objects (or could not be resolved).");
+            return Task.CompletedTask;
+        }
+
+        var added = SceneService.Root.Skip(before).ToList();
+        if (added.Count > 0)
+            SelectionService.SetMultiple(added);
+        SceneService.NotifyChanged(markDirty: false);
+        Log.Success($"[Editor] Loaded additive scene '{node.Name}' ({n} root object(s)) — shown in Hierarchy with a [{Path.GetFileNameWithoutExtension(node.FullPath)}] tag.");
+        return Task.CompletedTask;
     }
 
     async Task UnloadAdditiveSelected()
     {
         var node = SelectedNode;
-        if (node is null || node.IsFolder) return;
-        if (!node.FullPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase)) return;
+        if (node is null || node.IsFolder || !node.FullPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Warning("[Editor] Unload Additive: right-click a loaded additive .scene file.");
+            return;
+        }
         if (OwnerWindow is MainWindow main && !await main.EnsureSafeToLoseUnsavedSceneAsync())
             return;
         string name = Path.GetFileNameWithoutExtension(node.FullPath);
@@ -817,6 +1055,11 @@ public sealed partial class ProjectPanel : UserControl
 
     private async Task<bool> OpenProjectPath(string absPath)
     {
+        if (IsInspectorOnlyAsset(absPath))
+        {
+            ProjectService.SelectAssetForInspector(absPath);
+            return true;
+        }
         if (OwnerWindow is MainWindow main)
             return await main.TryOpenProjectFileAsync(absPath);
 
@@ -869,6 +1112,11 @@ public sealed partial class ProjectPanel : UserControl
         _pressPt = e.GetPosition(Tree);
         _pressNode = NodeFromObject(e.Source);
         _pressArgs = e;
+
+        // Context-menu commands act on SelectedNode, so right-click must select the row under the cursor.
+        if (_pressNode != null && e.GetCurrentPoint(Tree).Properties.IsRightButtonPressed
+            && !ReferenceEquals(Tree.SelectedItem, _pressNode))
+            Tree.SelectedItem = _pressNode;
     }
 
     private async void OnTreePointerMoved(object? s, PointerEventArgs e)
@@ -1049,38 +1297,18 @@ public sealed partial class ProjectPanel : UserControl
 
     private static async Task MovePathAsync(string src, string dstFolder)
     {
-        Directory.CreateDirectory(dstFolder);
-        var name = Path.GetFileName(src);
-        var dst = Path.Combine(dstFolder, name);
+        bool isFolder = Directory.Exists(src);
+        if (!isFolder && !File.Exists(src)) return;
 
-        if (Directory.Exists(src))
-        {
-            dst = UniquePath(dst, isFolder: true);
-            try
-            {
-                Directory.Move(src, dst);
-            }
-            catch
-            {
-                CopyDirectory(src, dst);
-                await Task.Yield();
-                Directory.Delete(src, recursive: true);
-            }
-        }
-        else if (File.Exists(src))
-        {
-            dst = UniquePath(dst, isFolder: false);
-            try
-            {
-                File.Move(src, dst);
-            }
-            catch
-            {
-                File.Copy(src, dst);
-                await Task.Yield();
-                File.Delete(src);
-            }
-        }
+        var srcParent = Path.GetDirectoryName(Path.GetFullPath(src).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (string.Equals(srcParent?.TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(dstFolder).TrimEnd(Path.DirectorySeparatorChar),
+                          StringComparison.OrdinalIgnoreCase))
+            return; // dropped onto its own folder
+
+        Directory.CreateDirectory(dstFolder);
+        var dst = UniquePath(Path.Combine(dstFolder, Path.GetFileName(src)), isFolder);
+        MoveAssetWithUndo(src, dst, "Move");
+        await Task.Yield();
     }
 
     private static void CopyDirectory(string sourceDir, string destDir)

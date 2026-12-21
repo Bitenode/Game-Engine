@@ -95,6 +95,9 @@ public sealed class BoneAnimationClip
     public bool Loop { get; set; } = true;
     public List<BoneTrack> Tracks { get; set; } = new();
 
+    /// <summary>Events fired by the Animator when playback crosses their time (same semantics as property clips).</summary>
+    public List<Game_Engine.Core.Component.AnimationEvent> Events { get; set; } = new();
+
     private Dictionary<int, BoneTrack>? _indexedTracks;
 
     /// <summary>Get the track for a given bone index, or null.</summary>
@@ -183,6 +186,16 @@ public static class BoneAnimationClipAsset
         public float Duration { get; set; }
         public bool Loop { get; set; }
         public List<TrackDTO> Tracks { get; set; } = new();
+        public List<EventDTO>? Events { get; set; }
+    }
+
+    private class EventDTO
+    {
+        public float Time { get; set; }
+        public string MethodName { get; set; } = "";
+        public string StringParam { get; set; } = "";
+        public float FloatParam { get; set; }
+        public int IntParam { get; set; }
     }
 
     private class TrackDTO
@@ -239,6 +252,20 @@ public static class BoneAnimationClipAsset
             dto.Tracks.Add(td);
         }
 
+        if (clip.Events.Count > 0)
+        {
+            dto.Events = new List<EventDTO>(clip.Events.Count);
+            foreach (var e in clip.Events)
+                dto.Events.Add(new EventDTO
+                {
+                    Time = e.Time,
+                    MethodName = e.MethodName,
+                    StringParam = e.StringParam,
+                    FloatParam = e.FloatParam,
+                    IntParam = e.IntParam
+                });
+        }
+
         var dir = Path.GetDirectoryName(absPath);
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
             Directory.CreateDirectory(dir);
@@ -287,6 +314,20 @@ public static class BoneAnimationClipAsset
                 clip.Tracks.Add(track);
             }
 
+            if (dto.Events != null)
+            {
+                foreach (var e in dto.Events)
+                    clip.Events.Add(new Game_Engine.Core.Component.AnimationEvent
+                    {
+                        Time = e.Time,
+                        MethodName = e.MethodName ?? "",
+                        StringParam = e.StringParam ?? "",
+                        FloatParam = e.FloatParam,
+                        IntParam = e.IntParam
+                    });
+                clip.Events.Sort((a, b) => a.Time.CompareTo(b.Time));
+            }
+
             lock (_sync)
             {
                 // Two threads can parse the same file. Keep the first so every animator shares one clip.
@@ -309,6 +350,15 @@ public static class BoneAnimationClipAsset
 
     public static void Register(BoneAnimationClip clip, string projectRelativePath)
         => Remember(clip, projectRelativePath);
+
+    /// <summary>Re-save a clip to the file it was loaded from / registered with. False when it has no path.</summary>
+    public static bool SaveToRegisteredPath(BoneAnimationClip clip)
+    {
+        var path = GetPath(clip);
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        Save(clip, path);
+        return true;
+    }
 
     public static IEnumerable<BoneAnimationClip> AllCached()
     {

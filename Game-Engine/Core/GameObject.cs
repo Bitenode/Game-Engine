@@ -30,7 +30,18 @@ public class GameObject : INotifyPropertyChanged
     }
 
     /// <summary>Additive scene this object was loaded from, or null for the primary scene.</summary>
-    public string? LoadedFromScene { get; set; }
+    public string? LoadedFromScene
+    {
+        get => _loadedFromScene;
+        set
+        {
+            if (_loadedFromScene == value) return;
+            _loadedFromScene = value;
+            OnChanged(nameof(LoadedFromScene));
+            OnChanged(nameof(HierarchyLabel));
+        }
+    }
+    string? _loadedFromScene;
 
     /// <summary>Hierarchy row label, including additive scene suffix when present.</summary>
     public string HierarchyLabel =>

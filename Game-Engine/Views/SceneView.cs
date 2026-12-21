@@ -298,8 +298,37 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         AvaloniaProperty.Register<SceneView, bool>(nameof(ShowStatsOverlay), true);
     public bool ShowStatsOverlay { get => GetValue(ShowStatsOverlayProperty); set => SetValue(ShowStatsOverlayProperty, value); }
 
-    public bool SnapEnabled { get; set; } = false;
-    public float SnapStep { get; set; } = 0.5f;
+    public bool SnapEnabled
+    {
+        get => Core.Editor.EditorSettings.SceneSnapEnabled;
+        set => Core.Editor.EditorSettings.SceneSnapEnabled = value;
+    }
+    public float SnapStep
+    {
+        get => Core.Editor.EditorSettings.SceneSnapMoveStep;
+        set => Core.Editor.EditorSettings.SceneSnapMoveStep = MathF.Max(1e-4f, value);
+    }
+    public float SnapAngleDegrees
+    {
+        get => Core.Editor.EditorSettings.SceneSnapAngleDegrees;
+        set => Core.Editor.EditorSettings.SceneSnapAngleDegrees = MathF.Max(1e-3f, value);
+    }
+    public float ScaleSnapIncrement
+    {
+        get => Core.Editor.EditorSettings.SceneSnapScaleIncrement;
+        set => Core.Editor.EditorSettings.SceneSnapScaleIncrement = MathF.Max(1e-4f, value);
+    }
+
+    /// <summary>Raised when snapping is toggled from the keyboard so toolbars can resync.</summary>
+    public event Action? SnapSettingsChanged;
+
+    // 2D mode: orthographic camera looking down −Z at the XY plane. The 3D orbit state
+    // (_target/_yaw/_pitch/_distance) is left untouched so leaving 2D restores the 3D view.
+    SN.Vector2 _center2D;
+    float _viewHeight2D = Core.Editor.SceneView2DMath.DefaultViewHeight;
+    bool _center2DInitialized;
+    const float Camera2DEyeZ = 500f;
+    readonly DispatcherTimer _viewSaveDebounce = new() { Interval = TimeSpan.FromMilliseconds(600) };
     Point _pickCyclePixel;
     List<GameObject> _pickCycleHits = new();
     int _pickCycleIndex;
@@ -321,6 +350,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         public bool ShowLightIcons { get; set; } = true;
         public bool ShowSelectionOutline { get; set; } = true;
         public bool ShowStatsOverlay { get; set; } = true;
+        public float? Center2DX { get; set; }
+        public float? Center2DY { get; set; }
+        public float? ViewHeight2D { get; set; }
     }
 
     private static readonly JsonSerializerOptions s_viewJson = new()
@@ -362,7 +394,10 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 ShowCameras = ShowCameras,
                 ShowLightIcons = ShowLightIcons,
                 ShowSelectionOutline = ShowSelectionOutline,
-                ShowStatsOverlay = ShowStatsOverlay
+                ShowStatsOverlay = ShowStatsOverlay,
+                Center2DX = _center2DInitialized ? _center2D.X : null,
+                Center2DY = _center2DInitialized ? _center2D.Y : null,
+                ViewHeight2D = _viewHeight2D
             };
 
             var json = JsonSerializer.Serialize(dto, s_viewJson);
@@ -400,6 +435,14 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             ShowLightIcons = dto.ShowLightIcons;
             ShowSelectionOutline = dto.ShowSelectionOutline;
             ShowStatsOverlay = dto.ShowStatsOverlay;
+            if (dto.Center2DX is float cx && dto.Center2DY is float cy && float.IsFinite(cx) && float.IsFinite(cy))
+            {
+                _center2D = new SN.Vector2(cx, cy);
+                _center2DInitialized = true;
+            }
+            if (dto.ViewHeight2D is float vh)
+                _viewHeight2D = Core.Editor.SceneView2DMath.ClampHeight(vh);
+            RequestNextFrameRendering();
         }
         catch (Exception ex)
         {
@@ -419,7 +462,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         ShowGridProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         ShowWireProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         ShowLightProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
-        Is2DProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
+        Is2DProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.On2DModeChanged(); s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         Supersample2xProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         GizmoLocalProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
         ShowCamerasProperty.Changed.AddClassHandler<SceneView>((s, _) => { s.RequestNextFrameRendering(); s.SaveViewSettings(); });
@@ -449,6 +492,11 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     SN.Vector3 _dragPlaneN;
     CoreVec3 _dragStartRotation;
     CoreVec3 _dragStartScale;
+    // Start transforms of every dragged object so multi-selection deltas don't accumulate per move.
+    readonly Dictionary<GameObject, (CoreVec3 Pos, CoreVec3 Rot, CoreVec3 Scale)> _dragStarts = new();
+    // 2D rotate: screen-space ring around the pivot rotates about Z.
+    bool _rotate2D;
+    float _rotate2DStartAngle;
     #endregion
 
     #region Constants & terrain tools
@@ -525,6 +573,11 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
     void FrameSelected(GameObject go)
     {
+        if (Is2D)
+        {
+            Frame2D(go);
+            return;
+        }
         var pt = go.Behaviors.OfType<PlanetTerrain>().FirstOrDefault();
         if (pt?.Config != null)
         {
@@ -627,6 +680,23 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         float mul = 1f;
         if (_keysDown.Contains(Key.LeftShift) || _keysDown.Contains(Key.RightShift)) mul *= _flyBoostMul;
         if (_keysDown.Contains(Key.LeftCtrl) || _keysDown.Contains(Key.RightCtrl)) mul *= _flySlowMul;
+
+        if (Is2D && !_lookThroughCamera)
+        {
+            float mx = 0f, my = 0f;
+            if (_keysDown.Contains(Key.W)) my += 1f;
+            if (_keysDown.Contains(Key.S)) my -= 1f;
+            if (_keysDown.Contains(Key.A)) mx -= 1f;
+            if (_keysDown.Contains(Key.D)) mx += 1f;
+            if (mx != 0f || my != 0f)
+            {
+                Ensure2DCenter();
+                _center2D += new SN.Vector2(mx, my) * (_viewHeight2D * 0.6f * (float)dt * mul);
+                ScheduleViewSave();
+                RequestNextFrameRendering();
+            }
+            return;
+        }
 
         bool rolled = false;
         const float rollSpeed = 1.6f;
@@ -1541,6 +1611,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         _flyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _flyTimer.Tick += (_, __) => StepFly();
         _frameLerpTimer.Tick += (_, __) => StepFrameLerp();
+        _viewSaveDebounce.Tick += (_, __) => { _viewSaveDebounce.Stop(); SaveViewSettings(); };
 
         // Stats display timer - updates text outside of render cycle to avoid layout cascades
         _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -1625,7 +1696,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             DiagLog("[SceneView] Initializing ViewRenderResources (ShaderLibrary + GPU caches)...");
             _res = new ViewRenderResources();
             // Shadow map — 1024×1024 is a good balance of quality vs. performance.
-            _res.Initialize(g, es, shadowResolution: 1024, includeEditorShaders: true, includeDeferred: false, includeVolFog: true);
+            _res.Initialize(g, es, shadowResolution: Game_Engine.Core.Rendering.ProjectQualitySettings.Current.EffectiveShadowResolution(1024), includeEditorShaders: true, includeDeferred: false, includeVolFog: true);
             DiagLog("[SceneView] ViewRenderResources OK");
 
             // Gizmo VAO/VBO – 24 vertices (3 lines + 3 arrowheads à 2 tris)
@@ -1872,7 +1943,10 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         // --- GRID PASS ---
         if (ShowGrid && !active.UsingComponent)
         {
-            Game_Engine.Core.Grid.RenderGPU(g, res.Grid, res.FsQuad, view, proj, step: 1f, majorEvery: 5);
+            if (Is2D)
+                Render2DGridGL(g, view, proj, new Size(W, H));
+            else
+                Game_Engine.Core.Grid.RenderGPU(g, res.Grid, res.FsQuad, view, proj, step: 1f, majorEvery: 5);
         }
 
         // --- LIGHTING ---
@@ -2187,6 +2261,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         if (ShowTerrainGizmos)
             RenderTerrainGizmosGL(g, view, proj);
 
+        // --- TILEMAP PAINT OVERLAY (bounds, hover cell, box preview) ---
+        RenderTilemapPaintOverlayGL(g, view, proj);
+
         // --- CANVAS UI RECTRANSFORM GIZMO PASS (GL lines — shows UI element bounds) ---
         RenderRectTransformGizmosGL(g, view, proj);
 
@@ -2382,9 +2459,22 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         if (e.Key == Key.G && e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
             SnapEnabled = !SnapEnabled;
-            Log.Info(SnapEnabled ? $"[SceneView] Snap ON (move grid {SnapStep} world units)" : "[SceneView] Snap OFF");
+            Core.Editor.EditorSettings.Save();
+            SnapSettingsChanged?.Invoke();
+            Log.Info(SnapEnabled
+                ? $"[SceneView] Snap ON (move {SnapStep}, rotate {SnapAngleDegrees}°, scale {ScaleSnapIncrement})"
+                : "[SceneView] Snap OFF");
             RequestNextFrameRendering();
             e.Handled = true;
+        }
+
+        // Esc leaves tile painting
+        if (e.Key == Key.Escape && TilemapPaintTool.Mode != TilePaintMode.Off)
+        {
+            CancelTileStroke();
+            TilemapPaintTool.Mode = TilePaintMode.Off;
+            e.Handled = true;
+            return;
         }
 
         if (GameView.IsAnyViewPlaying)
@@ -2736,6 +2826,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         var props = e.GetCurrentPoint(this).Properties;
         if (TryBeginPlayModePlanetPaint(e, props))
             return;
+        if (TryBeginTilePaint(e, props))
+            return;
         if (ShowTerrainGizmos && _hasPlanetHover && _hoverPlanet != null && (props.IsLeftButtonPressed || props.IsRightButtonPressed))
         {
             int planetTool = GetPlanetToolIndex(_hoverPlanet);
@@ -2829,6 +2921,12 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                          !altPan;
         _orbiting = p.IsRightButtonPressed || leftOrbit;
         _panning = p.IsMiddleButtonPressed || altPan;
+        if (Is2D && !_lookThroughCamera && _orbiting)
+        {
+            // No orbit in 2D: every camera drag pans the XY plane.
+            _orbiting = false;
+            _panning = true;
+        }
 
         if (_orbiting || _panning)
         {
@@ -2988,6 +3086,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     {
         var pos = e.GetPosition(this);
         UpdateTerrainHover(pos);
+        if (UpdateTilePaint(pos, e))
+            return;
         if (_playModePlanetPaint && _hasPlanetHover)
         {
             PlanetTool.ApplyStrokeAt(_hoverPlanetPointW, !_playModePlanetBuild, _playModePlanetBuild);
@@ -3003,10 +3103,18 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         {
             var (view2, proj2) = GetViewProj(Bounds.Size);
             bool axisOnly = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
-            UpdateAxisDrag(pos, view2, proj2, Bounds.Size, axisOnly); e.Handled = true; return;
+            bool ctrlSnap = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            UpdateAxisDrag(pos, view2, proj2, Bounds.Size, axisOnly, ctrlSnap); e.Handled = true; return;
         }
         var d = pos - _last; _last = pos;
-        if (_orbiting)
+        if (_panning && Is2D && !_lookThroughCamera)
+        {
+            Ensure2DCenter();
+            _center2D = Core.Editor.SceneView2DMath.PanByPixels(_center2D, _viewHeight2D, d.X, d.Y, Bounds.Height);
+            ScheduleViewSave();
+            RequestNextFrameRendering();
+        }
+        else if (_orbiting)
         {
             const float orbitSensitivity = 0.008f;
             _yaw += (float)d.X * orbitSensitivity;
@@ -3027,6 +3135,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
     void OnPointerReleased(object? s, PointerReleasedEventArgs e)
     {
+        if (EndTilePaint(e))
+            return;
         if (_playModePlanetPaint)
         {
             _playModePlanetPaint = false;
@@ -3067,18 +3177,60 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         {
             _isDragging = false;
             if (_selected != null && _dragAxis != Axis.None)
-            {
-                var t = _selected.Transform;
-                var cmd = new SetTransformPositionCmd(t, _dragObjStartLocal, t.Position);
-                UndoService.Exec(cmd);
-            }
-            _dragAxis = Axis.None; SceneService.NotifyChanged();
+                RecordGizmoDragUndo();
+            _dragAxis = Axis.None;
+            _rotate2D = false;
+            _dragStarts.Clear();
+            SceneService.NotifyChanged();
         }
         if (e.Pointer.Captured == this) e.Pointer.Capture(null); e.Handled = true;
     }
 
+    /// <summary>One undo step for the whole gizmo drag (all selected objects, the active tool's channel).</summary>
+    void RecordGizmoDragUndo()
+    {
+        var cmds = new List<ICmd>();
+        foreach (var (go, start) in _dragStarts)
+        {
+            var t = go.Transform;
+            switch (Tool)
+            {
+                case ToolMode.Rotate:
+                    if (!SameVec(start.Rot, t.Rotation)) cmds.Add(new SetTransformRotationCmd(t, start.Rot, t.Rotation));
+                    break;
+                case ToolMode.Scale:
+                    if (!SameVec(start.Scale, t.Scale)) cmds.Add(new SetTransformScaleCmd(t, start.Scale, t.Scale));
+                    break;
+                default:
+                    if (!SameVec(start.Pos, t.Position)) cmds.Add(new SetTransformPositionCmd(t, start.Pos, t.Position));
+                    break;
+            }
+        }
+        if (cmds.Count == 0) return;
+        string label = Tool switch { ToolMode.Rotate => "Rotate", ToolMode.Scale => "Scale", _ => "Move" };
+        UndoService.Record(cmds.Count == 1 ? cmds[0] : new CompoundCmd(label, cmds), label);
+
+        static bool SameVec(CoreVec3 a, CoreVec3 b)
+            => Math.Abs(a.X - b.X) < 1e-9 && Math.Abs(a.Y - b.Y) < 1e-9 && Math.Abs(a.Z - b.Z) < 1e-9;
+    }
+
     void OnWheel(object? s, PointerWheelEventArgs e)
     {
+        if (Is2D && !_lookThroughCamera)
+        {
+            Ensure2DCenter();
+            var mouse = e.GetPosition(this);
+            var anchor = Core.Editor.SceneView2DMath.ScreenToWorld(_center2D, _viewHeight2D,
+                mouse.X, mouse.Y, Bounds.Width, Bounds.Height);
+            float step2D = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 1.03f : 1.12f;
+            (_center2D, _viewHeight2D) = Core.Editor.SceneView2DMath.ZoomAt(_center2D, _viewHeight2D, anchor,
+                (float)Math.Pow(step2D, -e.Delta.Y));
+            ScheduleViewSave();
+            UpdateTilePaintHover(mouse);
+            RequestNextFrameRendering();
+            e.Handled = true;
+            return;
+        }
         float wheelStep = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 1.03f : 1.08f;
         _distance *= (float)Math.Pow(wheelStep, -e.Delta.Y);
         ClampOrbitDistance();
@@ -3087,17 +3239,35 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     #endregion
 
     #region Gizmo hit/drag
+    static CoreVec3 CopyVec(CoreVec3 v) => new(v.X, v.Y, v.Z);
+
+    void CaptureDragStarts()
+    {
+        _dragStarts.Clear();
+        void Add(GameObject go)
+        {
+            if (_dragStarts.ContainsKey(go)) return;
+            var t = go.Transform;
+            _dragStarts[go] = (CopyVec(t.Position), CopyVec(t.Rotation), CopyVec(t.Scale));
+        }
+        if (_selected != null) Add(_selected);
+        foreach (var go in _multiSelected) Add(go);
+    }
+
     bool BeginAxisDrag(Point mouse, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, Size sz)
     {
+        if (Is2D && !_lookThroughCamera && Tool == ToolMode.Rotate)
+            return BeginRotate2D(mouse, view, proj, sz);
         var axis = _axisLock != Axis.None ? _axisLock : HitTestTranslateGizmo(mouse, view, proj, sz);
         if (axis == Axis.None) return false;
         _dragAxis = axis; _isDragging = true;
+        CaptureDragStarts();
         var W = SceneGraphUtil.AccumulateWorld(_selected!);
-        _dragStartScale = _selected!.Transform.Scale;
-        _dragStartRotation = _selected!.Transform.Rotation;
+        _dragStartScale = CopyVec(_selected!.Transform.Scale);
+        _dragStartRotation = CopyVec(_selected!.Transform.Rotation);
         _dragAnchorW = SN.Vector3.Transform(SN.Vector3.Zero, W);
         _dragObjStartW = _dragAnchorW;
-        _dragObjStartLocal = _selected!.Transform.Position;
+        _dragObjStartLocal = CopyVec(_selected!.Transform.Position);
         _dragAxisW = axis switch
         {
             Axis.X => new SN.Vector3(W.M11, W.M21, W.M31),
@@ -3118,57 +3288,60 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         RequestNextFrameRendering(); return true;
     }
 
-    void UpdateAxisDrag(Point mouse, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, Size sz, bool axisOnly = false)
+    void UpdateAxisDrag(Point mouse, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, Size sz, bool axisOnly = false, bool ctrlHeld = false)
     {
         if (!_isDragging || _selected is null || _dragAxis == Axis.None) return;
+        bool snap = Core.Editor.SnapUtil.IsActive(SnapEnabled, ctrlHeld);
+        if (_rotate2D)
+        {
+            UpdateRotate2D(mouse, view, proj, sz, snap);
+            return;
+        }
         Picking.BuildPickRay(mouse, view, proj, sz, out var ro, out var rd);
         if (!Picking.RayIntersectPlane(ro, rd, _dragPlaneN, _dragAnchorW, out var hitW)) return;
         float delta = SN.Vector3.Dot(hitW - _dragAnchorW, _dragAxisW);
-        if (SnapEnabled && SnapStep > 1e-6f) delta = MathF.Round(delta / SnapStep) * SnapStep;
 
-        // Apply transform to primary selection
-        ApplyGizmoDelta(_selected, delta, axisOnly);
+        float moveDelta = snap ? Core.Editor.SnapUtil.Snap(delta, SnapStep) : delta;
+        float degrees = delta * 90f;
+        if (snap) degrees = Core.Editor.SnapUtil.SnapAngle(degrees, SnapAngleDegrees);
+        float factor = MathF.Max(0.001f, MathF.Pow(2f, delta * 0.25f));
+        if (snap) factor = Core.Editor.SnapUtil.SnapScaleFactor(factor, ScaleSnapIncrement);
 
-        // Apply same delta to all multi-selected objects
-        foreach (var go in _multiSelected)
-        {
-            if (go == _selected) continue;
-            ApplyGizmoDelta(go, delta, axisOnly);
-        }
+        foreach (var (go, start) in _dragStarts)
+            ApplyGizmoDelta(go, start, moveDelta, degrees, factor, axisOnly);
 
         // Keep drag interaction lightweight; commit scene-change notification on pointer release.
         RequestNextFrameRendering();
     }
 
-    void ApplyGizmoDelta(GameObject go, float delta, bool axisOnly)
+    void ApplyGizmoDelta(GameObject go, (CoreVec3 Pos, CoreVec3 Rot, CoreVec3 Scale) start,
+        float moveDelta, float degrees, float factor, bool axisOnly)
     {
         switch (Tool)
         {
             case ToolMode.Move:
                 if (go == _selected)
-                    SceneGraphUtil.SetPositionWorld(go, _dragObjStartW + _dragAxisW * delta);
+                    SceneGraphUtil.SetPositionWorld(go, _dragObjStartW + _dragAxisW * moveDelta);
                 else
                 {
                     // For multi-select: apply the same world-space delta as the primary
-                    var worldDelta = _dragAxisW * delta;
+                    var worldDelta = _dragAxisW * moveDelta;
                     go.Transform.Position = new CoreVec3(
-                        go.Transform.Position.X + worldDelta.X,
-                        go.Transform.Position.Y + worldDelta.Y,
-                        go.Transform.Position.Z + worldDelta.Z);
+                        start.Pos.X + worldDelta.X,
+                        start.Pos.Y + worldDelta.Y,
+                        start.Pos.Z + worldDelta.Z);
                 }
                 break;
             case ToolMode.Rotate:
-                float deg = delta * 90f;
-                var start = go == _selected ? _dragStartRotation : go.Transform.Rotation;
-                var r = new CoreVec3(start.X, start.Y, start.Z);
-                if (_dragAxis == Axis.X) r.X = start.X + deg;
-                else if (_dragAxis == Axis.Y) r.Y = start.Y + deg;
-                else r.Z = start.Z + deg;
+                var r = CopyVec(start.Rot);
+                if (_dragAxis == Axis.X) r.X = start.Rot.X + degrees;
+                else if (_dragAxis == Axis.Y) r.Y = start.Rot.Y + degrees;
+                else r.Z = start.Rot.Z + degrees;
                 go.Transform.Rotation = r;
                 break;
             case ToolMode.Scale:
-                float f = MathF.Pow(2f, delta * 0.25f); f = MathF.Max(0.001f, f); double F = f;
-                var sc = go == _selected ? _dragStartScale : go.Transform.Scale;
+                double F = factor;
+                var sc = CopyVec(start.Scale);
                 if (axisOnly)
                 {
                     switch (_dragAxis)
@@ -3183,20 +3356,422 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 break;
         }
     }
+
+    float ScreenAngleAroundPivot(Point mouse, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, Size sz)
+    {
+        var W = SceneGraphUtil.AccumulateWorld(_selected!);
+        var pivot = SN.Vector3.Transform(SN.Vector3.Zero, W);
+        if (!Core.Projection.ProjectWorldToScreen(pivot, view, proj, sz, out var p, out _)) return 0f;
+        // Screen Y points down; negate so counter-clockwise on screen is a positive Z rotation.
+        return MathF.Atan2(-(float)(mouse.Y - p.Y), (float)(mouse.X - p.X)) * (180f / MathF.PI);
+    }
+
+    bool BeginRotate2D(Point mouse, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, Size sz)
+    {
+        if (_selected == null) return false;
+        var W = SceneGraphUtil.AccumulateWorld(_selected);
+        var pivot = SN.Vector3.Transform(SN.Vector3.Zero, W);
+        if (!Core.Projection.ProjectWorldToScreen(pivot, view, proj, sz, out var p, out _)) return false;
+        double r = Dist(mouse, p);
+        if (Math.Abs(r - GizmoScreenLen) > GizmoPickPixels * 1.5) return false;
+
+        _dragAxis = Axis.Z; _isDragging = true; _rotate2D = true; _gizmoHot = Axis.Z;
+        CaptureDragStarts();
+        _dragStartRotation = CopyVec(_selected.Transform.Rotation);
+        _rotate2DStartAngle = ScreenAngleAroundPivot(mouse, view, proj, sz);
+        RequestNextFrameRendering();
+        return true;
+    }
+
+    void UpdateRotate2D(Point mouse, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, Size sz, bool snap)
+    {
+        float cur = ScreenAngleAroundPivot(mouse, view, proj, sz);
+        float delta = cur - _rotate2DStartAngle;
+        while (delta > 180f) delta -= 360f;
+        while (delta < -180f) delta += 360f;
+        if (snap) delta = Core.Editor.SnapUtil.SnapAngle(delta, SnapAngleDegrees);
+        foreach (var (go, start) in _dragStarts)
+        {
+            var r = CopyVec(start.Rot);
+            r.Z = start.Rot.Z + delta;
+            go.Transform.Rotation = r;
+        }
+        RequestNextFrameRendering();
+    }
     #endregion
 
     #region Projection helper
     (SN.Matrix4x4 View, SN.Matrix4x4 Proj) GetViewProj(Size size)
     {
+        float aspect = size.Width <= 0 || size.Height <= 0 ? 1f : (float)(size.Width / size.Height);
+        float farPlane = PlanetTerrain.ActivePlanets.Count > 0 ? 50000f : 1000f;
+        if (Is2D)
+        {
+            Ensure2DCenter();
+            var eye2D = new SN.Vector3(_center2D.X, _center2D.Y, Camera2DEyeZ);
+            var view2D = SN.Matrix4x4.CreateLookAt(eye2D, new SN.Vector3(_center2D.X, _center2D.Y, 0f), SN.Vector3.UnitY);
+            float h = Core.Editor.SceneView2DMath.ClampHeight(_viewHeight2D);
+            var proj2D = SN.Matrix4x4.CreateOrthographic(h * aspect, h, 0.1f, Camera2DEyeZ + farPlane);
+            return (view2D, proj2D);
+        }
         GetCameraAxes(out var dir, out _, out var up);
         var eye = _target - dir * _distance;
         var view = SN.Matrix4x4.CreateLookAt(eye, _target, up);
-        float aspect = size.Width <= 0 || size.Height <= 0 ? 1f : (float)(size.Width / size.Height);
-        float farPlane = PlanetTerrain.ActivePlanets.Count > 0 ? 50000f : 1000f;
-        SN.Matrix4x4 proj = Is2D
-            ? SN.Matrix4x4.CreateOrthographic(12f, 12f / aspect, 0.1f, farPlane)
-            : SN.Matrix4x4.CreatePerspectiveFieldOfView(60f * MathF.PI / 180f, aspect, 0.5f, farPlane);
+        var proj = SN.Matrix4x4.CreatePerspectiveFieldOfView(60f * MathF.PI / 180f, aspect, 0.5f, farPlane);
         return (view, proj);
+    }
+    #endregion
+
+    #region 2D view
+    void Ensure2DCenter()
+    {
+        if (_center2DInitialized) return;
+        _center2D = new SN.Vector2(_target.X, _target.Y);
+        _center2DInitialized = true;
+    }
+
+    void On2DModeChanged()
+    {
+        _orbiting = false;
+        _frameLerpTimer.Stop();
+        if (Is2D) Ensure2DCenter();
+    }
+
+    void ScheduleViewSave()
+    {
+        _viewSaveDebounce.Stop();
+        _viewSaveDebounce.Start();
+    }
+
+    void Frame2D(GameObject go)
+    {
+        var (min, max) = SceneGraphUtil.ComputeWorldAABB(go);
+        var tm = go.Behaviors.OfType<Tilemap>().FirstOrDefault();
+        if (tm != null && tm.TileCount == 0)
+        {
+            // An empty tilemap's mesh is a dot; frame its grid bounds instead.
+            var p = tm.Transform.Position;
+            min = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+            max = min + new SN.Vector3(tm.Width * tm.CellSize, tm.Height * tm.CellSize, 0f);
+        }
+        if (!float.IsFinite(min.X) || !float.IsFinite(max.X) || min.X > max.X)
+        {
+            var p = go.Transform.Position;
+            min = max = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+        }
+        float aspect = Bounds.Height > 0 ? (float)(Bounds.Width / Bounds.Height) : 1f;
+        (_center2D, _viewHeight2D) = Core.Editor.SceneView2DMath.Frame(min, max, aspect);
+        _center2DInitialized = true;
+        ScheduleViewSave();
+        RequestNextFrameRendering();
+    }
+
+    readonly List<float> _grid2DMinor = new();
+    readonly List<float> _grid2DMajor = new();
+    readonly List<float> _grid2DAxisX = new();
+    readonly List<float> _grid2DAxisY = new();
+
+    /// <summary>XY-plane grid for 2D mode (the 3D grid lies in XZ and is edge-on to the 2D camera).</summary>
+    unsafe void Render2DGridGL(GL g, SN.Matrix4x4 view, SN.Matrix4x4 proj, Size dipSize)
+    {
+        if (_wireShader == null || _colliderVao == 0) return;
+        float aspect = dipSize.Height > 0 ? (float)(dipSize.Width / dipSize.Height) : 1f;
+        float h = Core.Editor.SceneView2DMath.ClampHeight(_viewHeight2D);
+        float w = h * aspect;
+        float step = Core.Editor.SceneView2DMath.GridStep(h);
+        float major = step * 5f;
+        float x0 = _center2D.X - w * 0.5f, x1 = _center2D.X + w * 0.5f;
+        float y0 = _center2D.Y - h * 0.5f, y1 = _center2D.Y + h * 0.5f;
+
+        _grid2DMinor.Clear(); _grid2DMajor.Clear(); _grid2DAxisX.Clear(); _grid2DAxisY.Clear();
+        static void Seg(List<float> l, float ax, float ay, float bx, float by)
+        {
+            l.Add(ax); l.Add(ay); l.Add(0f);
+            l.Add(bx); l.Add(by); l.Add(0f);
+        }
+        static bool IsMultiple(float v, float m) => MathF.Abs(v / m - MathF.Round(v / m)) < 1e-3f;
+
+        for (float x = MathF.Floor(x0 / step) * step; x <= x1; x += step)
+        {
+            if (MathF.Abs(x) < step * 1e-3f) { Seg(_grid2DAxisY, 0f, y0, 0f, y1); continue; }
+            Seg(IsMultiple(x, major) ? _grid2DMajor : _grid2DMinor, x, y0, x, y1);
+        }
+        for (float y = MathF.Floor(y0 / step) * step; y <= y1; y += step)
+        {
+            if (MathF.Abs(y) < step * 1e-3f) { Seg(_grid2DAxisX, x0, 0f, x1, 0f); continue; }
+            Seg(IsMultiple(y, major) ? _grid2DMajor : _grid2DMinor, x0, y, x1, y);
+        }
+
+        _wireShader.Use();
+        _wireShader.SetMatrix4("uMVP", view * proj);
+        g.Disable(EnableCap.DepthTest);
+        g.Disable(EnableCap.CullFace);
+        g.Enable(EnableCap.Blend);
+        g.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        g.BindVertexArray(_colliderVao);
+        g.BindBuffer(BufferTargetARB.ArrayBuffer, _colliderVbo);
+        g.LineWidth(1f);
+        DrawColliderLineBatch(g, _grid2DMinor, 0.6f, 0.6f, 0.65f, 0.12f);
+        DrawColliderLineBatch(g, _grid2DMajor, 0.7f, 0.7f, 0.75f, 0.28f);
+        g.LineWidth(1.5f);
+        DrawColliderLineBatch(g, _grid2DAxisX, 0.9f, 0.3f, 0.3f, 0.6f);
+        DrawColliderLineBatch(g, _grid2DAxisY, 0.3f, 0.9f, 0.3f, 0.6f);
+        g.BindVertexArray(0);
+        g.Disable(EnableCap.Blend);
+        g.Enable(EnableCap.DepthTest);
+    }
+
+    unsafe void RenderRotateRing2D(GL g, SN.Matrix4x4 view, SN.Matrix4x4 proj, SN.Vector3 pivot, float radius)
+    {
+        if (_wireShader == null || _colliderVao == 0) return;
+        var ring = new List<float>(64 * 6 + 6);
+        const int seg = 64;
+        for (int i = 0; i < seg; i++)
+        {
+            float a0 = i * MathF.Tau / seg, a1 = (i + 1) * MathF.Tau / seg;
+            ring.Add(pivot.X + MathF.Cos(a0) * radius); ring.Add(pivot.Y + MathF.Sin(a0) * radius); ring.Add(pivot.Z);
+            ring.Add(pivot.X + MathF.Cos(a1) * radius); ring.Add(pivot.Y + MathF.Sin(a1) * radius); ring.Add(pivot.Z);
+        }
+        // Orientation tick showing the current Z rotation.
+        float rz = _selected != null ? (float)(_selected.Transform.Rotation.Z * Math.PI / 180.0) : 0f;
+        ring.Add(pivot.X); ring.Add(pivot.Y); ring.Add(pivot.Z);
+        ring.Add(pivot.X + MathF.Cos(rz) * radius); ring.Add(pivot.Y + MathF.Sin(rz) * radius); ring.Add(pivot.Z);
+
+        _wireShader.Use();
+        _wireShader.SetMatrix4("uMVP", view * proj);
+        g.Disable(EnableCap.DepthTest);
+        g.Disable(EnableCap.CullFace);
+        g.BindVertexArray(_colliderVao);
+        g.BindBuffer(BufferTargetARB.ArrayBuffer, _colliderVbo);
+        bool hot = _rotate2D && _isDragging;
+        g.LineWidth(hot ? 4f : 2.5f);
+        if (hot) DrawColliderLineBatch(g, ring, 1f, 1f, 0.3f, 1f);
+        else DrawColliderLineBatch(g, ring, 0.3f, 0.6f, 1f, 1f);
+        g.BindVertexArray(0);
+    }
+    #endregion
+
+    #region Tilemap painting
+    TilemapStroke? _tileStroke;
+    Tilemap? _tileHoverMap;
+    (int x, int y) _tileHoverCell;
+    bool _tileHoverValid;
+    (int x, int y) _tileStrokeLastCell;
+    (int x, int y) _tileBoxStart;
+    bool _tileBoxActive;
+    bool _tileStrokeErase;
+    readonly List<float> _tileBoundsLines = new();
+    readonly List<float> _tileGridLines = new();
+    readonly List<float> _tileHoverLines = new();
+
+    bool TryTileCellAt(Point screen, Tilemap tm, out (int x, int y) cell)
+    {
+        cell = default;
+        var (view, proj) = GetViewProj(Bounds.Size);
+        Picking.BuildPickRay(screen, view, proj, Bounds.Size, out var ro, out var rd);
+        var p = tm.Transform.Position;
+        var planePt = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+        if (!Picking.RayIntersectPlane(ro, rd, SN.Vector3.UnitZ, planePt, out var hit)
+            && !Picking.RayIntersectPlane(ro, rd, -SN.Vector3.UnitZ, planePt, out hit))
+            return false;
+        cell = tm.WorldToGrid(hit.X, hit.Y);
+        return true;
+    }
+
+    /// <summary>Refresh the hovered cell. Returns the active tilemap (or null when painting is off).</summary>
+    Tilemap? UpdateTilePaintHover(Point screen)
+    {
+        if (GameView.IsAnyViewPlaying || !TilemapPaintTool.TryGetActive(_selected, out var tm))
+        {
+            if (_tileHoverValid) { _tileHoverValid = false; RequestNextFrameRendering(); }
+            _tileHoverMap = null;
+            return null;
+        }
+        bool ok = TryTileCellAt(screen, tm, out var cell);
+        if (ok != _tileHoverValid || cell != _tileHoverCell || !ReferenceEquals(tm, _tileHoverMap))
+            RequestNextFrameRendering();
+        _tileHoverValid = ok;
+        _tileHoverCell = cell;
+        _tileHoverMap = tm;
+        return tm;
+    }
+
+    bool TryBeginTilePaint(PointerPressedEventArgs e, PointerPointProperties props)
+    {
+        if (!props.IsLeftButtonPressed || props.IsRightButtonPressed || props.IsMiddleButtonPressed) return false;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Alt)) return false;
+        var tm = UpdateTilePaintHover(_last);
+        if (tm == null) return false;
+
+        e.Pointer.Capture(this);
+        e.Handled = true;
+        if (!_tileHoverValid) return true;
+
+        var mode = TilemapPaintTool.Mode;
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        var cell = _tileHoverCell;
+        switch (mode)
+        {
+            case TilePaintMode.Picker:
+                if (tm.TryGetTile(cell.x, cell.y, out var picked))
+                {
+                    TilemapPaintTool.SelectedTileId = picked.TileId;
+                    TilemapPaintTool.PaintCollision = picked.HasCollision;
+                    TilemapPaintTool.Mode = TilePaintMode.Brush;
+                }
+                return true;
+            case TilePaintMode.Box:
+                _tileStrokeErase = shift || TilemapPaintTool.BoxErase;
+                _tileStroke = new TilemapStroke(tm, _tileStrokeErase ? "Erase Tile Box" : "Box Fill Tiles");
+                _tileBoxStart = cell;
+                _tileBoxActive = true;
+                RequestNextFrameRendering();
+                return true;
+            default:
+                _tileStrokeErase = mode == TilePaintMode.Eraser || shift;
+                _tileStroke = new TilemapStroke(tm, _tileStrokeErase ? "Erase Tiles" : "Paint Tiles");
+                _tileStrokeLastCell = cell;
+                ApplyTileBrush(cell.x, cell.y, cell.x, cell.y);
+                return true;
+        }
+    }
+
+    void ApplyTileBrush(int x0, int y0, int x1, int y1)
+    {
+        if (_tileStroke == null) return;
+        int before = _tileStroke.TouchedCellCount;
+        _tileStroke.Line(x0, y0, x1, y1, _tileStrokeErase ? -1 : TilemapPaintTool.SelectedTileId, TilemapPaintTool.PaintCollision);
+        if (_tileStroke.TouchedCellCount != before)
+            _tileStroke.Map.RebuildMesh();
+        RequestNextFrameRendering();
+    }
+
+    bool UpdateTilePaint(Point pos, PointerEventArgs e)
+    {
+        UpdateTilePaintHover(pos);
+        if (_tileStroke == null && !_tileBoxActive)
+        {
+            // Swallow left-drags that started on empty space while painting (no gizmo / selection).
+            return TilemapPaintTool.Mode != TilePaintMode.Off && e.Pointer.Captured == this
+                   && !_orbiting && !_panning && !_isDragging && _tileHoverMap != null
+                   && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed;
+        }
+        if (_tileHoverValid && !_tileBoxActive && _tileHoverCell != _tileStrokeLastCell)
+        {
+            ApplyTileBrush(_tileStrokeLastCell.x, _tileStrokeLastCell.y, _tileHoverCell.x, _tileHoverCell.y);
+            _tileStrokeLastCell = _tileHoverCell;
+        }
+        _last = pos;
+        e.Handled = true;
+        return true;
+    }
+
+    bool EndTilePaint(PointerReleasedEventArgs e)
+    {
+        bool wasPainting = _tileStroke != null || _tileBoxActive;
+        if (!wasPainting)
+        {
+            if (e.InitialPressMouseButton == Avalonia.Input.MouseButton.Left && _tileHoverMap != null
+                && TilemapPaintTool.Mode != TilePaintMode.Off && !_isDragging && !_orbiting && !_panning)
+            {
+                if (e.Pointer.Captured == this) e.Pointer.Capture(null);
+                e.Handled = true;
+                return true;
+            }
+            return false;
+        }
+
+        if (_tileBoxActive && _tileStroke != null && _tileHoverValid)
+        {
+            _tileStroke.Rect(_tileBoxStart.x, _tileBoxStart.y, _tileHoverCell.x, _tileHoverCell.y,
+                _tileStrokeErase ? -1 : TilemapPaintTool.SelectedTileId, TilemapPaintTool.PaintCollision);
+            _tileStroke.Map.RebuildMesh();
+        }
+        if (_tileStroke != null && !_tileStroke.Commit())
+            _tileStroke.Map.RebuildMesh();
+        _tileStroke = null;
+        _tileBoxActive = false;
+        RequestNextFrameRendering();
+        if (e.Pointer.Captured == this) e.Pointer.Capture(null);
+        e.Handled = true;
+        return true;
+    }
+
+    /// <summary>Commit whatever was painted so far (Esc / tool switch mid-stroke).</summary>
+    void CancelTileStroke()
+    {
+        if (_tileStroke != null) _tileStroke.Commit();
+        _tileStroke = null;
+        _tileBoxActive = false;
+    }
+
+    unsafe void RenderTilemapPaintOverlayGL(GL g, SN.Matrix4x4 view, SN.Matrix4x4 proj)
+    {
+        if (_wireShader == null || _colliderVao == 0) return;
+        if (GameView.IsAnyViewPlaying || !TilemapPaintTool.TryGetActive(_selected, out var tm)) return;
+
+        _tileBoundsLines.Clear(); _tileGridLines.Clear(); _tileHoverLines.Clear();
+        var p = tm.Transform.Position;
+        float ox = (float)p.X, oy = (float)p.Y, z = (float)p.Z + 0.002f;
+        float cs = tm.CellSize <= 0.001f ? 1f : tm.CellSize;
+
+        void Rect(List<float> l, float ax, float ay, float bx, float by)
+        {
+            l.Add(ax); l.Add(ay); l.Add(z); l.Add(bx); l.Add(ay); l.Add(z);
+            l.Add(bx); l.Add(ay); l.Add(z); l.Add(bx); l.Add(by); l.Add(z);
+            l.Add(bx); l.Add(by); l.Add(z); l.Add(ax); l.Add(by); l.Add(z);
+            l.Add(ax); l.Add(by); l.Add(z); l.Add(ax); l.Add(ay); l.Add(z);
+        }
+
+        float mapW = tm.Width * cs, mapH = tm.Height * cs;
+        Rect(_tileBoundsLines, ox, oy, ox + mapW, oy + mapH);
+        if (tm.Width <= 256 && tm.Height <= 256)
+        {
+            for (int x = 1; x < tm.Width; x++)
+            {
+                float wx = ox + x * cs;
+                _tileGridLines.Add(wx); _tileGridLines.Add(oy); _tileGridLines.Add(z);
+                _tileGridLines.Add(wx); _tileGridLines.Add(oy + mapH); _tileGridLines.Add(z);
+            }
+            for (int y = 1; y < tm.Height; y++)
+            {
+                float wy = oy + y * cs;
+                _tileGridLines.Add(ox); _tileGridLines.Add(wy); _tileGridLines.Add(z);
+                _tileGridLines.Add(ox + mapW); _tileGridLines.Add(wy); _tileGridLines.Add(z);
+            }
+        }
+
+        bool hoverInBounds = _tileHoverValid && ReferenceEquals(_tileHoverMap, tm) && tm.InBounds(_tileHoverCell.x, _tileHoverCell.y);
+        if (_tileBoxActive && _tileHoverValid
+            && TilemapEditOps.ClampRect(tm, _tileBoxStart.x, _tileBoxStart.y, _tileHoverCell.x, _tileHoverCell.y,
+                out int minX, out int minY, out int maxX, out int maxY))
+        {
+            Rect(_tileHoverLines, ox + minX * cs, oy + minY * cs, ox + (maxX + 1) * cs, oy + (maxY + 1) * cs);
+        }
+        else if (hoverInBounds)
+        {
+            float cx = ox + _tileHoverCell.x * cs, cy = oy + _tileHoverCell.y * cs;
+            Rect(_tileHoverLines, cx, cy, cx + cs, cy + cs);
+        }
+
+        _wireShader.Use();
+        _wireShader.SetMatrix4("uMVP", view * proj);
+        g.Disable(EnableCap.DepthTest);
+        g.Disable(EnableCap.CullFace);
+        g.Enable(EnableCap.Blend);
+        g.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        g.BindVertexArray(_colliderVao);
+        g.BindBuffer(BufferTargetARB.ArrayBuffer, _colliderVbo);
+        g.LineWidth(1f);
+        DrawColliderLineBatch(g, _tileGridLines, 1f, 1f, 1f, 0.12f);
+        g.LineWidth(1.5f);
+        DrawColliderLineBatch(g, _tileBoundsLines, 1f, 0.85f, 0.2f, 0.7f);
+        g.LineWidth(2.5f);
+        bool erase = _tileStroke != null ? _tileStrokeErase : TilemapPaintTool.Mode == TilePaintMode.Eraser;
+        if (erase) DrawColliderLineBatch(g, _tileHoverLines, 1f, 0.3f, 0.25f, 1f);
+        else DrawColliderLineBatch(g, _tileHoverLines, 0.3f, 1f, 0.5f, 1f);
+        g.BindVertexArray(0);
+        g.Disable(EnableCap.Blend);
     }
     #endregion
 
@@ -3219,6 +3794,13 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         double pixelsPerUnit = Math.Max(1e-4, Dist(pX1, pAnchor));
         float L = (float)(GizmoScreenLen / pixelsPerUnit);
         if (L < 1e-6f) return;
+
+        bool flat2D = Is2D && !_lookThroughCamera;
+        if (flat2D && Tool == ToolMode.Rotate)
+        {
+            RenderRotateRing2D(g, view, proj, pos, L);
+            return;
+        }
 
         float baseOff = 0.80f * L;   // where the arrow cone base starts
         float tipW    = 0.045f * L;  // arrow cone half-width
@@ -3277,14 +3859,17 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         _wireShader.SetVector4("uColor", yr, yg, yb, 1f);
         g.DrawArrays(PrimitiveType.Triangles, 12, 6);
 
-        // --- Z axis (Blue) ---
-        float zr = 0.2f, zg = 0.6f, zb = 1f;
-        if (_gizmoHot == Axis.Z) { zr = 1f; zg = 1f; zb = 0.3f; }
-        _wireShader.SetVector4("uColor", zr, zg, zb, 1f);
-        g.LineWidth(_gizmoHot == Axis.Z ? 5f : 3f);
-        g.DrawArrays(PrimitiveType.Lines, 4, 2);
-        _wireShader.SetVector4("uColor", zr, zg, zb, 1f);
-        g.DrawArrays(PrimitiveType.Triangles, 18, 6);
+        // --- Z axis (Blue) — points at the 2D camera, so it is hidden in 2D mode ---
+        if (!flat2D)
+        {
+            float zr = 0.2f, zg = 0.6f, zb = 1f;
+            if (_gizmoHot == Axis.Z) { zr = 1f; zg = 1f; zb = 0.3f; }
+            _wireShader.SetVector4("uColor", zr, zg, zb, 1f);
+            g.LineWidth(_gizmoHot == Axis.Z ? 5f : 3f);
+            g.DrawArrays(PrimitiveType.Lines, 4, 2);
+            _wireShader.SetVector4("uColor", zr, zg, zb, 1f);
+            g.DrawArrays(PrimitiveType.Triangles, 18, 6);
+        }
 
         g.BindVertexArray(0);
     }
@@ -3608,6 +4193,14 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             }
         }
 
+        foreach (var col2D in go.Behaviors.OfType<Collider2D>())
+        {
+            if (!col2D.Enabled) continue;
+            List<float> buf = _colLinesNormal;
+            if (col2D.IsTrigger) GetTriggerGizmoBuffers(go, out buf, out _);
+            ColliderGizmos.Collect2D(buf, col2D);
+        }
+
         foreach (var child in go.Children)
             GatherColliderLinesRecursive(child);
     }
@@ -3902,7 +4495,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         Axis bestAxis = Axis.None; double best = GizmoPickPixels;
         if (TryAxis(SN.Vector3.UnitX, out var dx) && dx <= best) { best = dx; bestAxis = Axis.X; }
         if (TryAxis(SN.Vector3.UnitY, out var dy) && dy <= best) { best = dy; bestAxis = Axis.Y; }
-        if (TryAxis(SN.Vector3.UnitZ, out var dz) && dz <= best) { best = dz; bestAxis = Axis.Z; }
+        if (!(Is2D && !_lookThroughCamera) && TryAxis(SN.Vector3.UnitZ, out var dz) && dz <= best) { best = dz; bestAxis = Axis.Z; }
         _gizmoHot = bestAxis; return bestAxis;
     }
 

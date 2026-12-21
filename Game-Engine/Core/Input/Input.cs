@@ -57,9 +57,7 @@ namespace Game_Engine.Core.Input
         // ------------ Internal state ------------
         static readonly HashSet<KeyCode> sHeldKeys = new HashSet<KeyCode>();
         static readonly HashSet<KeyCode> sDownKeys = new HashSet<KeyCode>();
-        static readonly Queue<char> sEditChars = new();
-        static int sEditBackspaces;
-        static int sEditDeletes;
+        static readonly List<FieldEdit> sFieldEdits = new();
         static readonly HashSet<KeyCode> sUpKeys = new HashSet<KeyCode>();
         static readonly HashSet<KeyCode> sHardwareHeld = new HashSet<KeyCode>();
 
@@ -246,7 +244,11 @@ namespace Game_Engine.Core.Input
         static int sLastFieldEditTick;
         static KeyCode sLastFieldEditKey;
 
-        public static void PushFieldEdit(KeyCode key, bool shift)
+        /// <summary>Queue a key for the focused field; Ctrl is read from the keyboard state.</summary>
+        public static void PushFieldEdit(KeyCode key, bool shift) => PushFieldEdit(key, shift, IsCtrlHeld());
+
+        /// <summary>Queue a key for the focused field with explicit modifiers (Ctrl+A/C/X/V, Shift+arrows, …).</summary>
+        public static void PushFieldEdit(KeyCode key, bool shift, bool ctrl)
         {
             // Window tunnel and the focused control can both see one key. Keep a single insert.
             int now = Environment.TickCount;
@@ -254,39 +256,112 @@ namespace Game_Engine.Core.Input
             sLastFieldEditTick = now;
             sLastFieldEditKey = key;
 
-            if (key == KeyCode.Backspace) { sEditBackspaces++; return; }
-            if (key == KeyCode.Delete) { sEditDeletes++; return; }
-            char? ch = FieldChar(key, shift);
-            if (ch.HasValue) sEditChars.Enqueue(ch.Value);
+            if (TryMapFieldEdit(key, shift, ctrl, out var edit))
+                sFieldEdits.Add(edit);
         }
+
+        /// <summary>Queue an edit directly (tests, on-screen keyboards).</summary>
+        public static void PushFieldEdit(FieldEdit edit) => sFieldEdits.Add(edit);
+
+        /// <summary>Translate a key press into a field edit. False for keys a text field ignores.</summary>
+        public static bool TryMapFieldEdit(KeyCode key, bool shift, bool ctrl, out FieldEdit edit)
+        {
+            edit = default;
+            FieldEditKind kind;
+            switch (key)
+            {
+                case KeyCode.Backspace: kind = FieldEditKind.Backspace; break;
+                case KeyCode.Delete: kind = shift && !ctrl ? FieldEditKind.Cut : FieldEditKind.Delete; break;
+                case KeyCode.LeftArrow: kind = FieldEditKind.Left; break;
+                case KeyCode.RightArrow: kind = FieldEditKind.Right; break;
+                case KeyCode.Home: kind = FieldEditKind.Home; break;
+                case KeyCode.End: kind = FieldEditKind.End; break;
+                case KeyCode.Insert:
+                    if (ctrl && !shift) kind = FieldEditKind.Copy;
+                    else if (shift && !ctrl) kind = FieldEditKind.Paste;
+                    else return false;
+                    break;
+                default:
+                    if (ctrl)
+                    {
+                        switch (key)
+                        {
+                            case KeyCode.A: kind = FieldEditKind.SelectAll; break;
+                            case KeyCode.C: kind = FieldEditKind.Copy; break;
+                            case KeyCode.X: kind = FieldEditKind.Cut; break;
+                            case KeyCode.V: kind = FieldEditKind.Paste; break;
+                            default: return false;
+                        }
+                        edit = new FieldEdit(kind, '\0', false, true);
+                        return true;
+                    }
+                    var ch = FieldChar(key, shift);
+                    if (!ch.HasValue) return false;
+                    edit = new FieldEdit(FieldEditKind.Char, ch.Value, shift, false);
+                    return true;
+            }
+            edit = new FieldEdit(kind, '\0', shift, ctrl);
+            return true;
+        }
+
+        public static bool TryDequeueFieldEdit(out FieldEdit edit)
+        {
+            if (sFieldEdits.Count == 0) { edit = default; return false; }
+            edit = sFieldEdits[0];
+            sFieldEdits.RemoveAt(0);
+            return true;
+        }
+
+        public static bool HasFieldEdits => sFieldEdits.Count > 0;
 
         public static bool TryDequeueFieldChar(out char ch)
         {
-            if (sEditChars.Count == 0) { ch = '\0'; return false; }
-            ch = sEditChars.Dequeue();
+            int i = sFieldEdits.FindIndex(e => e.Kind == FieldEditKind.Char);
+            if (i < 0) { ch = '\0'; return false; }
+            ch = sFieldEdits[i].Char;
+            sFieldEdits.RemoveAt(i);
             return true;
         }
 
-        public static bool ConsumeFieldBackspace()
-        {
-            if (sEditBackspaces <= 0) return false;
-            sEditBackspaces--;
-            return true;
-        }
+        public static bool ConsumeFieldBackspace() => RemoveFirstEdit(FieldEditKind.Backspace);
 
-        public static bool ConsumeFieldDelete()
+        public static bool ConsumeFieldDelete() => RemoveFirstEdit(FieldEditKind.Delete);
+
+        static bool RemoveFirstEdit(FieldEditKind kind)
         {
-            if (sEditDeletes <= 0) return false;
-            sEditDeletes--;
+            int i = sFieldEdits.FindIndex(e => e.Kind == kind);
+            if (i < 0) return false;
+            sFieldEdits.RemoveAt(i);
             return true;
         }
 
         /// <summary>Drop queued typing when no field is focused (stale keys must not insert later).</summary>
         public static void DiscardFieldEdits()
         {
-            sEditChars.Clear();
-            sEditBackspaces = 0;
-            sEditDeletes = 0;
+            sFieldEdits.Clear();
+        }
+
+        /// <summary>Ctrl (either side) from the OS on Windows, else from fed key state.</summary>
+        public static bool IsCtrlHeld()
+        {
+#if !XBOX_UWP
+            if (OperatingSystem.IsWindows())
+            {
+                try { return (GetAsyncKeyState(0x11) & 0x8000) != 0; }
+                catch { }
+            }
+#endif
+            return sHeldKeys.Contains(KeyCode.LeftCtrl) || sHeldKeys.Contains(KeyCode.RightCtrl);
+        }
+
+        /// <summary>Character a key types on a US layout, or null for non-printing keys.</summary>
+        public static char? FieldCharFor(KeyCode key, bool shift) => FieldChar(key, shift);
+
+        /// <summary>Copy the keys that went down this frame into <paramref name="into"/>.</summary>
+        public static void GetKeysDownThisFrame(List<KeyCode> into)
+        {
+            into.Clear();
+            into.AddRange(sDownKeys);
         }
 
         static char? FieldChar(KeyCode key, bool shift)
@@ -297,15 +372,29 @@ namespace Game_Engine.Core.Input
                 return (char)((shift ? 'A' : 'a') + i);
             }
             if (key >= KeyCode.D0 && key <= KeyCode.D9)
-                return (char)('0' + (key - KeyCode.D0));
+                return shift ? ")!@#$%^&*("[key - KeyCode.D0] : (char)('0' + (key - KeyCode.D0));
             if (key >= KeyCode.NumPad0 && key <= KeyCode.NumPad9)
                 return (char)('0' + (key - KeyCode.NumPad0));
             return key switch
             {
                 KeyCode.Space => ' ',
-                KeyCode.OemPeriod or KeyCode.Decimal => '.',
-                KeyCode.OemComma => ',',
-                KeyCode.OemMinus or KeyCode.Subtract => shift ? '_' : '-',
+                KeyCode.OemPeriod => shift ? '>' : '.',
+                KeyCode.Decimal => '.',
+                KeyCode.OemComma => shift ? '<' : ',',
+                KeyCode.OemMinus => shift ? '_' : '-',
+                KeyCode.Subtract => '-',
+                KeyCode.Add => '+',
+                KeyCode.Multiply => '*',
+                KeyCode.Divide => '/',
+                KeyCode.OemPlus => shift ? '+' : '=',
+                KeyCode.OemSemicolon => shift ? ':' : ';',
+                KeyCode.OemQuestion => shift ? '?' : '/',
+                KeyCode.OemTilde => shift ? '~' : '`',
+                KeyCode.OemOpenBrackets => shift ? '{' : '[',
+                KeyCode.OemCloseBrackets => shift ? '}' : ']',
+                KeyCode.OemPipe => shift ? '|' : '\\',
+                KeyCode.OemQuotes => shift ? '"' : '\'',
+                KeyCode.OemBackslash => shift ? '>' : '<',
                 _ => null
             };
         }

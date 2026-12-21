@@ -31,7 +31,7 @@ namespace Game_Engine.Core
     }
 
     /// Base class for attachable scripts/components
-    public abstract class Behavior : ObservableObject
+    public abstract partial class Behavior : ObservableObject
     {
         // -- Persisted flags ---------------------------------------------------------
         [Persist] bool _enabled = true;
@@ -54,6 +54,7 @@ namespace Game_Engine.Core
                     }
                     else
                     {
+                        StopAllCoroutinesAndInvokes();
                         SafeCall(OnDisable, nameof(OnDisable));
                         if (LogLifecycle) LogDebug("Disabled");
                     }
@@ -162,6 +163,7 @@ namespace Game_Engine.Core
         {
             if (_destroyed) return;
             _destroyed = true;
+            StopAllCoroutinesAndInvokes();
             // Ensure OnDisable runs before OnDestroy so that components
             // can clean up static registries (e.g., PostProcessVolume._volumes).
             if (_enabled)
@@ -214,6 +216,33 @@ namespace Game_Engine.Core
 
         /// <summary>Called when the overlap with a trigger ends.</summary>
         public virtual void OnTriggerExit(Collider? other) { }
+
+        /// <summary>3D: first fixed step a <see cref="Rigidbody"/> touches something. Sent to both GameObjects; <see cref="Collision.collider"/> is null for terrain/ground.</summary>
+        public virtual void OnCollisionEnter(Collision collision) { }
+
+        /// <summary>3D: each fixed step the contact continues.</summary>
+        public virtual void OnCollisionStay(Collision collision) { }
+
+        /// <summary>3D: contact ended (separated, or a side was disabled/destroyed).</summary>
+        public virtual void OnCollisionExit(Collision collision) { }
+
+        /// <summary>2D: a collider started overlapping a <see cref="Collider2D.IsTrigger"/> collider (sent to both GameObjects).</summary>
+        public virtual void OnTriggerEnter2D(Collider2D other) { }
+
+        /// <summary>2D: each <see cref="Physics.Physics2D.Step"/> while the trigger overlap continues.</summary>
+        public virtual void OnTriggerStay2D(Collider2D other) { }
+
+        /// <summary>2D: trigger overlap ended (separated, or a side was disabled/destroyed).</summary>
+        public virtual void OnTriggerExit2D(Collider2D other) { }
+
+        /// <summary>2D: first step a <see cref="Rigidbody2D"/> touches a solid collider or tilemap tile. <see cref="Collision2D.collider"/> is null for tiles.</summary>
+        public virtual void OnCollisionEnter2D(Collision2D collision) { }
+
+        /// <summary>2D: each step the contact continues.</summary>
+        public virtual void OnCollisionStay2D(Collision2D collision) { }
+
+        /// <summary>2D: contact ended (separated, or a side was disabled/destroyed).</summary>
+        public virtual void OnCollisionExit2D(Collision2D collision) { }
 
         // -------- Runtime helper you can call explicitly ----------------------
         public void EnsureDependenciesNow(bool notify = true)

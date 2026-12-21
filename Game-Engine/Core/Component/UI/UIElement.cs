@@ -23,6 +23,10 @@ namespace Game_Engine.Core.Component.UI
         public Texture2D? Texture;
         // True if this quad uses an SDF text shader
         public bool IsSDF;
+        /// <summary>Horizontal shear (dx per unit of y) for fake italics. Each vertex moves by (y - SkewOriginY) * SkewX.</summary>
+        public float SkewX;
+        /// <summary>Canvas y where <see cref="SkewX"/> leaves vertices in place (usually the text baseline).</summary>
+        public float SkewOriginY;
     }
 
     /// <summary>Draw data returned by a UIElement for the CanvasRenderer to batch.</summary>

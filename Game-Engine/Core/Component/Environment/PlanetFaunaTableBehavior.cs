@@ -1619,7 +1619,13 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                     {
                         PlayOnAwake = anim.PlayOnAwake,
                         Speed = anim.Speed,
-                        DefaultStateName = anim.DefaultStateName
+                        DefaultStateName = anim.DefaultStateName,
+                        ApplyRootMotion = anim.ApplyRootMotion,
+                        RootBoneName = anim.RootBoneName,
+                        RootMotionScale = anim.RootMotionScale,
+                        RootMotionIncludeY = anim.RootMotionIncludeY,
+                        LayersJson = anim.LayersJson,
+                        ParametersJson = anim.ParametersJson
                     };
                     foreach (var s in anim.StateList)
                     {
@@ -1630,7 +1636,9 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                             BoneClipPath = s.BoneClipPath,
                             Speed = s.Speed,
                             EditorX = s.EditorX,
-                            EditorY = s.EditorY
+                            EditorY = s.EditorY,
+                            Layer = s.Layer,
+                            BlendTree = s.BlendTree
                         });
                     }
                     foreach (var t in anim.TransitionList)
@@ -1644,7 +1652,10 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                             BoolCondition = t.BoolCondition,
                             TransitionDuration = t.TransitionDuration,
                             HasExitTime = t.HasExitTime,
-                            ExitTime = t.ExitTime
+                            ExitTime = t.ExitTime,
+                            Version = t.Version,
+                            Layer = t.Layer,
+                            Conditions = t.Conditions == null ? null : new List<Animator.AnimConditionDTO>(t.Conditions)
                         });
                     }
                     made = animator;

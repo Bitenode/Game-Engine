@@ -48,12 +48,16 @@ uniform int       uHasEmissiveTex;
 uniform vec3      uEmissiveColor;
 uniform float     uEmissiveIntensity;
 
+// MeshRenderer.ReceiveShadows == false (default 0 = receive)
+uniform int       uNoReceiveShadows;
+
 // MRT outputs
 layout(location = 0) out vec4 gAlbedoMetallic;    // RT0: Albedo.rgb + Metallic
 layout(location = 1) out vec4 gNormalRoughness;   // RT1: Normal.xyz + Roughness
-layout(location = 2) out vec4 gEmissiveAO;        // RT2: Emissive.rgb + AO
+layout(location = 2) out vec4 gEmissiveAO;        // RT2: Emissive.rgb + AO|ReceiveShadows (see PackAoReceiveShadows)
 
 #include "Common/NormalMapping.glsl"
+#include "Common/Shadows.glsl"
 
 void main()
 {
@@ -127,5 +131,5 @@ void main()
     // Write to G-buffer MRT
     gAlbedoMetallic  = vec4(albedo.rgb, metallic);
     gNormalRoughness = vec4(N * 0.5 + 0.5, roughness);  // encode normal to [0,1]
-    gEmissiveAO      = vec4(emissive, aoFactor);
+    gEmissiveAO      = vec4(emissive, PackAoReceiveShadows(aoFactor, uNoReceiveShadows == 0));
 }

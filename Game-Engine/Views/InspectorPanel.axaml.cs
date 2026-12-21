@@ -122,6 +122,12 @@ public partial class InspectorPanel : UserControl
         TryAppendUICustomInspector(panel, b);
         foreach (var p in InspectableProps(b))
         {
+            if (typeof(Game_Engine.Core.Events.EngineEvent).IsAssignableFrom(p.PropertyType))
+            {
+                panel.Children.Add(EngineEventEditor.Build(b, p));
+                continue;
+            }
+
             // Path editors include their own label + drop zone — don't double-label.
             if (p.PropertyType == typeof(string) &&
                 (p.GetCustomAttribute<AssetPathAttribute>() != null ||
@@ -1141,8 +1147,8 @@ public partial class InspectorPanel : UserControl
         win.Show(OwnerWindow);
     }
 
-    /// <summary>Build the inspector for multiple selected GameObjects, each with a separator between them.</summary>
-    void BuildMultiUI(List<GameObject> objects)
+    /// <summary>Stacked multi-selection view: one full inspector per object (see <c>InspectorPanel.MultiEdit.cs</c> for shared editing).</summary>
+    void BuildMultiUIStacked(List<GameObject> objects)
     {
         Host.Children.Clear();
         RememberBuiltSelection();
@@ -1241,6 +1247,9 @@ public partial class InspectorPanel : UserControl
     private void OnAssetSelected(string absPath)
     {
         var ext = Path.GetExtension(absPath);
+        if (TryBuildDataOrLocalizationInspector(absPath))
+            return;
+
         if (ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase))
         {
             BuildPrefabAssetInspector(absPath);
@@ -1435,6 +1444,8 @@ public partial class InspectorPanel : UserControl
                 VerticalAlignment = VerticalAlignment.Center
             };
         }
+
+        TextureImportInspector.Build(panel, absPath);
 
         static Control TextureLabeledRo(string label, string value)
         {
@@ -6371,6 +6382,12 @@ public partial class InspectorPanel : UserControl
     Control PropertyEditor(object target, PropertyInfo p)
     {
         var t = p.PropertyType;
+
+        if (typeof(Game_Engine.Core.Events.EngineEvent).IsAssignableFrom(t))
+            return EngineEventEditor.Build(target, p);
+
+        if (typeof(Game_Engine.Core.Data.DataAsset).IsAssignableFrom(t))
+            return DataAssetFieldEditor(target, p);
 
         if (t == typeof(string) && p.GetCustomAttribute<AssetPathAttribute>() is { } assetPath)
             return PathRow(target, p, AssetPathEditor.FromAttribute(assetPath, p.Name));

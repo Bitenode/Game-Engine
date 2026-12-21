@@ -216,6 +216,8 @@ public sealed class ResourceCache : IDisposable
         _globalVersion++;
         FlushRequested = false;
         _skipBcnCompress.Clear();
+        // Scene reloads also pick up sidecars edited outside the editor.
+        TextureImportSettings.ClearCache();
     }
 
     /// <summary>
@@ -358,12 +360,15 @@ public sealed class ResourceCache : IDisposable
             && !_skipBcnCompress.Contains((tex, usage)))
         {
             var ckey = new TexBindKey(tex, usage, true);
-            if (_textures.TryGetValue(ckey, out var cachedC))
+            var cachedC = GetCachedWithCurrentImport(ckey, tex, materialSlot);
+            if (cachedC != null)
                 return cachedC;
 
             long compressedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            int compressedRevision = TextureImportSettings.Revision;
             if (TryCreateCompressedTexture(tex, materialSlot, out var gpuC, out bool skipBcn) && gpuC != null)
             {
+                gpuC.ImportRevision = compressedRevision;
                 _textures[ckey] = gpuC;
                 FrameProfile.CountTextureUpload(System.Diagnostics.Stopwatch.GetTimestamp() - compressedAt);
                 return gpuC;
@@ -373,24 +378,89 @@ public sealed class ResourceCache : IDisposable
         }
 
         var key = new TexBindKey(tex, usage, false);
-        if (_textures.TryGetValue(key, out var gpuTex))
+        var gpuTex = GetCachedWithCurrentImport(key, tex, materialSlot);
+        if (gpuTex != null)
             return gpuTex;
 
         long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        int importRevision = TextureImportSettings.Revision;
+        var import = ResolveImport(tex, materialSlot);
         gpuTex = new GPUTexture(_gl);
 #if XBOX_UWP
         // Mip chains average punch-through alpha toward grey. Leaf and grass cards then
         // keep a solid rectangle instead of discarding the backdrop.
-        if (MaterialUtil.TextureHasMeaningfulAlpha(tex))
+        if (import != null)
+            gpuTex.Upload(tex, import);
+        else if (MaterialUtil.TextureHasMeaningfulAlpha(tex))
             gpuTex.UploadLinearClampNoMip(tex);
         else
             gpuTex.Upload(tex);
 #else
-        gpuTex.Upload(tex);
+        gpuTex.Upload(tex, import);
 #endif
+        gpuTex.ImportRevision = importRevision;
         _textures[key] = gpuTex;
         FrameProfile.CountTextureUpload(System.Diagnostics.Stopwatch.GetTimestamp() - startedAt);
         return gpuTex;
+    }
+
+    /// <summary>Import settings for an image: its <c>.import.json</c> sidecar, sprite defaults, or null (engine defaults).</summary>
+    static TextureImportSettings? ResolveImport(Texture2D tex, MaterialTexture? slot)
+    {
+        var path = tex.SourcePath;
+        if (string.IsNullOrEmpty(path) && slot != null)
+            path = TextureBcCompression.ResolveAbsoluteImagePath(slot.SourcePath);
+        return TextureImportSettings.Resolve(path);
+    }
+
+    /// <summary>
+    /// Cached texture for <paramref name="key"/>, or null when missing. A texture whose import settings changed
+    /// since upload is disposed and dropped so the caller re-uploads it.
+    /// </summary>
+    GPUTexture? GetCachedWithCurrentImport(TexBindKey key, Texture2D tex, MaterialTexture? slot)
+    {
+        if (!_textures.TryGetValue(key, out var gpu))
+            return null;
+        int revision = TextureImportSettings.Revision;
+        if (gpu.ImportRevision == revision)
+            return gpu;
+        if (Equals(ResolveImport(tex, slot), gpu.ImportSettings))
+        {
+            gpu.ImportRevision = revision;
+            return gpu;
+        }
+        gpu.Dispose();
+        _textures.Remove(key);
+        return null;
+    }
+
+    /// <summary>
+    /// Drop every cached upload of the image at <paramref name="imagePath"/> so the next bind re-uploads it.
+    /// Other GL contexts notice through <see cref="TextureImportSettings.Revision"/>.
+    /// </summary>
+    public void InvalidateTexture(string imagePath)
+    {
+        TextureImportSettings.Invalidate(imagePath);
+        string full = FullPathOrSelf(imagePath);
+        List<TexBindKey>? drop = null;
+        foreach (var kv in _textures)
+        {
+            var src = kv.Key.Tex.SourcePath;
+            if (src != null && string.Equals(FullPathOrSelf(src), full, StringComparison.OrdinalIgnoreCase))
+                (drop ??= new List<TexBindKey>()).Add(kv.Key);
+        }
+        if (drop == null) return;
+        foreach (var k in drop)
+        {
+            _textures[k].Dispose();
+            _textures.Remove(k);
+        }
+
+        static string FullPathOrSelf(string p)
+        {
+            try { return Path.GetFullPath(p); }
+            catch { return p; }
+        }
     }
 
     bool TryCreateCompressedTexture(Texture2D tex, MaterialTexture slot, out GPUTexture? gpu, out bool skipFutureCompressionAttempts)
@@ -447,7 +517,7 @@ public sealed class ResourceCache : IDisposable
         }
 
         gpu = new GPUTexture(_gl);
-        if (!gpu.TryUploadCompressedFromDds(dds, bcFmt, out bool stripSidecar))
+        if (!gpu.TryUploadCompressedFromDds(dds, bcFmt, out bool stripSidecar, ResolveImport(tex, slot)))
         {
             gpu.Dispose();
             gpu = null;

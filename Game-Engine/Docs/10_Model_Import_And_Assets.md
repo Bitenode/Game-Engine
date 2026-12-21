@@ -356,6 +356,13 @@ Procedural meshes support dynamic tessellation based on screen-space size:
 | `.biomegraph`    | Planet       | Biome graph for `PlanetTerrain`      |
 | `.blueprint`     | Scripting    | Visual Blueprint graph               |
 | `input.bindings.json` | Config  | Input axis and action bindings            |
+| `.asset`         | Data         | `DataAsset` JSON (`$type` + fields); ships in builds |
+| `.strings.csv` / `.strings.json` | Localization | String table (`key,en,fr,…`) |
+| `<image>.import.json` | Sidecar | Texture import settings (hidden in the Project panel; moves with the image) |
+| `ProjectSettings/AssetDatabase.json` | Config | File identity database used to detect moves made outside the editor |
+
+### Renames and moves
+Renaming or moving assets in the Project panel rewrites all references to them (scenes, prefabs, materials, data assets, other JSON, the open scene) and carries `.import.json` / `.meta` sidecars along, as one undo step. Moves made in Explorer are detected on project open or **Refresh** (name + size + content hash). When a missing path matches several same-named files, `AssetPathRemap` picks the candidate with the longest matching folder suffix and logs a warning listing all candidates. See [Editor Guide — Rename-safe asset references](02_Editor_Guide.md#rename-safe-asset-references).
 
 ---
 

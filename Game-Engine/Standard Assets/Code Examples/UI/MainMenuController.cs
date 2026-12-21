@@ -53,6 +53,46 @@ namespace Game_Engine.Core.Component.UI
         /// <summary>Send client-ready after the play scene loads (session handshake).</summary>
         [Persist] public bool SendReadyAfterJoin { get; set; } = true;
 
+        /// <summary>
+        /// Translate the menu labels through <see cref="Localization"/> (keys <c>menu.*</c> / <c>settings.*</c>,
+        /// sample table: Standard Assets/Localization/MainMenu.strings.csv). Labels keep their scene text when a key is missing.
+        /// </summary>
+        [Persist] public bool Localize { get; set; } = true;
+
+        /// <summary>Optional button that cycles <see cref="Localization.AvailableLanguages"/> (saved as the player's choice).</summary>
+        [Persist] public string LanguageButtonName { get; set; } = "Language Button";
+
+        /// <summary>Optional UIText showing the current language (key <c>menu.language</c>).</summary>
+        [Persist] public string LanguageLabelName { get; set; } = "Language Label";
+
+        /// <summary>Keyboard shortcut that cycles the language (also works without a language button).</summary>
+        [Persist] public KeyCode LanguageHotkey { get; set; } = KeyCode.L;
+
+        /// <summary>Scene object name → localization key for the stock Main Menu labels.</summary>
+        static readonly (string ObjectName, string Key)[] s_labelKeys =
+        {
+            ("Title Text", "menu.title"),
+            ("Play Label", "menu.play"),
+            ("Join Label", "menu.join"),
+            ("Lobby List", "menu.lobby_searching"),
+            ("Lobby Prev Label", "menu.prev"),
+            ("Lobby Next Label", "menu.next"),
+            ("Settings Label", "menu.settings"),
+            ("Quit Label", "menu.quit"),
+            ("Language Label", "menu.language"),
+            ("Settings Title", "settings.title"),
+            ("Master Volume Label", "settings.master_volume"),
+            ("SFX Volume Label", "settings.sfx_volume"),
+            ("Mouse Sensitivity Label", "settings.mouse_sensitivity"),
+            ("Fullscreen Label", "settings.fullscreen"),
+            ("VSync Label", "settings.vsync"),
+            ("Back Label", "settings.back"),
+        };
+
+        private readonly List<(UIText Text, string Key, string Original)> _localizedLabels = new List<(UIText, string, string)>();
+        private Action<string>? _onLanguageChanged;
+        private RectTransform? _languageBtnRT;
+
         private GameObject? _mainMenuGroup;
         private GameObject? _settingsPanel;
         private RectTransform? _settingsBtnRT;
@@ -96,6 +136,9 @@ namespace Game_Engine.Core.Component.UI
             _lobbyPrevRT = lobbyPrevGO?.Behaviors.OfType<RectTransform>().FirstOrDefault();
             _lobbyNextRT = lobbyNextGO?.Behaviors.OfType<RectTransform>().FirstOrDefault();
             _lobbyListText = lobbyListGO?.Behaviors.OfType<UIText>().FirstOrDefault();
+            _languageBtnRT = FindChild(root, LanguageButtonName)?.Behaviors.OfType<RectTransform>().FirstOrDefault();
+
+            SetupLocalization(root);
 
             _showingSettings = false;
             SetGroupVisible(_mainMenuGroup, true);
@@ -111,10 +154,53 @@ namespace Game_Engine.Core.Component.UI
 
         public override void OnDestroy()
         {
+            if (_onLanguageChanged != null)
+            {
+                Localization.LanguageChanged -= _onLanguageChanged;
+                _onLanguageChanged = null;
+            }
             _lan?.Dispose();
             _lan = null;
             base.OnDestroy();
         }
+
+        void SetupLocalization(GameObject root)
+        {
+            _localizedLabels.Clear();
+            if (!Localize) return;
+
+            foreach (var (objectName, key) in s_labelKeys)
+            {
+                var go = FindChild(root, objectName);
+                if (go == null) continue;
+                // A LocalizedText component on the label already does the job.
+                if (go.Behaviors.OfType<LocalizedText>().Any()) continue;
+                var text = go.Behaviors.OfType<UIText>().FirstOrDefault();
+                if (text != null) _localizedLabels.Add((text, key, text.Text ?? ""));
+            }
+
+            if (_onLanguageChanged == null)
+            {
+                _onLanguageChanged = _ => ApplyLocalization();
+                Localization.LanguageChanged += _onLanguageChanged;
+            }
+            ApplyLocalization();
+        }
+
+        void ApplyLocalization()
+        {
+            foreach (var (text, key, original) in _localizedLabels)
+                text.Text = Localization.Get(key, original);
+            if (_lan != null) RefreshLobbyList(force: true);
+        }
+
+        /// <summary>Switch to the next available language and remember it for the next launch.</summary>
+        public void CycleLanguage()
+        {
+            string lang = Localization.CycleLanguage();
+            Log.Info($"[MainMenuController] Language → {lang} ({Localization.GetDisplayName(lang)}).");
+        }
+
 
         public override void Update()
         {
@@ -128,6 +214,9 @@ namespace Game_Engine.Core.Component.UI
                     RefreshLobbyList(force: false);
                 }
             }
+
+            if (Localize && LanguageHotkey != KeyCode.None && Input.Input.GetKeyDown(LanguageHotkey))
+                CycleLanguage();
 
             if (_canvas == null) return;
 
@@ -145,6 +234,12 @@ namespace Game_Engine.Core.Component.UI
 
             var mousePos = Input.Input.MousePosition;
             var canvasPoint = new Vector2(mousePos.X / scale, (vp.Y - mousePos.Y) / scale);
+
+            if (_languageBtnRT != null && _languageBtnRT.ContainsScreenPoint(canvasPoint, in canvasRect))
+            {
+                CycleLanguage();
+                return;
+            }
 
             if (!_showingSettings)
             {
@@ -214,7 +309,7 @@ namespace Game_Engine.Core.Component.UI
             if (games.Count == 0)
             {
                 _lobbyIndex = 0;
-                _lobbyListText.Text = "LAN: (no games found)";
+                _lobbyListText.Text = Localize ? Localization.Get("menu.lobby_none", "LAN: (no games found)") : "LAN: (no games found)";
                 return;
             }
 
@@ -222,7 +317,11 @@ namespace Game_Engine.Core.Component.UI
             if (_lobbyIndex >= games.Count) _lobbyIndex = 0;
 
             var sb = new StringBuilder();
-            sb.AppendLine($"LAN lobbies ({games.Count}) — Join uses [*]:");
+            string header = Localize
+                ? Localization.Format("menu.lobby_header", games.Count)
+                : $"LAN lobbies ({games.Count}) — Join uses [*]:";
+            if (header == "menu.lobby_header") header = $"LAN lobbies ({games.Count}) — Join uses [*]:";
+            sb.AppendLine(header);
             for (int i = 0; i < games.Count; i++)
             {
                 var g = games[i];

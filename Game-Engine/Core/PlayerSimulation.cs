@@ -31,6 +31,7 @@ namespace Game_Engine.Core
             _playing = true;
             _needsWarm = true;
             Time.Reset();
+            CoroutineScheduler.Clear();
             NavMesh.EnsureBaked();
             _updateWatch.Restart();
             _fixedWatch.Restart();
@@ -88,7 +89,9 @@ namespace Game_Engine.Core
                 NetworkManager.Update();
             AudioManager.UpdateListenerTransform();
             SceneService.TickActiveBehaviors(Profiler.ScriptPhase.Update);
+            CoroutineScheduler.TickUpdate();
             SceneService.TickActiveBehaviors(Profiler.ScriptPhase.LateUpdate);
+            CoroutineScheduler.TickEndOfFrame();
             Profiler.PublishScriptCosts();
             Input.Input.EndFrame();
         }
@@ -114,6 +117,7 @@ namespace Game_Engine.Core
                 PhysicsCache.Tick();
                 Physics2D.Step((float)FixedDt);
                 SceneService.TickActiveBehaviors(Profiler.ScriptPhase.FixedUpdate);
+                CoroutineScheduler.TickFixed();
                 _fixedAccum -= FixedDt;
             }
         }

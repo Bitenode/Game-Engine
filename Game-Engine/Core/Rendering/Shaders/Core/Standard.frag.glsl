@@ -67,6 +67,7 @@ uniform int   uHasPlanetFill;
 uniform vec3  uPlanetCenter;
 uniform float uShadowBias;
 uniform vec3  uSunDir;          // direction FROM sun (for slope bias)
+uniform int   uNoReceiveShadows; // MeshRenderer.ReceiveShadows == false (default 0 = receive)
 uniform int   uIsVegetation;
 uniform float uSunIntensity;
 uniform float uWetness;
@@ -181,7 +182,7 @@ void main()
     vec3 lightCol = dot(uLightColor, uLightColor) < 0.001 ? vec3(1.0) : uLightColor;
 
     // Shadow — use geometric normal for bias to prevent normal-map shadow acne
-    float shadow = ShadowCalc(vShadowCoord, geoN);
+    float shadow = uNoReceiveShadows != 0 ? 1.0 : ShadowCalc(vShadowCoord, geoN);
 
     vec3 litAlbedo = albedo.rgb;
     vec3 color;

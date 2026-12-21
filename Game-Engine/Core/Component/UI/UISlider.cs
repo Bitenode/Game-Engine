@@ -2,6 +2,7 @@
 using System;
 using System.Numerics;
 using Avalonia.Media;
+using Game_Engine.Core.Events;
 
 namespace Game_Engine.Core.Component.UI
 {
@@ -34,15 +35,39 @@ namespace Game_Engine.Core.Component.UI
                     _value = clamped;
                     try { OnValueChanged?.Invoke(_value); }
                     catch (Exception ex) { Log.Error(ex, "UISlider.OnValueChanged"); }
+                    // Scene loads and edit-mode Inspector changes run before Start; don't fire wired calls then.
+                    if (_started)
+                    {
+                        _onValueChangedEvent.Owner = gameObject;
+                        _onValueChangedEvent.Invoke(_value);
+                    }
                 }
             }
         }
         private float _value = 0f;
+        private bool _started;
+
+        /// <summary>Inspector-wired listeners; Dynamic listeners receive the new value.</summary>
+        [Persist] public EngineEvent<float> OnValueChangedEvent
+        {
+            get => _onValueChangedEvent;
+            set => _onValueChangedEvent = value ?? new EngineEvent<float>();
+        }
+        private EngineEvent<float> _onValueChangedEvent = new();
+
+        /// <summary>Set the value (clamped) without raising <see cref="OnValueChanged"/> or <see cref="OnValueChangedEvent"/>.</summary>
+        public void SetValueWithoutNotify(float value) => _value = Math.Clamp(value, MinValue, MaxValue);
 
         public override void OnEnable()
         {
             base.OnEnable();
             Focusable = true;
+        }
+
+        public override void Start()
+        {
+            base.Start();
+            _started = true;
         }
 
         /// <summary>Whether to restrict value to whole numbers.</summary>

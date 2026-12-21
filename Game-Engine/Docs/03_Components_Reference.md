@@ -21,7 +21,7 @@ Components are assigned to categories using the `[ComponentCategory("Name")]` at
 | **Gameplay** | PlanetPlayerSpawner, PlanetTool | `Core/Component/Gameplay/` (PlanetTool ships in Standard Assets) |
 | **Navigation** | NavMeshAgent | `Core/Component/Navigation/` |
 | **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator, NetworkSyncVars | `Core/Component/Networking/` |
-| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap, BoxCollider2D, Rigidbody2D | `Core/Component/2D/` |
+| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap, BoxCollider2D, CircleCollider2D, Rigidbody2D | `Core/Component/2D/` |
 | **UI** | Canvas, RectTransform, UIElement, UIText, UIImage, UIButton, UIPanel, UISlider, UIToggle, UIInputField, UIProgressBar, UILayoutGroup, UIScrollView, UIDropdown | `Core/Component/UI/` |
 | **AI** | BehaviorTreeRunner | `Core/AI/` |
 | **Dialogue** | DialogueRunner | `Core/Dialogue/` |
@@ -95,7 +95,12 @@ Illuminates the scene. Supports directional, point, and spot light types.
 | `InnerAngle`   | `float`     | `25`           | Spot light inner cone angle (degrees)     |
 | `OuterAngle`   | `float`     | `35`           | Spot light outer cone angle (degrees)     |
 | `Color`        | `Color`     | `White`        | Light color tint                          |
-| `CastShadows`  | `bool`      | `true`         | Whether this light casts shadows          |
+| `CastShadows`  | `bool`      | `true`         | Whether this light casts shadows (main light: off skips the shadow pass) |
+| `ShadowResolution` | `int`   | `2048`         | Shadow map size per cascade, clamped to the project Quality Settings cap (256–4096) |
+| `CascadeCount` | `int`       | `4`            | CSM cascades (1–4, clamped to Quality Settings *Max cascades*) |
+| `CascadeSplitLambda` | `float` | —            | Cascade split blend: 0 = uniform, 1 = logarithmic |
+
+Only the **main light** (first enabled directional light, `Light.FindMainLight()`) owns shadow maps; its shadow fields take effect immediately and maps are rebuilt only when resolution or cascade count changes.
 
 **Static registry:** All enabled lights are tracked in `Light.AllLights` (initial capacity: 16).
 
@@ -140,7 +145,7 @@ Controls how a mesh is rendered. References materials and configures rendering s
 | `Wireframe`       | `bool`         | `false`  | Render as wireframe lines only            |
 | `LineWidth`       | `double`       | `1.0`    | Wireframe line width                       |
 | `CastShadows`     | `bool`         | `true`   | Whether this mesh casts shadows            |
-| `ReceiveShadows`  | `bool`         | `true`   | Whether this mesh receives shadows         |
+| `ReceiveShadows`  | `bool`         | `true`   | When off, shadow maps never darken this mesh (forward, deferred, custom surface shaders, instanced batches); it still casts if `CastShadows` is on |
 | `DoubleSided`     | `bool`         | `false`  | Disable backface culling (render both sides) |
 | `InvertFrontFace` | `bool`         | `false`  | Swap front/back face winding order        |
 
@@ -429,6 +434,7 @@ Physics body component with force/impulse integration, trigger events, collider 
 | `FreezePositionX` | `bool`  | `false` | Lock X translation |
 | `FreezePositionY` | `bool`  | `false` | Lock Y translation |
 | `FreezePositionZ` | `bool`  | `false` | Lock Z translation |
+| `CollisionDetection` | `CollisionDetectionMode` | `Discrete` | `Continuous` sweeps fast bodies so they don't tunnel through thin colliders |
 
 **Runtime state:**
 - `Velocity`, `AngularVelocity`
@@ -445,9 +451,10 @@ Physics body component with force/impulse integration, trigger events, collider 
 
 **Events:**
 - `OnTriggerEnter(Collider)`, `OnTriggerStay(Collider)`, `OnTriggerExit(Collider)`
-- `OnCollisionEnter(Collider, Vector3 normal)`
+- `CollisionEntered`, `CollisionStayed`, `CollisionExited` (`Action<Collision>`)
+- `OnCollisionEnter(Collider, Vector3 normal)` — **obsolete**; fires once per contact on enter (collider null for terrain)
 
-**Behavior callbacks:** Same as `CharacterController` — `TriggerDispatcher` invokes **`Behavior.OnTrigger*`** on both bodies involved, in addition to these **events**.
+**Behavior callbacks:** Same as `CharacterController` — `TriggerDispatcher` invokes **`Behavior.OnTrigger*`** on both bodies involved, in addition to these **events**. Collisions call **`Behavior.OnCollisionEnter/Stay/Exit(Collision)`** on both GameObjects with proper per-contact tracking. `Collision` has `collider` (null for terrain/planet/ground), `gameObject`, `rigidbody`, `point`, `normal`, `relativeVelocity`, `IsTerrain`. See [07 — 3D collision callbacks](07_Physics_And_Collision.md#3d-collision-callbacks-and-continuous-collision-detection).
 
 **Methods:**
 - `AddForce(force)`, `AddImpulse(impulse)`, `AddForceAtPosition(force, worldPoint)`
@@ -924,7 +931,27 @@ Skeletal animation state machine with bone-based animation support and GPU skinn
 | `Speed` | `float` | `1.0` | Global playback speed multiplier |
 | `DefaultStateName` | `string` | `""` | Name of the state to play on awake (often `Idle`) |
 | `StateList` | `List<AnimStateDTO>` | empty | Persisted states (name, clip paths, editor layout) |
-| `TransitionList` | `List<AnimTransitionDTO>` | empty | Persisted transitions between states |
+| `TransitionList` | `List<AnimTransitionDTO>` | empty | Persisted transitions between states (v2: layer + condition list) |
+| `ApplyRootMotion` | `bool` | `false` | Move the GameObject by the root bone's motion each frame; the root bone's X/Z offset is removed from the pose. Loop-safe. |
+| `RootBoneName` | `string` | `""` | Root-motion bone (empty = skeleton root) |
+| `RootMotionScale` / `RootMotionIncludeY` | `float` / `bool` | `1` / `false` | Scale the delta; also apply vertical motion |
+| `LayersJson` / `ParametersJson` | `string` | `""` | Persisted layers and parameter defaults (edit through the inspector) |
+
+`PlayOnAwake = false` holds playback until `Play` or `CrossFade` is called.
+
+**Parameters:** Float, Int, Bool, Trigger (with defaults). Script: `SetFloat/SetInt/SetBool/SetTrigger/ResetTrigger`, `AddParameter`, `GetParameter`.
+
+**States:** a clip (bone and/or property) or a **Blend Tree** (`AddBlendTreeState`):
+- *1D*: children at thresholds of one float parameter (linear between neighbours, clamped outside).
+- *2D Simple Directional / Freeform Directional / Freeform Cartesian*: children at 2D positions driven by two float parameters. Weights always sum to 1. All motions share one normalized time so cycles stay in step.
+
+**Transitions:** From (or *Any State*) → To, blend duration, optional exit time, and a list of conditions that must **all** pass: Float `Greater/Less`, Int `Equals/NotEquals/Greater/Less`, Bool `true/false`, `Trigger` (consumed when the transition fires). When both exit time and conditions are set, both are required. A transition with no conditions and no exit time never fires. Old single-condition scenes are migrated automatically (the first condition is still written to the old fields).
+
+**Layers:** each layer has its own state machine, a weight (0–1), a blend mode (*Override*, or *Additive*: adds the motion relative to its first frame) and an optional bone mask (comma-separated bone names, optionally including children). API: `AddLayer`, `RemoveLayer`, `SetLayerWeight`, `SetLayerMask`, `Play(state, fade, layer)`, `CrossFade(state, fade, layer)`, `GetCurrentStateName(layer)`.
+
+**Root motion:** translation only (rotation is not applied). `LastRootMotionDelta` exposes the last frame's delta.
+
+**Animation events:** clip events (property and bone clips) call a method by name on every enabled Behavior of the GameObject. Supported signatures: `void M()`, `M(string)`, `M(float)`, `M(int)`, `M(bool)`, `M(AnimationEvent)`. Events at time 0 fire on state entry. In a blend tree, events come from the highest-weight motion.
 
 Animation clips are imported automatically from 3D model files (FBX, DAE recommended; see [10 — Model Import](10_Model_Import_And_Assets.md)) and stored as `.boneanim` files. The `Animator` component is auto-created during model import when animations are detected.
 
@@ -1344,11 +1371,18 @@ Draws a 2D sprite on an XY quad through auto-added `MeshFilter` + `MeshRenderer`
 | `Opacity` | `float` | 1 | Alpha |
 | `Billboard` | `bool` | false | Yaw toward the main camera |
 
-`SpriteAnimator` (`[Require(SpriteRenderer)]`, category **2D**) advances UV frames from a spritesheet grid using `Time.deltaTime`. Inspector **Columns / Rows / TotalFrames**, named clips (persisted as `ClipsJson`), and SpriteRenderer atlas-slice controls set UV rects from columns×rows.
+`SpriteAnimator` (`[Require(SpriteRenderer)]`, category **2D**) advances UV frames from a spritesheet grid using `Time.deltaTime`. Inspector **Columns / Rows / TotalFrames**, named clips (persisted as `ClipsJson`), and SpriteRenderer atlas-slice controls set UV rects from columns×rows. **Apply atlas slice**, **Add / update clip** and **Remove clip** (pick a clip in the dropdown) are undoable with Ctrl+Z.
 
-## BoxCollider2D / Rigidbody2D
+Sprite and tilemap images default to **Point** filtering, **Clamp** and no mipmaps until you save texture import settings for that image (see [08 — Texture Import Settings](08_Materials_And_Textures.md#texture-import-settings)).
 
-XY-plane AABB collision stepped by `Physics2D` during FixedUpdate. Honors `Time` pause/timeScale and physics layers/matrix. Collides with other `BoxCollider2D`s and `Tilemap` cells flagged `HasCollision`.
+## BoxCollider2D / CircleCollider2D / Rigidbody2D
+
+XY-plane collision stepped by `Physics2D` during FixedUpdate. Honors `Time` pause/timeScale and physics layers/matrix. Collides with other `Collider2D`s and `Tilemap` cells flagged `HasCollision`.
+
+- `Collider2D` (base): `OffsetX`, `OffsetY`, `IsTrigger`.
+- `BoxCollider2D`: `SizeX`, `SizeY`. `CircleCollider2D`: `Radius`.
+- `Rigidbody2D`: `GravityScale`, `UseGravity`, `IsKinematic`, `Drag`, `Mass`, `CollisionLayerMask`; runtime `Velocity`/`VelocityX`/`VelocityY`, `AddForce`, `AddImpulse`, `IsGrounded`, `IsTouchingCeiling`, `IsTouchingWall`. Adds a `BoxCollider2D` only when the object has no `Collider2D`.
+- Callbacks: `OnCollisionEnter2D/Stay2D/Exit2D(Collision2D)`, `OnTriggerEnter2D/Stay2D/Exit2D(Collider2D)`. Queries: `Physics2D.Raycast`, `RaycastAll`, `OverlapBox`, `OverlapCircle`. See [07 — 2D physics](07_Physics_And_Collision.md#2d-physics-xy-plane).
 
 ---
 
@@ -1409,6 +1443,7 @@ XY-plane AABB collision stepped by `Physics2D` during FixedUpdate. Honors `Time`
 - **Flip and rotation** — per-tile sprite flipping and 90-degree rotation
 - **Combined mesh** — non-empty tiles rebuild one XY mesh on `MeshFilter` / `MeshRenderer`
 - **Scene persist** — tiles round-trip through the `TilesData` string
+- **Editor painting** — the Tilemap Inspector has a tile palette, Brush / Eraser / Box / Picker tools, a collision toggle, and undoable Clear / Fill All / Resize. See [02 — Tilemap painting](02_Editor_Guide.md#tilemap-painting). Helpers: `TryGetTile`, `InBounds`, batch `ApplyTiles`.
 
 ---
 
@@ -1893,6 +1928,13 @@ Renders text using a bitmap font atlas (BMFont `.fnt` format). Supports font siz
 | `Alignment` | `TextAnchor` | `Left` | Horizontal alignment (`Left`, `Center`, `Right`) |
 | `WordWrap` | `bool` | `true` | Wrap text to fit the rect width |
 | `LineSpacing` | `float` | `1.0` | Line spacing multiplier |
+| `RichText` | `bool` | `true` | Parse inline style tags |
+
+**Rich text:** `<b>`, `<i>`, `<color=#RGB|#RGBA|#RRGGBB|#RRGGBBAA|name>`, `<size=32>` / `<size=32px>` / `<size=150%>`. Tags nest; unknown or malformed tags are drawn as typed; an unclosed tag runs to the end of the text. Mixed sizes share a baseline; tabs count as 4 spaces.
+
+**Character set:** the auto-generated default font covers ASCII, Latin-1 Supplement, Latin Extended-A and common punctuation (… “ ” ‘ ’ – — € • ™). Any other character is added to the font atlas automatically the first time it is drawn (it shows `?` for one frame; the atlas grows up to 2048×8192). Pre-load characters with `DefaultFontGenerator.AddCharacters("ΩЖ…")`. Older ASCII-only generated fonts are upgraded in place; hand-made BMFont files are never modified. Xbox builds use the baked set only.
+
+**Measuring:** `uiText.GetPreferredSize(maxWidth)` or `UIText.MeasureText(font, text, size, richText, maxWidth)`.
 
 ---
 
@@ -1933,6 +1975,7 @@ Interactive button that responds to pointer events. Drives a sibling `UIImage` c
 
 **Events:**
 - `OnClick` — `Action` fired when the button is clicked
+- `OnClickEvent` — Inspector-wired `EngineEvent` (see [06 — Inspector-wired events](06_Scripting_And_Extensibility.md#inspector-wired-events-engineevent)). `UIToggle`, `UISlider`, `UIDropdown`, `UIInputField` and `TriggerVolume` have matching `...Event` lists.
 
 **Usage:**
 ```csharp
@@ -2032,7 +2075,26 @@ A text input box with cursor, selection, placeholder text, and keyboard input ha
 - `OnValueChanged` — `Action<string>` fired when the text changes
 - `OnEndEdit` — `Action<string>` fired when the user presses Enter
 
+- `OnValueChangedEvent` / `OnEndEditEvent` — Inspector-wired `EngineEvent<string>` lists (value-changed fires only after Start)
+
 **Keyboard Support:** Arrow keys, Home, End, Backspace, Delete, Escape (unfocus), Enter (submit)
+
+**Selection & clipboard:** Shift+Arrows, Shift+Home/End, Ctrl+Arrows (word jump), Ctrl+A, mouse drag, double-click (word), Shift+click (extend). Ctrl+Backspace/Ctrl+Delete delete a word. Ctrl+C / Ctrl+X / Ctrl+V (also Ctrl+Insert, Shift+Insert, Shift+Delete). Password fields display `•` and block copy/cut. Pasted text is filtered by `ContentType` and `CharacterLimit`. The text scrolls horizontally to keep the caret visible. Typed symbols follow a US layout (no IME/AltGr); mouse placement works on screen-space canvases.
+
+**Scripting:** `CaretPosition`, `Select(a, b)`, `SelectAll()`, `SelectedText`, `HasSelection`, `InsertText(s)`, `DeleteSelection()`, `Copy()`, `Cut()`, `Paste()`, `Blur()`. Custom hosts can redirect the clipboard with `ClipboardBridge.SetTextHandler` / `GetTextHandler` (headless/tests use an in-process buffer).
+
+---
+
+### LocalizedText
+
+Drives the sibling `UIText` from a localization string table and refreshes when `Localization.CurrentLanguage` changes. See [06 — Localization](06_Scripting_And_Extensibility.md#localization).
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `Key` | `string` | `""` | String-table key (e.g. `menu.play`) |
+| `Fallback` | `string` | `""` | Text used when the key is missing in every language |
+
+Text is only written when the key resolves or a fallback is set.
 
 ---
 

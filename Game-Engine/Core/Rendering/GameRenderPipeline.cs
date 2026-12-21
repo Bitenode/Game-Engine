@@ -71,8 +71,26 @@ public static class GameRenderPipeline
     }
 
     /// <summary>
-    /// Render directional 4-cascade CSM (when available on desktop) or fall back to single <see cref="ShadowMapGPU"/>
-    /// (for point lights or Xbox UWP).
+    /// True when the project quality allows shadows and the main light casts them. When false the
+    /// caller should pass no shadow map so receivers are fully lit.
+    /// </summary>
+    public static bool ShadowsActive(Light? mainLight)
+        => ProjectQualitySettings.Current.ShouldRenderShadows(mainLight ?? Light.FindMainLight());
+
+    /// <summary>Resize/rebuild the view's shadow maps to the main light's settings under the project cap.</summary>
+    public static void ApplyShadowSettings(ViewRenderResources res, Light? mainLight)
+    {
+        var q = ProjectQualitySettings.Current;
+        res.EnsureShadowConfig(
+            q.EffectiveShadowResolution(mainLight?.ShadowResolution ?? 2048),
+            q.EffectiveCascadeCount(mainLight?.CascadeCount ?? 4));
+    }
+
+    /// <summary>
+    /// Render directional CSM (when available on desktop) or fall back to single <see cref="ShadowMapGPU"/>
+    /// (for point lights or Xbox UWP). Resolution, cascade count and split lambda come from
+    /// <paramref name="light"/> (default: <see cref="Light.FindMainLight"/>) clamped by
+    /// <see cref="ProjectQualitySettings"/>; nothing is rendered when that light does not cast shadows.
     /// </summary>
     public static void RenderShadowMaps(
         GL g,
@@ -87,7 +105,8 @@ public static class GameRenderPipeline
         bool lightIsPoint,
         out GPUFramebuffer? shadowFbo,
         out SN.Matrix4x4 shadowVP,
-        out CascadedShadowMap? activeCsm)
+        out CascadedShadowMap? activeCsm,
+        Light? light = null)
     {
         shadowFbo = null;
         shadowVP = SN.Matrix4x4.Identity;
@@ -95,11 +114,49 @@ public static class GameRenderPipeline
 
         if (res.Depth == null || res.Cache == null) return;
 
+        light ??= Light.FindMainLight();
+        if (!ProjectQualitySettings.Current.ShouldRenderShadows(light)) return;
+        ApplyShadowSettings(res, light);
+        float splitLambda = ProjectQualitySettings.ClampSplitLambda(light?.CascadeSplitLambda ?? 0.75f);
+
+        res.GpuTimers?.Begin(GpuPass.Shadow);
+        try
+        {
+            RenderShadowMapsCore(g, res, restoreFb, viewportW, viewportH, in view, in proj, camPos,
+                sunShineDir, lightIsPoint, splitLambda, out shadowFbo, out shadowVP, out activeCsm);
+        }
+        finally
+        {
+            res.GpuTimers?.End();
+        }
+    }
+
+    static void RenderShadowMapsCore(
+        GL g,
+        ViewRenderResources res,
+        uint restoreFb,
+        int viewportW,
+        int viewportH,
+        in SN.Matrix4x4 view,
+        in SN.Matrix4x4 proj,
+        SN.Vector3 camPos,
+        SN.Vector3 sunShineDir,
+        bool lightIsPoint,
+        float splitLambda,
+        out GPUFramebuffer? shadowFbo,
+        out SN.Matrix4x4 shadowVP,
+        out CascadedShadowMap? activeCsm)
+    {
+        shadowFbo = null;
+        shadowVP = SN.Matrix4x4.Identity;
+        activeCsm = null;
+        if (res.Depth == null || res.Cache == null) return;
+
         if (!lightIsPoint && res.CascadedShadow != null)
         {
             ExtractNearFar(in proj, out float nearP, out float farP);
             int cascadeMask = res.CascadedShadow.NextStaggeredCascadeMask();
-            res.CascadedShadow.Update(sunShineDir, in view, in proj, nearP, farP, cascadeMask: cascadeMask);
+            res.CascadedShadow.Update(sunShineDir, in view, in proj, nearP, farP, splitLambda, cascadeMask);
             g.Enable(EnableCap.DepthTest);
             g.DepthFunc(DepthFunction.Less);
             SceneRenderer.RenderCascadedShadowPass(g, res.Depth, res.Cache, res.CascadedShadow, restoreFb, cascadeMask);
@@ -550,15 +607,19 @@ public static class GameRenderPipeline
 
     /// <summary>
     /// Shared Depth-of-Field + PostProcess (Depth/Height Fog, Bloom, Color Grading, Vignette, FXAA, Underwater)
-    /// presentation pass into <paramref name="targetFb"/>.
+    /// presentation pass into <paramref name="targetFb"/>. <paramref name="W"/>×<paramref name="H"/> is the scene
+    /// render size; <paramref name="presentW"/>×<paramref name="presentH"/> (when set) is the output size, so a
+    /// render-scaled scene is resampled to the viewport here.
     /// </summary>
     public static void RunPostProcessAndPresent(
         GL g, ViewRenderResources res, uint targetFb, int W, int H,
         in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos,
         GPUTexture? finalSceneTex, GPUTexture? sceneDepthTex,
         PostProcessSettings? postSettings, UnderwaterState? underwater, float time,
-        bool hdrInput = false)
+        bool hdrInput = false, int presentW = 0, int presentH = 0)
     {
+        int outW = presentW > 0 ? presentW : W;
+        int outH = presentH > 0 ? presentH : H;
         if (finalSceneTex == null || res.PostProcess == null || res.FsQuad == null)
             return;
 
@@ -592,7 +653,7 @@ public static class GameRenderPipeline
 
         // Final PostProcess / Blit -> target framebuffer
         g.BindFramebuffer(FramebufferTarget.Framebuffer, targetFb);
-        g.Viewport(0, 0, (uint)W, (uint)H);
+        g.Viewport(0, 0, (uint)outW, (uint)outH);
         g.Disable(EnableCap.DepthTest);
         g.ClearColor(0.12f, 0.12f, 0.15f, 1f);
         g.Clear(ClearBufferMask.ColorBufferBit);

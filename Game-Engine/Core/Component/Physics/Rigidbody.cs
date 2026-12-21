@@ -36,6 +36,12 @@ namespace Game_Engine.Core.Component
         /// <summary>Bitmask of scene layers this body collides with (see <see cref="GameObject.Layer"/>). <c>-1</c> = all layers.</summary>
         [Persist] public int CollisionLayerMask { get; set; } = -1;
 
+        /// <summary>
+        /// <see cref="CollisionDetectionMode.Continuous"/> sweeps the collider along its motion when it moves more than
+        /// half its smallest extent in one step and stops at the first box/capsule/mesh hit, so fast bodies do not tunnel.
+        /// </summary>
+        [Persist] public CollisionDetectionMode CollisionDetection { get; set; } = CollisionDetectionMode.Discrete;
+
         // ── Runtime state ──
         public SN.Vector3 Velocity { get; set; } = SN.Vector3.Zero;
         public SN.Vector3 AngularVelocity { get; set; } = SN.Vector3.Zero;
@@ -66,7 +72,30 @@ namespace Game_Engine.Core.Component
         public new event Action<Collider>? OnTriggerEnter;
         public new event Action<Collider>? OnTriggerStay;
         public new event Action<Collider>? OnTriggerExit;
-        public event Action<Collider, SN.Vector3>? OnCollisionEnter; // collider, contact normal
+
+        /// <summary>This body started touching something (fires once per contact). Behaviors also get <see cref="Behavior.OnCollisionEnter"/>.</summary>
+        public event Action<Collision>? CollisionEntered;
+        /// <summary>Each fixed step a contact continues.</summary>
+        public event Action<Collision>? CollisionStayed;
+        /// <summary>A contact ended (separated, or a side was disabled/destroyed).</summary>
+        public event Action<Collision>? CollisionExited;
+
+        /// <summary>Legacy (collider, normal) form. Fires once per contact on enter; collider is null for terrain/ground.</summary>
+        [Obsolete("Use CollisionEntered (Action<Collision>) or override Behavior.OnCollisionEnter(Collision).")]
+        public new event Action<Collider, SN.Vector3>? OnCollisionEnter;
+
+        // ── Contact tracking (Enter/Stay/Exit) ──
+        // Keyed by the other Collider, Terrain, PlanetTerrain, or s_groundKey for the Y=0 fallback plane.
+        private readonly Dictionary<object, Collision> _contactsCurrent = new();
+        private readonly Dictionary<object, Collision> _contactsPrevious = new();
+        private int _contactsGeneration;
+        static readonly object s_groundKey = new();
+        static int s_sceneGeneration;
+
+        static Rigidbody()
+        {
+            SceneService.SceneReplaced += () => s_sceneGeneration++;
+        }
 
         // ── Registry ──
         private static readonly List<Rigidbody> _all = new(64);
@@ -85,6 +114,7 @@ namespace Game_Engine.Core.Component
             _all.Remove(this);
             _playerMotorResolved = false;
             _playerMotor = null;
+            ExitAllContacts();
             base.OnDisable();
         }
 
@@ -130,7 +160,11 @@ namespace Game_Engine.Core.Component
 
         public override void FixedUpdate()
         {
-            if (IsKinematic) return;
+            if (IsKinematic)
+            {
+                if (_contactsPrevious.Count > 0) EndContactStep();
+                return;
+            }
 
             float dt = (float)Time.fixedDeltaTime;
             if (dt <= 0f) return;
@@ -202,6 +236,7 @@ namespace Game_Engine.Core.Component
                     _forceAccum = SN.Vector3.Zero;
                     _impulseAccum = SN.Vector3.Zero;
                     CheckTriggersOnly();
+                    EndContactStep();
                     return;
                 }
 
@@ -282,6 +317,12 @@ namespace Game_Engine.Core.Component
             if (FreezePositionY) newPos.Y = pos.Y;
             if (FreezePositionZ) newPos.Z = pos.Z;
 
+            // Velocity before any contact response, for Collision.relativeVelocity.
+            var preVelocity = Velocity;
+
+            if (CollisionDetection == CollisionDetectionMode.Continuous)
+                SweepContinuous(pos, ref newPos);
+
             // ── Ground collision ──
             IsGrounded = false;
             GroundNormal = LocalUp;
@@ -317,6 +358,7 @@ namespace Game_Engine.Core.Component
 
                         IsGrounded = true;
                         GroundNormal = n;
+                        RecordContact(planet, null, planet.gameObject, hit.Point, n, preVelocity, terrain: true);
                     }
                 }
                 else if (!densityHit && IsNearOuterHeightfield(planet, newPos, planetCenter, surfNorm, radialSlack: 1f))
@@ -332,10 +374,11 @@ namespace Game_Engine.Core.Component
                         newPos = planetCenter + surfNorm * (actualSurfaceR + halfHeight);
                         IsGrounded = true;
                         GroundNormal = surfNorm;
+                        RecordContact(planet, null, planet.gameObject, planetCenter + surfNorm * actualSurfaceR, surfNorm, preVelocity, terrain: true);
                     }
                 }
             }
-            else if (PhysicsCache.SampleTerrainHeight(newPos.X, newPos.Z, out float terrainY, out var terrainNormal))
+            else if (PhysicsCache.SampleTerrainHeight(newPos.X, newPos.Z, out float terrainY, out var terrainNormal, out var hitTerrain))
             {
                 float halfHeight = GetColliderHalfHeight();
                 float feetY = newPos.Y - halfHeight;
@@ -363,7 +406,8 @@ namespace Game_Engine.Core.Component
 
                     IsGrounded = true;
                     GroundNormal = terrainNormal;
-                    OnCollisionEnter?.Invoke(null!, terrainNormal);
+                    RecordContact((object?)hitTerrain ?? s_groundKey, null, hitTerrain?.gameObject,
+                        new SN.Vector3(newPos.X, terrainY, newPos.Z), terrainNormal, preVelocity, terrain: true);
                 }
             }
             else
@@ -383,6 +427,7 @@ namespace Game_Engine.Core.Component
                         Velocity = new SN.Vector3(Velocity.X, 0f, Velocity.Z);
 
                     IsGrounded = true;
+                    RecordContact(s_groundKey, null, null, new SN.Vector3(newPos.X, 0f, newPos.Z), SN.Vector3.UnitY, preVelocity, terrain: true);
 
                     if (MathF.Abs(Velocity.Y) < 0.1f)
                         Velocity = new SN.Vector3(Velocity.X, 0f, Velocity.Z);
@@ -419,6 +464,7 @@ namespace Game_Engine.Core.Component
                         if (ColliderQueries.TrySeparateCapsules(ba, bb, br, ta, tb, tr, out var push))
                         {
                             newPos += push;
+                            delta = newPos - pos;
                             float pushLen = push.Length();
                             if (pushLen > 1e-6f)
                             {
@@ -431,7 +477,7 @@ namespace Game_Engine.Core.Component
                                     IsGrounded = true;
                                     GroundNormal = normal;
                                 }
-                                OnCollisionEnter?.Invoke(other, normal);
+                                RecordContact(other, other, other.gameObject, newPos - normal * br, normal, preVelocity, terrain: false);
                             }
                         }
                         continue;
@@ -445,7 +491,10 @@ namespace Game_Engine.Core.Component
                     {
                         // Simple collision response: push out along smallest overlap axis
                         var overlap = ComputeOverlap(testMin, testMax, otherAABB.Min, otherAABB.Max);
+                        // Exactly touching faces give a zero push and no usable normal.
+                        if (overlap.LengthSquared() < 1e-12f) continue;
                         newPos += overlap;
+                        delta = newPos - pos;
 
                         // Reflect velocity along collision normal
                         var normal = SN.Vector3.Normalize(overlap);
@@ -460,7 +509,8 @@ namespace Game_Engine.Core.Component
                             GroundNormal = normal;
                         }
 
-                        OnCollisionEnter?.Invoke(other, normal);
+                        var contactPoint = SN.Vector3.Clamp(newPos, otherAABB.Min, otherAABB.Max);
+                        RecordContact(other, other, other.gameObject, contactPoint, normal, preVelocity, terrain: false);
                     }
                 }
 
@@ -531,7 +581,7 @@ namespace Game_Engine.Core.Component
                                     GroundNormal = triNorm;
                                 }
 
-                                OnCollisionEnter?.Invoke(mc, triNorm);
+                                RecordContact(mc, mc, mc.gameObject, projected, triNorm, preVelocity, terrain: false);
                             }
                         }
                     }
@@ -582,6 +632,8 @@ namespace Game_Engine.Core.Component
 
             // Apply new position
             Transform.Position = new Vector3((float)newPos.X, (float)newPos.Y, (float)newPos.Z);
+
+            EndContactStep();
 
             // Apply rotation
             if (!FreezeRotation && AngularVelocity.LengthSquared() > 0.0001f)
@@ -663,6 +715,179 @@ namespace Game_Engine.Core.Component
         {
             IsSleeping = false;
             _sleepTimer = 0f;
+        }
+
+        // ── Collision contacts ──
+
+        void RecordContact(object key, Collider? other, GameObject? otherGo, SN.Vector3 point, SN.Vector3 normal,
+            SN.Vector3 preVelocity, bool terrain)
+        {
+            if (_contactsCurrent.ContainsKey(key)) return;
+
+            Rigidbody? otherRb = terrain ? null : FindBody(otherGo);
+            if (otherRb != null && !ReferenceEquals(otherRb, this))
+            {
+                // Two simulated bodies: whichever saw the pair first reports it, so neither side gets doubled messages.
+                if (otherRb.TracksContactWith(gameObject)) return;
+            }
+            var otherVel = otherRb?.Velocity ?? SN.Vector3.Zero;
+            _contactsCurrent[key] = new Collision(other, otherGo, otherRb, point, normal, otherVel - preVelocity, terrain);
+        }
+
+        bool TracksContactWith(GameObject? go)
+        {
+            if (go == null || !IsActiveAndEnabled || IsKinematic) return false;
+            foreach (var c in _contactsPrevious.Values)
+                if (ReferenceEquals(c.gameObject, go)) return true;
+            return false;
+        }
+
+        static Rigidbody? FindBody(GameObject? go)
+        {
+            for (var cur = go; cur != null; cur = cur.Parent)
+            {
+                foreach (var b in cur.Behaviors)
+                    if (b is Rigidbody rb) return rb;
+            }
+            return null;
+        }
+
+        /// <summary>Diffs this step's contacts with the last step's and raises Enter/Stay/Exit.</summary>
+        void EndContactStep()
+        {
+            if (_contactsCurrent.Count == 0 && _contactsPrevious.Count == 0) return;
+
+            List<Collision>? exits = null;
+            foreach (var kv in _contactsPrevious)
+                if (!_contactsCurrent.ContainsKey(kv.Key)) (exits ??= new()).Add(kv.Value);
+
+            var current = new KeyValuePair<object, Collision>[_contactsCurrent.Count];
+            int n = 0;
+            foreach (var kv in _contactsCurrent) current[n++] = kv;
+            var entered = new bool[current.Length];
+            for (int i = 0; i < current.Length; i++)
+                entered[i] = !_contactsPrevious.ContainsKey(current[i].Key);
+
+            _contactsPrevious.Clear();
+            foreach (var kv in current) _contactsPrevious[kv.Key] = kv.Value;
+            _contactsCurrent.Clear();
+            _contactsGeneration = s_sceneGeneration;
+
+            if (exits != null)
+                foreach (var c in exits) DispatchContact(c, ContactPhase.Exit, requireActive: false);
+            for (int i = 0; i < current.Length; i++)
+            {
+                if (!IsActiveAndEnabled) break;
+                DispatchContact(current[i].Value, entered[i] ? ContactPhase.Enter : ContactPhase.Stay, requireActive: true);
+            }
+        }
+
+        /// <summary>Raises Exit for every live contact (disable/destroy). Skipped when the whole scene is being replaced.</summary>
+        void ExitAllContacts()
+        {
+            _contactsCurrent.Clear();
+            if (_contactsPrevious.Count == 0) return;
+            var exits = new List<Collision>(_contactsPrevious.Values);
+            _contactsPrevious.Clear();
+            if (_contactsGeneration != s_sceneGeneration) return;
+            foreach (var c in exits) DispatchContact(c, ContactPhase.Exit, requireActive: true);
+        }
+
+        void DispatchContact(Collision c, ContactPhase phase, bool requireActive)
+        {
+            try
+            {
+                switch (phase)
+                {
+                    case ContactPhase.Enter:
+                        CollisionEntered?.Invoke(c);
+#pragma warning disable CS0618
+                        OnCollisionEnter?.Invoke(c.collider!, c.normal);
+#pragma warning restore CS0618
+                        break;
+                    case ContactPhase.Stay: CollisionStayed?.Invoke(c); break;
+                    default: CollisionExited?.Invoke(c); break;
+                }
+            }
+            catch (Exception ex) { Log.Error(ex, $"Rigidbody.Collision{phase}"); }
+
+            if (gameObject != null)
+                TriggerDispatcher.DispatchCollision(gameObject, c, phase, requireActive);
+
+            var otherGo = c.gameObject;
+            if (otherGo != null && !ReferenceEquals(otherGo, gameObject) && !IsOwnedCollider(otherGo))
+            {
+                var mirrored = new Collision(GetComponent<Collider>(), gameObject, this, c.point, -c.normal, -c.relativeVelocity, isTerrain: false);
+                TriggerDispatcher.DispatchCollision(otherGo, mirrored, phase, requireActive);
+            }
+        }
+
+        /// <summary>
+        /// Continuous collision: when this step moves the collider more than half its smallest extent, sweep its AABB
+        /// against box/capsule colliders and a sphere against mesh colliders, and stop just inside the first hit so the
+        /// discrete pass below resolves the contact (normal, bounce, callbacks).
+        /// </summary>
+        void SweepContinuous(SN.Vector3 pos, ref SN.Vector3 newPos)
+        {
+            var myCollider = GetComponent<Collider>();
+            if (myCollider == null || gameObject == null) return;
+            var disp = newPos - pos;
+            float len = disp.Length();
+            if (len < 1e-6f) return;
+
+            var aabb = myCollider.GetWorldAABB();
+            var half = (aabb.Max - aabb.Min) * 0.5f;
+            float minExtent = 2f * MathF.Min(half.X, MathF.Min(half.Y, half.Z));
+            if (len <= MathF.Max(minExtent, 0.02f) * 0.5f) return;
+
+            var dir = disp / len;
+            var center = (aabb.Min + aabb.Max) * 0.5f;
+            float bestT = float.MaxValue;
+            var bestN = SN.Vector3.Zero;
+
+            for (int i = 0; i < PhysicsCache.NonMeshColliders.Count; i++)
+            {
+                var other = PhysicsCache.NonMeshColliders[i];
+                if (other is PlanetCollider || ReferenceEquals(other, myCollider) || !other.IsActiveAndEnabled) continue;
+                if (other.gameObject == gameObject || IsOwnedCollider(other.gameObject)) continue;
+                if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject.Layer, other.gameObject!.Layer)) continue;
+
+                var o = other.GetWorldAABB();
+                var emin = o.Min - half;
+                var emax = o.Max + half;
+                bool startsInside = center.X > emin.X && center.X < emax.X
+                                 && center.Y > emin.Y && center.Y < emax.Y
+                                 && center.Z > emin.Z && center.Z < emax.Z;
+                if (startsInside) continue;
+                if (GeometryQueries.RayAABB(center, dir, emin, emax, out float t, out var n) && t >= 0f && t <= len && t < bestT)
+                {
+                    bestT = t;
+                    bestN = n;
+                }
+            }
+
+            float sphereR = MathF.Max(GetColliderRadius(), 0.25f);
+            var sweepMin = SN.Vector3.Min(pos, newPos) - new SN.Vector3(sphereR);
+            var sweepMax = SN.Vector3.Max(pos, newPos) + new SN.Vector3(sphereR);
+            for (int i = 0; i < PhysicsCache.MeshColliders.Count; i++)
+            {
+                var mc = PhysicsCache.MeshColliders[i];
+                if (mc.gameObject == gameObject || IsOwnedCollider(mc.gameObject)) continue;
+                if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject.Layer, mc.gameObject!.Layer)) continue;
+                var mAabb = mc.GetWorldAABB();
+                if (!Overlaps(sweepMin, sweepMax, mAabb.Min, mAabb.Max)) continue;
+                if (ColliderQueries.SphereCast(mc, pos, dir, sphereR, len, out var hit) && hit.Distance >= 0f && hit.Distance < bestT)
+                {
+                    bestT = hit.Distance;
+                    bestN = hit.Normal;
+                }
+            }
+
+            if (bestT == float.MaxValue) return;
+            const float Penetrate = 1e-3f;
+            newPos = pos + dir * bestT;
+            if (bestN.LengthSquared() > 1e-8f)
+                newPos -= SN.Vector3.Normalize(bestN) * Penetrate;
         }
 
         bool IsOwnedCollider(GameObject? go)

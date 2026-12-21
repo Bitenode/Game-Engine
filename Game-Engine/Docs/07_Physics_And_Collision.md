@@ -514,7 +514,41 @@ See [Planet System](13_Planet_System.md) for height-cubemap crust, crust-band ca
 
 ## 2D physics (XY plane)
 
-`BoxCollider2D` and `Rigidbody2D` (Add Component → **2D**) are stepped by `Physics2D` in FixedUpdate. Collision uses world AABBs, `Tilemap` cells with `HasCollision`, GameObject layers 0–31, and the physics collision matrix. `Time.paused` / `timeScale` freeze or scale the step. The 2D Playground player uses gravity so it stands on the bottom collision row.
+`BoxCollider2D`, `CircleCollider2D` and `Rigidbody2D` (Add Component → **2D**) are stepped by `Physics2D` in FixedUpdate. Collision uses world AABBs/circles, `Tilemap` cells with `HasCollision`, GameObject layers 0–31, and the physics collision matrix. `Time.paused` / `timeScale` freeze or scale the step. The 2D Playground player uses gravity so it stands on the bottom collision row.
+
+- **Colliders:** `BoxCollider2D` (SizeX/SizeY) and `CircleCollider2D` (Radius, scaled by the larger of |scale.X|, |scale.Y|) both derive from `Collider2D` (OffsetX/OffsetY, IsTrigger; registry `Collider2D.All`). `BoxCollider2D.All` still lists boxes only. 2D colliders are axis-aligned (rotation ignored).
+- **`Rigidbody2D`:** GravityScale, UseGravity, IsKinematic, Drag, Mass, CollisionLayerMask; `Velocity` / `VelocityX/Y`; `AddForce(Vector2)` (continuous, F/m·dt) and `AddImpulse(Vector2)` (instant, J/m); `IsGrounded`, `IsTouchingCeiling`, `IsTouchingWall`, `Collider`. If the object has no `Collider2D`, a `BoxCollider2D` is added at play start.
+- **Pipeline:** each fixed step `Physics2D.Step` integrates (gravity, forces, impulses, drag) → moves and resolves each body against tilemaps then colliders (deepest tile overlap first, so boxes don't catch on seams) → detects trigger overlaps → raises Enter/Stay/Exit by diffing contact pairs with the previous step. Hitting a ceiling zeroes `VelocityY`; hitting a wall zeroes `VelocityX`.
+- **Callbacks** (sent to every Behavior on both GameObjects, once per pair): `OnCollisionEnter2D/Stay2D/Exit2D(Collision2D)` and `OnTriggerEnter2D/Stay2D/Exit2D(Collider2D)`. Exit also fires when a collider is disabled or destroyed; scene clear/load forgets pairs silently. Triggers fire for any collider (static or moving, trigger-vs-trigger included) overlapping an `IsTrigger` collider.
+- **`Collision2D`:** `collider` (null for tilemap tiles), `otherCollider` (the receiver's own), `gameObject`, `rigidbody`, `tilemap`, `IsTilemap`, `point`, `normal` (points toward the receiver), `relativeVelocity` (other − receiver).
+- **Queries:** `Physics2D.Raycast(origin, dir, distance, layerMask, QueryTriggerInteraction)` → `RaycastHit2D` (implicit `bool`; `collider`, `tilemap`, `gameObject`, `point`, `normal`, `distance`, `fraction`), `RaycastAll` (sorted), `OverlapBox[All|NonAlloc]`, `OverlapCircle[All|NonAlloc]`, `CheckBox` / `CheckCircle` (include tiles), `OverlapAabb`, `MoveAndSlide(Collider2D, delta, mask)`, `ResetContacts()`. Triggers are ignored unless you pass `QueryTriggerInteraction.Collide`.
+
+```csharp
+using Game_Engine.Core;
+using Game_Engine.Core.Component;
+using Game_Engine.Core.Physics;
+
+public class Coin2D : Behavior
+{
+    public override void OnTriggerEnter2D(Collider2D other) => LogInfo($"picked up by {other.gameObject?.Name}");
+    public override void OnCollisionEnter2D(Collision2D c) { if (c.IsTilemap) LogInfo("landed on tiles"); }
+    public override void FixedUpdate()
+    {
+        var hit = Physics2D.Raycast(new System.Numerics.Vector2((float)Transform.Position.X, (float)Transform.Position.Y),
+                                    new System.Numerics.Vector2(0, -1), 1.1f);
+        if (hit) LogInfo($"ground {hit.distance:0.00} below");
+    }
+}
+```
+
+Limitations: each body resolves with its first enabled `Collider2D`; tilemaps are never triggers; two dynamic bodies each push themselves out (no mass-based response).
+
+## 3D collision callbacks and continuous collision detection
+
+- Override `OnCollisionEnter/Stay/Exit(Collision collision)` on any Behavior on the Rigidbody's GameObject or on the object it hits (a mirrored copy is sent to the other side). **Enter** fires once per contact, **Stay** every fixed step while touching (not while the body sleeps), **Exit** on separation or when the body is disabled/destroyed (kinematic bodies get Exit for all contacts).
+- **`Collision`** is never null: `collider` (null for terrain, planets and the Y=0 fallback ground), `gameObject` (the terrain/planet object when available), `rigidbody`, `point`, `normal` (points toward the receiver), `relativeVelocity` (other − receiver), `IsTerrain`.
+- Rigidbody C# events: `CollisionEntered`, `CollisionStayed`, `CollisionExited` (`Action<Collision>`). The old `OnCollisionEnter` event (`Action<Collider, Vector3>`) still compiles but is `[Obsolete]` and now fires once on enter instead of every step.
+- **Continuous collision detection:** set `Rigidbody.CollisionDetection = Continuous` (Inspector: *Collision Detection*). When one step would move the body more than half its smallest extent, the body's box is swept against box/capsule colliders and a sphere against mesh colliders (`ColliderQueries.SphereCast`); it stops at the first hit and the normal discrete pass resolves the bounce and raises callbacks. `Discrete` (default) is cheaper. CCD does not cover terrain heightfields (already snapped) or planets.
 
 ---
 
@@ -525,6 +559,6 @@ The physics system is designed primarily for character movement and collision qu
 | Limitation | Description |
 |------------|-------------|
 | **Simplified rigid body dynamics** | Basic velocity and force support, no full constraint solver |
-| **No continuous collision for non-characters** | CCD is only implemented in CharacterController |
+| **Limited continuous collision** | CharacterController has CCD; `Rigidbody` CCD (Continuous mode) sweeps boxes/spheres against box, capsule and mesh colliders only |
 | **Terrain holes in collision** | Heightmap lookup doesn't account for holes (height is interpolated even over holes) |
 | **Joint simulation** | Joint constraints are defined but use simplified solving |

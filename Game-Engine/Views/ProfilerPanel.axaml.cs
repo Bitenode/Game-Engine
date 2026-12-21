@@ -41,6 +41,10 @@ public partial class ProfilerPanel : UserControl
             FrameTimeLabel.Text = "Frame: -- ms";
             GcStatsLabel.Text = "Alloc: -- KB/f | Heap: -- MB | GC: --/--/--";
             RenderPassesLabel.Text = "Passes: Shadow -- | Streaming -- | Deferred -- | PostFX -- | UI -- ms";
+            GpuPassesLabel.Text = "GPU: Shadow -- | Scene -- | Post -- | Particles -- | UI -- ms";
+            GpuMemoryLabel.Text = FormatGpuMemory(
+                Core.Rendering.GPU.GpuMemoryStats.TextureBytes, Core.Rendering.GPU.GpuMemoryStats.TextureCount,
+                Core.Rendering.GPU.GpuMemoryStats.MeshBytes, Core.Rendering.GPU.GpuMemoryStats.MeshCount);
             return;
         }
 
@@ -76,8 +80,18 @@ public partial class ProfilerPanel : UserControl
         PlanetMsLabel.Text = $"Planet LOD/Render: {latest.PlanetLodMs:F2}/{latest.PlanetRenderMs:F2} ms";
         GcStatsLabel.Text = $"Alloc: {latest.AllocKbSmoothed:F1} KB/f ({latest.AllocKbThisFrame:F1}) | Heap: {latest.ManagedHeapMb:F1} MB | GC: {latest.GcGen0}/{latest.GcGen1}/{latest.GcGen2}";
         RenderPassesLabel.Text = $"Passes: Shadow {latest.ShadowMs:F2} | Streaming {latest.StreamingMs:F2} | Deferred {latest.DeferredMs:F2} | PostFX {latest.PostFxMs:F2} | UI {latest.UiMs:F2} ms";
+        GpuPassesLabel.Text = latest.GpuTimingsAvailable
+            ? $"GPU: Shadow {latest.GpuShadowMs:F2} | Scene {latest.GpuSceneMs:F2} | Post {latest.GpuPostMs:F2} | Particles {latest.GpuParticlesMs:F2} | UI {latest.GpuUiMs:F2} ms"
+            : "GPU: timer queries unavailable on this context (or no play view rendering)";
+        GpuMemoryLabel.Text = FormatGpuMemory(latest.TextureMemoryBytes, latest.TextureCount, latest.MeshMemoryBytes, latest.MeshCount);
 
         DrawGraph();
+    }
+
+    static string FormatGpuMemory(long textureBytes, int textureCount, long meshBytes, int meshCount)
+    {
+        const double mb = 1024.0 * 1024.0;
+        return $"GPU memory (est.): Textures {textureBytes / mb:F1} MB ({textureCount}) | Meshes {meshBytes / mb:F1} MB ({meshCount}) | Total {(textureBytes + meshBytes) / mb:F1} MB";
     }
 
     private void RefreshScriptBreakdown()

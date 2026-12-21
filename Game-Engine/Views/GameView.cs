@@ -83,6 +83,7 @@ namespace Game_Engine.Views
         IPointer? _capturedPointer;
 
         string? _playSnapshotPath;
+        List<PlayModeUndoRemap.Node>? _playUndoCapture;
         /// <summary>Project .scene path before play snapshot overwrote <see cref="SceneService.CurrentScenePath"/>; restored after load.</summary>
         string? _scenePathBeforePlay;
         readonly System.Collections.Generic.List<string> _additivePathsBeforePlay = new();
@@ -161,6 +162,8 @@ namespace Game_Engine.Views
                     RequestNextFrameRendering();
                 }
             };
+            ApplyQualityFramePacing();
+            ProjectQualitySettings.Changed += () => Dispatcher.UIThread.Post(ApplyQualityFramePacing);
             _fixedTimer.Interval = TimeSpan.FromMilliseconds(8);
             _fixedTimer.Tick += (_, __) =>
             {
@@ -237,7 +240,8 @@ namespace Game_Engine.Views
                 Debug.WriteLine($"[GameView] GL context: {_glCtx.VersionString} (ES={es})");
 
                 _res = new ViewRenderResources();
-                _res.Initialize(g, es, shadowResolution: 768, includeEditorShaders: false, includeDeferred: true);
+                int shadowRes = ProjectQualitySettings.Current.EffectiveShadowResolution(Light.FindMainLight()?.ShadowResolution ?? 2048);
+                _res.Initialize(g, es, shadowResolution: shadowRes, includeEditorShaders: false, includeDeferred: true, csmResolution: shadowRes);
 
                 Debug.WriteLine($"[GameView] OpenGL initialized OK — all shaders compiled (deferred pipeline).");
             }
@@ -315,6 +319,17 @@ namespace Game_Engine.Views
         public static readonly StyledProperty<bool> ShowShadowsProperty =
             AvaloniaProperty.Register<GameView, bool>(nameof(ShowShadows), defaultValue: true);
         public bool ShowShadows { get => GetValue(ShowShadowsProperty); set => SetValue(ShowShadowsProperty, value); }
+
+        /// <summary>
+        /// Avalonia presents through its compositor, so there is no swap-interval control here. VSync on keeps
+        /// the 60 Hz tick; off (or a frame cap) changes the tick that drives Update and render requests.
+        /// </summary>
+        void ApplyQualityFramePacing()
+        {
+            var q = ProjectQualitySettings.Current;
+            _updateTimer.Interval = TimeSpan.FromMilliseconds(
+                ProjectQualitySettings.FrameIntervalMs(q.VSync, q.TargetFrameRate, minIntervalMs: 4.0));
+        }
 
         // Section timing for HUD diagnostics
         private double _tSetup, _tShadow, _tScene;
@@ -407,6 +422,20 @@ namespace Game_Engine.Views
             }
 
             Profiler.Begin("Render");
+
+            // Quality render scale: the world renders at W×H off-screen; the present pass resamples to outW×outH.
+            int outW = W, outH = H;
+            float qualityScale = ProjectQualitySettings.Current.RenderScale;
+            W = ProjectQualitySettings.ScaledDimension(outW, qualityScale);
+            H = ProjectQualitySettings.ScaledDimension(outH, qualityScale);
+            bool renderScaled = W != outW || H != outH;
+
+            var gpuTimers = res.GpuTimers;
+            if (gpuTimers != null)
+            {
+                gpuTimers.Enabled = Profiler.Enabled;
+                gpuTimers.BeginFrame();
+            }
 
             // --- SCENE SETUP ---
             var sky = _sky;
@@ -548,7 +577,10 @@ namespace Game_Engine.Views
             SN.Matrix4x4 shadowVP = SN.Matrix4x4.Identity;
             GPUFramebuffer? shadowFBO = null;
             CascadedShadowMap? activeCsm = null;
-            if (ShowShadows && (res.CascadedShadow != null || res.Shadow != null) && res.Depth != null)
+            bool shadowsActive = ShowShadows && GameRenderPipeline.ShadowsActive(_light);
+            if (!shadowsActive)
+                _hasShadowMap = false;
+            if (shadowsActive && (res.CascadedShadow != null || res.Shadow != null) && res.Depth != null)
             {
                 var sunShineDir = fallbackPlanetSunDir;
 
@@ -570,7 +602,7 @@ namespace Game_Engine.Views
                     _lastShadowCamPos = camPos;
                     GameRenderPipeline.RenderShadowMaps(g, res, (uint)fb, W, H,
                         in view, in proj, camPos, sunShineDir, lightIsPoint,
-                        out shadowFBO, out shadowVP, out activeCsm);
+                        out shadowFBO, out shadowVP, out activeCsm, _light);
                     _hasShadowMap = true;
                 }
                 else if (!lightIsPoint && res.CascadedShadow != null)
@@ -736,10 +768,12 @@ namespace Game_Engine.Views
             double planetRenderMs = 0;
             long postFxT0 = 0;
 
+            gpuTimers?.Begin(GpuPass.Scene);
             if (!useDeferred)
             {
                 _taaResetHistory = true;
-                if (usePostFX && res.PostProcess != null)
+                bool offscreen = (usePostFX || renderScaled) && res.PostProcess != null;
+                if (offscreen)
                 {
                     if (res.SceneFbo == null) res.SceneFbo = new GPUFramebuffer(g);
                     if (res.SceneW != W || res.SceneH != H)
@@ -755,7 +789,7 @@ namespace Game_Engine.Views
                 }
 
                 bool prevHdrF = SceneRenderer.HdrOutputActive;
-                SceneRenderer.HdrOutputActive = usePostFX && res.PostProcess != null && res.SceneFbo?.IsHdr == true;
+                SceneRenderer.HdrOutputActive = offscreen && res.SceneFbo?.IsHdr == true;
                 var planetRenderSwF = Stopwatch.StartNew();
                 try
                 {
@@ -781,8 +815,8 @@ namespace Game_Engine.Views
                     }
                 }
 
-                finalSceneTex = usePostFX ? res.SceneFbo?.ColorTexture : null;
-                sceneDepthTex = usePostFX ? res.SceneFbo?.DepthTexture : null;
+                finalSceneTex = offscreen ? res.SceneFbo?.ColorTexture : null;
+                sceneDepthTex = offscreen ? res.SceneFbo?.DepthTexture : null;
                 _prevViewProj = view * proj;
             }
             else
@@ -813,6 +847,7 @@ namespace Game_Engine.Views
 
             // Shared SSR -> Volumetric Fog -> TAA chain
             postFxT0 = Stopwatch.GetTimestamp();
+            gpuTimers?.Begin(GpuPass.Post);
             GameRenderPipeline.RunPostDeferredEffects(g, res, W, H,
                 in view, in proj, camPos, sunSD, lightColorNorm,
                 shadowFBO, in shadowVP, postSettings,
@@ -823,6 +858,7 @@ namespace Game_Engine.Views
             } // end deferred branch
 
             long postFxT1 = useDeferred ? 0 : Stopwatch.GetTimestamp();
+            gpuTimers?.Begin(GpuPass.Post);
             // DEPTH OF FIELD + POST-PROCESSING → Avalonia framebuffer
             if (finalSceneTex != null)
             {
@@ -830,27 +866,33 @@ namespace Game_Engine.Views
                 GameRenderPipeline.RunPostProcessAndPresent(g, res, (uint)fb, W, H,
                     in view, in proj, camPos, finalSceneTex, sceneDepthTex,
                     usePostFX ? postSettings : null, usePostFX ? underwater : null,
-                    usePostFX ? (float)Core.Time.time : 0f, hdrInput: hdrInput);
+                    usePostFX ? (float)Core.Time.time : 0f, hdrInput: hdrInput,
+                    presentW: outW, presentH: outH);
             }
 
-            // PARTICLES — restore W×H (SSAO/shadow may leave a half-width viewport).
+            // PARTICLES — restore the output viewport (SSAO/shadow may leave a half-width viewport).
             // World emitters depth-test against the scene; weather rain/snow stay a full-viewport overlay.
+            gpuTimers?.Begin(GpuPass.Particles);
             if (res.Particle != null && res.Cache != null)
             {
                 bool presented = finalSceneTex != null;
                 var depthFbo = presented ? (res.SceneFbo ?? res.GBufferFbo) : null;
-                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, proj, fb, W, H, depthFbo);
+                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, proj, fb, outW, outH, depthFbo);
             }
             double postFxMs = (Stopwatch.GetTimestamp() - (useDeferred ? postFxT0 : postFxT1)) * 1000.0 / Stopwatch.Frequency;
 
             _tScene = sec.Elapsed.TotalMilliseconds;
 
-            // CANVAS UI OVERLAY — draw screen-space UI canvases on top of everything
+            // CANVAS UI OVERLAY — draw screen-space UI canvases on top of everything (native resolution)
             long uiT0 = Stopwatch.GetTimestamp();
+            gpuTimers?.Begin(GpuPass.Ui);
             if (res.Canvas != null && res.Cache != null)
             {
-                res.Canvas.RenderOverlays(W, H, res.Cache);
+                g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
+                g.Viewport(0, 0, (uint)outW, (uint)outH);
+                res.Canvas.RenderOverlays(outW, outH, res.Cache);
             }
+            gpuTimers?.End();
             double uiMs = (Stopwatch.GetTimestamp() - uiT0) * 1000.0 / Stopwatch.Frequency;
 
             if (Profiler.Enabled)
@@ -858,6 +900,8 @@ namespace Game_Engine.Views
                 CollectPlanetProfilerStats(out int planetCount, out int chunkCount, out int activeJobs, out int pendingJobs);
                 Profiler.SetPlanetStats(planetCount, chunkCount, activeJobs, pendingJobs, planetLodMs, planetRenderMs);
                 Profiler.SetRenderPassTimings(_tShadow, streamingMs, planetRenderMs, postFxMs, uiMs);
+                if (gpuTimers != null)
+                    Profiler.SetGpuPassTimings(gpuTimers);
             }
 
             Profiler.End(); // end "Render"
@@ -1041,7 +1085,7 @@ namespace Game_Engine.Views
             if (Core.Component.UI.UIInputField.AnyFocused)
             {
                 bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
-                Input.PushFieldEdit(code, shift);
+                Input.PushFieldEdit(code, shift, e.KeyModifiers.HasFlag(KeyModifiers.Control));
                 e.Handled = true;
                 return;
             }
@@ -1269,7 +1313,8 @@ namespace Game_Engine.Views
                 case GamePanel.GameState.Playing:
                     SceneService.PlayMode = true;
                     ScriptTypeReload.EnsureLatestLoaded();
-                    if (!_awakened || ScriptTypeReload.NeedsFreshPlay)
+                    bool freshPlay = !_awakened || ScriptTypeReload.NeedsFreshPlay;
+                    if (freshPlay)
                     {
                         ScriptTypeReload.RematerializeScene();
                         ScriptTypeReload.NeedsFreshPlay = false;
@@ -1278,6 +1323,12 @@ namespace Game_Engine.Views
                         _started = false;
                     }
                     EnsurePlaySnapshot();
+                    if (freshPlay)
+                    {
+                        // Resuming from Pause keeps clocks, timeScale and running coroutines.
+                        Core.Time.Reset();
+                        CoroutineScheduler.Clear();
+                    }
                     NavMesh.EnsureBaked();
                     PlanetPlayerSpawner.EnsurePlayModeControllers();
                     EnsureAwakeStart();
@@ -1286,7 +1337,6 @@ namespace Game_Engine.Views
                     BindPlayKeyboard();
                     BindPlayPointer();
                     SceneRenderer.ResetBiomeTexDebug();
-                    Core.Time.Reset();
                     _updateWatch.Restart(); _fixedWatch.Restart();
                     Input.ClearAll();
                     _updateTimer.Start(); _fixedTimer.Start();
@@ -1310,6 +1360,7 @@ namespace Game_Engine.Views
                     _fixedTimer.Stop(); _updateTimer.Stop();
                     _updateWatch.Reset(); _fixedWatch.Reset();
                     Game_Engine.Core.AudioBackend.StopAll();   // kill all audio immediately
+                    CoroutineScheduler.Clear();
 
                     // Only tear down + reload when we have a play snapshot (Enter Play created one).
                     // Otherwise __OnDestroy runs without ReplaceAll → every Behavior.Enabled stays false.
@@ -1321,9 +1372,12 @@ namespace Game_Engine.Views
                         Light.ClearAll();
                         SceneManager.Reset();
                         RestorePlaySnapshot();
+                        EndUndoPlaySession(sceneWasReloaded: true);
                         // After scene restore, re-bind selection (SceneReplaced may have cleared Current).
                         ReSelectAfterRestore(restoreSelName);
                     }
+                    else
+                        EndUndoPlaySession(sceneWasReloaded: false);
 
                     SceneRenderer.ResetBiomeTexDebug();
                     ScriptTypeReload.NeedsFreshPlay = true;
@@ -1341,6 +1395,7 @@ namespace Game_Engine.Views
         void DiscardPlaySnapshot()
         {
             if (_playSnapshotPath == null) return;
+            EndUndoPlaySession(sceneWasReloaded: false);
             try { System.IO.File.Delete(_playSnapshotPath); } catch { }
             _playSnapshotPath = null;
             _scenePathBeforePlay = null;
@@ -1368,6 +1423,26 @@ namespace Game_Engine.Views
             _additivePathsBeforePlay.Clear();
             _additivePathsBeforePlay.AddRange(SceneManager.GetLoadedAdditivePaths());
             _playSnapshotPath = tmp;
+            _playUndoCapture = PlayModeUndoRemap.Capture(roots);
+            UndoService.BeginPlaySession();
+        }
+
+        /// <summary>Restore edit-mode undo history after Stop, pointing it at the reloaded objects.</summary>
+        void EndUndoPlaySession(bool sceneWasReloaded)
+        {
+            if (!sceneWasReloaded || _playUndoCapture == null)
+            {
+                _playUndoCapture = null;
+                UndoService.EndPlaySession(null);
+                return;
+            }
+            var additive = SceneManager.GetAdditiveRootSet();
+            var restored = new System.Collections.Generic.List<GameObject>();
+            foreach (var go in SceneService.Root)
+                if (!additive.Contains(go)) restored.Add(go);
+            var map = PlayModeUndoRemap.BuildMap(_playUndoCapture, restored);
+            _playUndoCapture = null;
+            UndoService.EndPlaySession(map);
         }
 
         void RestorePlaySnapshot()
@@ -1596,7 +1671,9 @@ namespace Game_Engine.Views
 
             Profiler.Begin("Scripts");
             SceneService.TickActiveBehaviors(Profiler.ScriptPhase.Update);
+            CoroutineScheduler.TickUpdate();
             SceneService.TickActiveBehaviors(Profiler.ScriptPhase.LateUpdate);
+            CoroutineScheduler.TickEndOfFrame();
             Profiler.PublishScriptCosts();
             Profiler.End();
 
@@ -1618,6 +1695,7 @@ namespace Game_Engine.Views
             Core.Physics.PhysicsCache.Tick();
             Physics2D.Step((float)FIXED_DT);
             SceneService.TickActiveBehaviors(Profiler.ScriptPhase.FixedUpdate);
+            CoroutineScheduler.TickFixed();
             Profiler.End();
 
             Profiler.BeginFrame();
@@ -1635,7 +1713,9 @@ namespace Game_Engine.Views
 
             Profiler.Begin("Scripts");
             SceneService.TickActiveBehaviors(Profiler.ScriptPhase.Update);
+            CoroutineScheduler.TickUpdate();
             SceneService.TickActiveBehaviors(Profiler.ScriptPhase.LateUpdate);
+            CoroutineScheduler.TickEndOfFrame();
             Profiler.PublishScriptCosts();
             Profiler.End();
 
@@ -1670,6 +1750,7 @@ namespace Game_Engine.Views
                 Core.Physics.PhysicsCache.Tick();
                 Physics2D.Step((float)FIXED_DT);
                 SceneService.TickActiveBehaviors(Profiler.ScriptPhase.FixedUpdate);
+                CoroutineScheduler.TickFixed();
                 Profiler.End();
                 _fixedAccum -= FIXED_DT;
                 physicsSteps++;

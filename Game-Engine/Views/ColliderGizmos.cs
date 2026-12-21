@@ -285,6 +285,46 @@ namespace Game_Engine.Views
             }
         }
 
+        /// <summary>Emit an XY-plane circle (2D collider outline) at depth <paramref name="z"/>.</summary>
+        public static void CollectCircleXY(List<float> verts, SN.Vector2 center, float radius, float z = 0f, int segments = 48)
+        {
+            float step = MathF.PI * 2f / segments;
+            for (int i = 0; i < segments; i++)
+            {
+                float a0 = step * i, a1 = step * (i + 1);
+                Line(verts,
+                    new SN.Vector3(center.X + MathF.Cos(a0) * radius, center.Y + MathF.Sin(a0) * radius, z),
+                    new SN.Vector3(center.X + MathF.Cos(a1) * radius, center.Y + MathF.Sin(a1) * radius, z));
+            }
+        }
+
+        /// <summary>Emit an XY-plane rectangle outline at depth <paramref name="z"/>.</summary>
+        public static void CollectRectXY(List<float> verts, float minX, float minY, float maxX, float maxY, float z = 0f)
+        {
+            var a = new SN.Vector3(minX, minY, z);
+            var b = new SN.Vector3(maxX, minY, z);
+            var c = new SN.Vector3(maxX, maxY, z);
+            var d = new SN.Vector3(minX, maxY, z);
+            Line(verts, a, b); Line(verts, b, c); Line(verts, c, d); Line(verts, d, a);
+        }
+
+        /// <summary>Emit the outline of a <see cref="BoxCollider2D"/> or <see cref="CircleCollider2D"/> at the object's Z.</summary>
+        public static void Collect2D(List<float> verts, Collider2D collider)
+        {
+            if (collider?.gameObject == null) return;
+            float z = (float)collider.Transform.Position.Z;
+            switch (collider)
+            {
+                case CircleCollider2D circle:
+                    CollectCircleXY(verts, circle.WorldCenter, circle.WorldRadius, z);
+                    break;
+                default:
+                    collider.GetWorldAabb(out float minX, out float minY, out float maxX, out float maxY);
+                    CollectRectXY(verts, minX, minY, maxX, maxY, z);
+                    break;
+            }
+        }
+
         /// <summary>Append a single line segment (two endpoints) to the vertex list.</summary>
         static void Line(List<float> verts, SN.Vector3 a, SN.Vector3 b)
         {

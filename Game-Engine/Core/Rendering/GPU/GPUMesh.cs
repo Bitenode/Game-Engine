@@ -25,6 +25,17 @@ public sealed class GPUMesh : IDisposable
     public bool IsSkinned { get; private set; }
 
     private uint _lineEBO;
+    private long _vertexBytes, _indexBytes, _lineBytes;
+
+    /// <summary>Estimated GPU bytes held by this mesh's vertex, index and line buffers.</summary>
+    public long GpuBytes => _vertexBytes + _indexBytes + _lineBytes;
+
+    void ReportGpuBytes(long vertexBytes, long indexBytes)
+    {
+        _vertexBytes = vertexBytes;
+        _indexBytes = indexBytes;
+        GpuMemoryStats.SetMesh(this, GpuBytes);
+    }
 
     public GPUMesh(GL gl)
     {
@@ -84,6 +95,8 @@ public sealed class GPUMesh : IDisposable
                 _gl.BufferData(BufferTargetARB.ElementArrayBuffer,
                     (nuint)(lines.Length * sizeof(int)), ptr, BufferUsageARB.DynamicDraw);
             }
+            _lineBytes = (long)lines.Length * sizeof(int);
+            GpuMemoryStats.SetMesh(this, GpuBytes);
         }
         _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, EBO);
     }
@@ -140,6 +153,7 @@ public sealed class GPUMesh : IDisposable
         _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, EBO);
         fixed (int* ptr = tris)
             _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(tris.Length * sizeof(int)), ptr, BufferUsageARB.DynamicDraw);
+        ReportGpuBytes((long)data.Length * sizeof(float), (long)tris.Length * sizeof(int));
 
         const uint stride = STRIDE * sizeof(float);
 
@@ -223,6 +237,7 @@ public sealed class GPUMesh : IDisposable
         _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, EBO);
         fixed (int* ptr = tris)
             _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(tris.Length * sizeof(int)), ptr, BufferUsageARB.DynamicDraw);
+        ReportGpuBytes((long)data.Length * sizeof(float), (long)tris.Length * sizeof(int));
 
         const uint stride = STRIDE * sizeof(float); // 64 bytes
 
@@ -320,6 +335,7 @@ public sealed class GPUMesh : IDisposable
         _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, EBO);
         fixed (int* ptr = tris)
             _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(tris.Length * sizeof(int)), ptr, BufferUsageARB.DynamicDraw);
+        ReportGpuBytes((long)data.Length * sizeof(float), (long)tris.Length * sizeof(int));
 
         const uint stride = STRIDE * sizeof(float);
 
@@ -590,5 +606,7 @@ public sealed class GPUMesh : IDisposable
         VAO = VBO = EBO = 0;
         IndexCount = 0;
         LineIndexCount = 0;
+        _vertexBytes = _indexBytes = _lineBytes = 0;
+        GpuMemoryStats.ReleaseMesh(this);
     }
 }

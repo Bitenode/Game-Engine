@@ -48,6 +48,22 @@ public sealed class TriggerVolume : Behavior
     [Persist, HideInInspector] public List<string> OnExitStrings { get; set; } = new();
     [Persist, HideInInspector] public List<bool> OnExitBools { get; set; } = new();
 
+    /// <summary>Inspector-wired calls when an object passing the filters enters. Dynamic listeners receive that GameObject.</summary>
+    [Persist] public EngineEvent<GameObject> OnEnterEvent
+    {
+        get => _onEnterEvent;
+        set => _onEnterEvent = value ?? new EngineEvent<GameObject>();
+    }
+    EngineEvent<GameObject> _onEnterEvent = new();
+
+    /// <summary>Inspector-wired calls when an object passing the filters exits. Dynamic listeners receive that GameObject.</summary>
+    [Persist] public EngineEvent<GameObject> OnExitEvent
+    {
+        get => _onExitEvent;
+        set => _onExitEvent = value ?? new EngineEvent<GameObject>();
+    }
+    EngineEvent<GameObject> _onExitEvent = new();
+
     float _lastFireTime = float.NegativeInfinity;
     bool _consumedOneShot;
 
@@ -75,6 +91,8 @@ public sealed class TriggerVolume : Behavior
         }
 
         RunReactionLists(OnEnterKinds, OnEnterStrings, OnEnterBools, other);
+        _onEnterEvent.Owner = gameObject;
+        _onEnterEvent.Invoke(other!.gameObject!);
         MarkFired();
     }
 
@@ -102,6 +120,8 @@ public sealed class TriggerVolume : Behavior
         if (Preset == TriggerVolumePreset.Activation && DisableTargetOnExit)
             ApplyActivation(enter: false);
         RunReactionLists(OnExitKinds, OnExitStrings, OnExitBools, other);
+        _onExitEvent.Owner = gameObject;
+        _onExitEvent.Invoke(other!.gameObject!);
     }
 
     bool PassesFilters(Collider? other)

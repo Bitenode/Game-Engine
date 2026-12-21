@@ -25,13 +25,13 @@ namespace Game_Engine.Core.Component
         // Color tint (used by the renderer for light color)
         [Persist] public Color Color { get; set; } = Colors.White;
 
-        // Shadow casting
+        /// <summary>When false on the main light, the shadow pass is skipped and every surface is fully lit.</summary>
         [Persist] public bool CastShadows { get; set; } = true;
 
         // Cascaded Shadow Maps
-        /// <summary>Number of shadow map cascades (1-4). Higher = better quality at distance, more draw calls.</summary>
+        /// <summary>Number of shadow map cascades (1-4). Higher = better quality at distance, more draw calls. Capped by the project's Quality Settings.</summary>
         [Persist] public int CascadeCount { get; set; } = 4;
-        /// <summary>Shadow map resolution per cascade.</summary>
+        /// <summary>Shadow map resolution per cascade (256-4096). Capped by the project's Quality Settings.</summary>
         [Persist] public int ShadowResolution { get; set; } = 2048;
         /// <summary>Split distribution: 0 = uniform, 1 = logarithmic. 0.75 is a good default.</summary>
         [Persist] public float CascadeSplitLambda { get; set; } = 0.75f;
@@ -54,6 +54,20 @@ namespace Game_Engine.Core.Component
 
         /// <summary>Clear all registered lights. Call during scene teardown to prevent stale entries.</summary>
         public static void ClearAll() => _allLights.Clear();
+
+        /// <summary>First enabled directional light in the registry, else the first enabled light.</summary>
+        public static Light? FindMainLight()
+        {
+            Light? firstEnabled = null;
+            for (int i = 0; i < _allLights.Count; i++)
+            {
+                var l = _allLights[i];
+                if (l == null || !l.Enabled || l.gameObject == null) continue;
+                firstEnabled ??= l;
+                if (l.Type == LightType.Directional) return l;
+            }
+            return firstEnabled;
+        }
 
         /// <summary>Get the world-space direction this light points (for directional and spot).</summary>
         public System.Numerics.Vector3 GetWorldDirection()

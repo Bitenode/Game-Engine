@@ -93,7 +93,8 @@ void main()
     vec3  N         = normalize(normalRough.rgb * 2.0 - 1.0);  // decode from [0,1]
     float roughness = normalRough.a;
     vec3  emissive  = emissiveAO.rgb;
-    float ao        = emissiveAO.a;
+    float ao        = UnpackAo(emissiveAO.a);
+    bool  receiveShadows = UnpackReceiveShadows(emissiveAO.a);
 
     // SSAO (intensity scales how much occlusion affects ambient)
     float ssaoVal = 1.0;
@@ -125,8 +126,8 @@ void main()
     // PBR: base reflectivity
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
-    // Shadow for primary light
-    float shadow = ShadowCalc(worldPos, N);
+    // Shadow for primary light (skipped for MeshRenderer.ReceiveShadows == false)
+    float shadow = receiveShadows ? ShadowCalc(worldPos, N) : 1.0;
 
     vec3 Lo = vec3(0.0);
 

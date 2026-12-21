@@ -76,6 +76,53 @@ Awake() → OnEnable() → Start() → [Update() → FixedUpdate() → LateUpdat
 
 **Internal wrappers:** Each lifecycle method has an internal wrapper (`__Awake()`, `__Start()`, etc.) that handles lifecycle state tracking and the `LogLifecycle` debug feature.
 
+### Coroutines and delayed calls
+
+`Behavior.StartCoroutine(IEnumerator)` runs a method that can suspend itself with `yield return`. The coroutine runs immediately until its first `yield`, then resumes from the play loop (editor Game View and Engine.Player alike). Add `using System.Collections;` to your script — project scripts compile without implicit usings.
+
+```csharp
+using System.Collections;
+using Game_Engine.Core;
+
+public class DoorTimer : Behavior
+{
+    public override void Start() => StartCoroutine(OpenThenClose());
+
+    IEnumerator OpenThenClose()
+    {
+        LogInfo("Opening");
+        yield return new WaitForSeconds(2f);          // scaled time
+        yield return new WaitUntil(() => Time.time > 5f);
+        yield return Slide(1.5f);                     // nested IEnumerator
+        LogInfo("Closed");
+    }
+
+    IEnumerator Slide(float seconds)
+    {
+        float t = 0f;
+        while (t < seconds) { t += Time.deltaTime; yield return null; }
+    }
+}
+```
+
+| Yield value | Resumes |
+|-------------|---------|
+| `null` | Next frame, after every `Update()` |
+| `new WaitForSeconds(s)` | After `s` **scaled** seconds — frozen while `Time.paused` or `Time.timeScale == 0` |
+| `new WaitForSecondsRealtime(s)` | After `s` unscaled seconds |
+| `new WaitForFixedUpdate()` | After the next `FixedUpdate` step (not while physics is frozen) |
+| `new WaitForEndOfFrame()` | After every `LateUpdate()` this frame |
+| `new WaitUntil(() => cond)` / `new WaitWhile(() => cond)` | When the predicate becomes true / false (checked once per frame) |
+| another `Coroutine` (returned by `StartCoroutine`) | When that coroutine finishes |
+| an `IEnumerator` | Runs it as a nested coroutine, then continues |
+
+Subclass `CustomYieldInstruction` (override `keepWaiting`) for your own waits.
+
+- `StopCoroutine(Coroutine)`, `StopCoroutine(IEnumerator)`, `StopAllCoroutines()`; `StartCoroutine("MethodName")` also works for parameterless `IEnumerator` methods.
+- Coroutines stop automatically when the component is disabled or destroyed, or when its GameObject becomes inactive. Play/Stop and scene loads clear everything.
+- `Invoke("Method", delay)` / `Invoke(Action, delay)`, `InvokeRepeating("Method", delay, rate)`, `CancelInvoke()` / `CancelInvoke("Method")`, `IsInvoking(...)`. Invoke timers use scaled time and skip calls while the component is disabled.
+- Frame order: `Update()` → coroutines (`null`, time waits, `WaitUntil`) and Invoke timers → `LateUpdate()` → `WaitForEndOfFrame`. Fixed step: physics → `FixedUpdate()` → `WaitForFixedUpdate`.
+
 ### Persistence
 Mark properties with `[Persist]` to have them automatically saved and loaded with the scene:
 
@@ -115,6 +162,50 @@ public class MyVisualBehavior : Behavior
 ```
 
 When `EnsureDependenciesNow()` runs (automatically on attach), any missing required components are created and added. If a required `MeshFilter` is added and has no mesh, a default cube mesh is created.
+
+### Inspector-wired events (EngineEvent)
+Buttons (**On Click Event**), Toggles (**On Value Changed Event**, bool), Sliders (float), Dropdowns (**On Selection Changed Event**, int), Input Fields (**On Value Changed / On End Edit Event**, string) and Trigger Volumes (**On Enter/Exit Event**, GameObject) show event lists in the Inspector.
+
+- **+ Add listener** → drag a target GameObject into the slot → choose a function → set the argument. Functions are public `void` methods with no parameter or one `bool/int/float/string/GameObject` parameter on any component of the target, plus `GameObject.Enabled/Name/Tag/Layer`. Functions marked "(value)" receive the event's own value instead of a fixed argument.
+- Listener edits are undoable and saved with the scene. Targets are stored by hierarchy path, so renaming or reparenting a target breaks the link. Prefab overrides of event fields are not applied.
+- The existing C# events (`OnClick`, `OnValueChanged`, …) still fire alongside.
+
+In your own scripts:
+```csharp
+using Game_Engine.Core.Events;
+
+[Persist] public EngineEvent OnOpened { get; set; } = new();
+[Persist] public EngineEvent<float> OnDamaged { get; set; } = new();
+
+void Open() { OnOpened.Invoke(); OnDamaged.Invoke(12.5f); }
+// Code listeners: OnOpened.AddListener(() => ...); RemoveListener / RemoveAllListeners
+```
+
+### Data assets
+`DataAsset` is a base class for designer-editable data saved as JSON `.asset` files (with a `$type` field).
+
+```csharp
+using Game_Engine.Core.Data;
+
+public class ItemData : DataAsset
+{
+    public string DisplayName { get; set; } = "";
+    public int Price { get; set; }
+}
+```
+
+- Create: Project panel **+** → Create → **New Data Asset…** (type picker includes compiled scripts). Edit in the Inspector; changes save immediately and are undoable.
+- Reference from components with `[Persist, AssetPath(".asset")] public string ItemPath { get; set; }` or a typed `[Persist] public ItemData Item { get; set; }` (stored as the asset path, so the asset must be saved).
+- Load with `DataAsset.Load<ItemData>("Assets/Data/Sword.asset")`. Loads are cached; when the file changes it is re-read into the same instance. `.asset` files ship in builds automatically.
+- Sample: `Standard Assets/Code Examples/Data/SampleItemData.cs` and `Standard Assets/Data/Sample Sword.asset`.
+
+### Localization
+- String tables are `*.strings.csv` (`key,en,fr,…`) or `*.strings.json` files anywhere under Assets.
+- `Localization.Get("menu.play")` tries the current language, then the default language, then returns the key. `Localization.Format(key, args)` and `TryGet` are also available.
+- `Localization.CurrentLanguage = "fr"` raises `LanguageChanged` and remembers the player's choice (per-user prefs). `CycleLanguage()` steps through `AvailableLanguages`.
+- Project default language is stored in `Assets/Localization/localization.settings.json` (under Assets so it ships with builds). Set it by selecting a string table in the Project panel and changing **Default language** in the Inspector; the table Inspector also has a preview language and an editable key/language grid (grid edits save immediately and are not undoable; saving drops `#` comment rows in CSV).
+- UI: add **LocalizedText** (Key, Fallback) next to a `UIText`.
+- Sample: `Standard Assets/Localization/MainMenu.strings.csv` (English/French). The Main Menu sample switches language with **L**.
 
 ### Accessing Engine APIs
 
@@ -240,7 +331,7 @@ Project scripts compile automatically when:
 1. **Project open / create / recent** — after `project.json` loads, if any `.cs` under `Assets/` or `Packages/` is newer than the newest `Builds/EditorScripts/EditorScripts_*.dll` (`ScriptCompiler.AreEditorScriptsStale()`)
 2. **Press Play** — when entering Play from **Stop**, or whenever scripts are stale, compile runs before the play snapshot so `Behavior` types match the files on disk
 
-The open path is **async** (UI stays responsive). Manual compile is still available from the Script Editor, command palette (**Scripts: Compile and Reload Extensions**), or **Ctrl+B**.
+The open path is **async** (UI stays responsive). Manual compile is still available from the Script Editor (**Build All**, **Ctrl+Shift+B**) or the command palette (**Ctrl+Shift+P** → **Scripts: Compile and Reload Extensions**).
 
 If you **open a project and press Play immediately**, wait until the first script compile finishes (console / compile dialog) so Play rematerializes from the new `EditorScripts_*.dll`. Pressing Play while compile is still running can start one frame on the previous DLL until the async compile completes.
 
@@ -249,7 +340,7 @@ If you **open a project and press Play immediately**, wait until the first scrip
 ### Built-In Script Editor
 1. Double-click a `.cs` file in the Project Panel to open it in the Script Editor
 2. Edit the code (syntax highlighting for C# is provided)
-3. Click **Compile** (or press **Ctrl+B**) to compile all project scripts
+3. Click **Build All** in the Script Editor toolbar (or press **Ctrl+Shift+B**) to compile all project scripts
 
 ### Compilation Process
 1. All `.cs` files from `Assets/` and `Packages/` directories are collected
@@ -298,7 +389,7 @@ Extensions add custom menus and commands to the editor without modifying engine 
 ### Workflow
 
 1. Place a class that inherits `EditorExtension` in `Assets/` or `Packages/` (for example copy [`MinimalEditorExtensionSample.cs`](../Standard%20Assets/Code%20Examples/Custom%20Menu's/MinimalEditorExtensionSample.cs) from Standard Assets).
-2. **Compile** scripts (Script Editor **Compile** or **Ctrl+B**). Roslyn emits `Builds/EditorScripts/EditorScripts_<timestamp>.dll`.
+2. **Compile** scripts (Script Editor **Build All** / **Ctrl+Shift+B**, or command palette **Scripts: Compile and Reload Extensions**). Roslyn emits `Builds/EditorScripts/EditorScripts_<timestamp>.dll`.
 3. The editor loads the **newest** `EditorScripts_*.dll` from `Builds/EditorScripts/` and calls `Contribute` on each discovered `EditorExtension` (`ExtensionService.RefreshFromEditorScriptsFolder`).
 4. Register each action with **`CommandRegistry.Register`**, then wire menu items with **`MenuBuilder.Command(header, commandId)`** (menus invoke commands by ID).
 
@@ -599,7 +690,7 @@ MyProject/
 The engine supports a fast iteration workflow:
 
 1. **Edit** a script in the built-in Script Editor (or any external editor)
-2. **Compile** with Ctrl+B — Roslyn compiles all scripts
+2. **Compile** with **Ctrl+Shift+B** in the Script Editor (or just press Play — stale scripts compile automatically) — Roslyn compiles all scripts
 3. **Instant update** — the new assembly is loaded immediately
 4. **Test** in Play mode — new behavior logic takes effect without restarting
 5. **Iterate** — make changes and recompile as often as needed

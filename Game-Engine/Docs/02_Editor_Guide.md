@@ -35,6 +35,7 @@ The editor window contains dockable panels distributed across five dock regions:
 - **Script editor: line numbers** — toggles the script editor gutter (persisted).
 - **Script editor: word wrap** — toggles fixed-column soft wrap in the script editor (horizontal scrollbar hidden; find-match highlights, squiggles, bracket highlights, and indent guides are not drawn while wrap is on). Persisted.
 - **Physics Layers…** — names layers 0–31 and edits the collision matrix (saved to `ProjectSettings/physics.layers.json`).
+- **Quality Settings…** — quality preset (Low / Medium / High / Ultra / Custom), shadows on/off, shadow resolution cap, max cascades, render scale (0.5–2.0), VSync and target frame rate. Saved to `ProjectSettings/rendering.json` (`"quality"`), applied in Game View and the player. See [04 — Quality Settings](04_Rendering_Pipeline.md#quality-settings).
 - **Audio Mixer…** — group volume/mute; **Save** writes `ProjectSettings/audio.mixer.json` (loaded on project open and player start).
 - **Bake NavMesh** — bakes walkable Terrain / MeshFilter / MeshCollider geometry (skips SpriteRenderer and Tilemap quads; PlanetTerrain is not baked planet-wide). Scene View draws the baked overlay. Play auto-bakes if no mesh exists yet.
 
@@ -151,8 +152,30 @@ Drop assets from the **Project** panel (or the OS file manager) onto the Scene V
 
 Dropped objects are selected after import when possible. For a read-only preview and **Import into Scene** without drag-drop, single-select the model in Project (see **Asset inspector mode**).
 
-### Translate snap
-- **Ctrl+G** toggles **snap** for move operations (world grid step; see Scene View log line for the active step).
+### Gizmo snapping
+Toggle **Snap** in the Scene toolbar (or **Ctrl+G**); set the steps in the **▾** menu next to it:
+- **Move:** world units (default 0.5)
+- **Rotate:** degrees (`SnapAngleDegrees`, default 15)
+- **Scale:** multiplier increments (`ScaleSnapIncrement`, default 0.1)
+
+Hold **Ctrl** while dragging to invert snapping temporarily. Settings are saved in editor preferences. Each Move, Rotate or Scale drag — including a multi-object drag — is one undo step.
+
+### 2D mode
+Toggle **2D** in the Scene toolbar (or **View ▾ → 2D**) for an orthographic view of the XY plane; the camera sits at +Z looking down −Z.
+- **Zoom:** mouse wheel, toward the cursor (Shift = fine). The orthographic size follows the zoom and is clamped.
+- **Pan:** right-, middle- or Alt+left-drag (left-drag with the Hand tool), or WASD. There is no orbit in 2D.
+- **Frame:** **F** fits the selection's bounds (an empty Tilemap frames its grid).
+- A 2D grid on the XY plane replaces the 3D grid. The Z gizmo axis is hidden and the **Rotate** tool becomes a ring around Z.
+- Leaving 2D restores the previous 3D camera exactly. 2D center and zoom are saved per project (`viewsettings.json`).
+
+### Tilemap painting
+Select a **Tilemap** and choose a tool in its Inspector — **Brush**, **Eraser**, **Box**, **Picker** or **Off** — or toggle **Tile Paint** in the Scene toolbar.
+- Pick a tile from the palette (cut from `TilesetPath` using `TilesetColumns` × `TilesetRows`; numbered buttons if the image can't load) or type a tile id.
+- Tick **Collision on painted tiles** to mark painted tiles solid for Physics2D.
+- Left-drag in the Scene View to paint (fast drags fill gaps). **Shift** = erase. **Box** drags a rectangle with a preview (Shift = erase it). **Picker** copies a cell's tile id and collision flag, then switches to Brush.
+- Right/middle-drag still pans, **Esc** leaves paint mode, and left-click does not select objects while painting (use the Hierarchy).
+- Each stroke or box is one undo step. **Clear**, **Fill All** and **Resize** (Grid W/H) are also undoable. Painting is clamped to the grid; Resize removes tiles outside the new bounds (undo restores them).
+- Tiles are saved with the scene (`TilesData`). The grid uses the tilemap's local position only (parent rotation/scale is ignored, matching `Tilemap.WorldToGrid`).
 
 ### Terrain Editing
 When a Terrain is selected, the Scene View enters terrain editing mode:
@@ -227,6 +250,10 @@ The theme-aware Game View toolbar provides transport, viewport aspect, audio, an
 3. The scene is deserialized from the snapshot, restoring the exact pre-play state
 4. Material textures are restored
 5. Terrain data is reloaded from per-tile terrain asset files (`.terrain.json` or `.terrain.bin` per `TerrainAssetPath`)
+6. Running coroutines and `Invoke` timers are cleared
+7. **Undo history is preserved:** edits you made before pressing Play stay on the Undo/Redo stacks. The pre-Play history is set aside when Play starts (edits made during Play have their own temporary history) and restored on Stop, with references re-pointed at the objects recreated from the snapshot (matched by hierarchy position and name). Objects whose names or order changed in ways the matcher cannot pair keep pointing at the old instances, so undoing those entries has no visible effect.
+
+**Pause / resume** keeps clocks (`Time.time`, `Time.timeScale`) and running coroutines; only a fresh Play (from Stop) resets them.
 
 The Game View also displays an FPS counter next to the stop button. When script sampling is enabled, the HUD overlay can show GL frame ms, planet chunk/triangle counts, and top script costs for quick play-mode profiling.
 
@@ -336,6 +363,14 @@ The compact header bar shows the active selection summary (object name, multi-se
 3. **Transform** — foldable Position / Rotation / Scale with color-coded **X / Y / Z** axis badges (always the mandatory `GameObject.Transform`, not duplicated in the component list)
 4. **Components** — one rounded card per `Behavior` in `GameObject.Behaviors`
 5. **Add Component bar** — Paste, Quick Add, and accent-styled **+ Add Component** at the **bottom**
+
+### Multi-object editing
+Select several objects (Ctrl/Shift-click in the Hierarchy). The Inspector shows one shared view:
+- **Object** — Enabled, Name, Tag, Layer.
+- **Transform** — Position / Rotation / Scale, with each X/Y/Z axis checked separately.
+- **Components** — only components present on every selected object, with their simple persisted fields (numbers, text, booleans, enums, vectors, colors). A note counts components missing from some objects.
+
+Values that differ show **—** (or an empty checkbox). Editing a field sets it on every selected object as **one undo step**. Lists, meshes and materials show "Multi-edit not supported". **Show each separately** switches to the stacked per-object inspectors; **Edit shared values** switches back. The view refreshes after undo and gizmo moves.
 
 ### Folds
 **Object**, **Transform**, and each component header use a **▾ / ▸** chevron. Click the chevron to collapse or expand that section. Fold state is remembered per GameObject while it stays in memory (same selection session). Component headers still expose **Enabled**, **Copy**, and **Remove** when collapsed.
@@ -549,6 +584,14 @@ ProjectRoot/
 | **Refresh** | Right-click > Refresh | Reloads the file tree |
 | **Quick open** | **Ctrl+P** (main window) | Same open dispatcher as double-click (see **Global shortcuts**) |
 | **Focus filter** | **Ctrl+F** (panel focus) | Focuses the project filter field |
+| **Move** | Drag a file or folder onto another folder | Moves it and rewrites references (see below) |
+| **Create data asset** | **+** > Create > New Data Asset… | Pick a `DataAsset` type (including compiled scripts); edit it in the Inspector |
+| **Create string table** | **+** > Create > New Localization Table | Creates a `*.strings.csv`; select it to edit keys/languages and the project default language |
+
+### Rename-safe asset references
+Renaming or moving a file or folder in the Project panel rewrites every saved path to it in project text files (scenes, prefabs, materials, `.asset` and other JSON files — forward-slash, backslash, absolute and Assets-relative forms), in objects of the open scene, and the current scene path if the scene itself moved. Similar names (`Textures/A2`, `TexturesOld/…`, `A.png.bak`) are left alone. `.import.json` and `.meta` sidecars move with the asset and are hidden from the listing. Each rename/move is **one undo step** (undo moves it back and rewrites again).
+
+Files moved **outside** the editor are detected on project open and on **Refresh**: the asset database (`ProjectSettings/AssetDatabase.json`) matches files by name, size and content hash and rewrites references. External folder moves are tracked file by file. Duplicate/Delete do not yet carry sidecars.
 
 ---
 
@@ -694,6 +737,24 @@ When a GameObject with an `Animator` component is selected, the Animation panel 
 - **Inspector integration** — selected states show their clip assignment and transition conditions in the Inspector
 
 States and transitions are stored on the `Animator` as `StateList` / `TransitionList` and **persist in `.scene` files** and across **Play → Stop** snapshot restore. Save the scene after editing the state machine so clip paths are written to disk.
+
+The State Machine view shows condition summaries on transitions, blend-tree badges, the default state (orange) and an **Any State** node; right-click a state → **Set as Default**. The **Add Transition** dialog creates typed conditions and has an exit-time checkbox. Add/delete in the view are undoable (dragging node positions is not). The view shows the base layer only; other layers are edited in the Inspector.
+
+### Animator Controller (Inspector)
+Select an object with an `Animator`. The **Animator Controller** section below the regular fields edits:
+- **Parameters** — **+ Float / Int / Bool / Trigger** with defaults.
+- **States** — **+ State** (clip) or **+ Blend Tree** (type, parameter(s), **+ Motion** with threshold or 2D position).
+- **Transitions** — From (or Any State) / To, duration, exit time, and **+ Condition** rows (all must pass).
+- **Layers** — **+ Layer**, weight, Override/Additive, bone mask (comma-separated, optional children). **Editing layer** picks which layer's states and transitions are shown.
+- **Root motion** — Apply Root Motion, Root Bone Name, Scale, Include Y.
+
+All edits are undoable and saved with the scene.
+
+### Animation Events
+- The thin lane under the time ruler shows event markers. **Double-click** it (or press **+ Event** in the left list) to add an event; **drag** a marker to move it; **right-click** a marker to delete it.
+- Edit time, method name and optional string/float/int arguments in the **Events** list.
+- Event edits are undoable and saved into the clip file automatically; **Save** in the toolbar writes keyframes too. Clips without an asset file (embedded in a model) keep edits in memory and show "not saved".
+- At runtime the event calls the named method on every enabled Behavior of the GameObject (see [03 — Animator](03_Components_Reference.md#animator)).
 
 ---
 
@@ -887,6 +948,8 @@ The Profiler panel and Game View HUD display real-time performance metrics:
 | **Script costs** | Per-behavior Update ms when sampling is enabled (Game View HUD + Profiler) |
 | **GC / allocation** | Managed allocation rate (smoothed KB/frame, raw this-frame in parentheses), managed heap MB, and cumulative Gen0 / Gen1 / Gen2 collection counts |
 | **Pass breakdown** | `FrameProfile` ms per slice (Shadows, Scene, Planet ground/water/plants, PostFX, UI, Present, etc.) in the Profiler panel and on the Xbox host’s rolling `player.log` reports |
+| **GPU** | GPU time per pass (Shadow, Scene, Post, Particles, UI) from non-blocking `GL_TIME_ELAPSED` timer queries (a ring of 3 per pass, read only when available, so values lag 1–2 frames). Needs desktop GL 3.3+ or OpenGL ES with `GL_EXT_disjoint_timer_query` (often missing on ANGLE) — otherwise shows "unavailable". Recorded for Game View and the player while the profiler is enabled; off on Xbox UWP |
+| **GPU memory (est.)** | Estimated texture and mesh memory with counts (`GpuMemoryStats`, fed by every `GPUTexture` upload and `GPUMesh` buffer upload, released on dispose). Mipmapped textures count 4/3 of the base level; compressed textures use their real size. Raw GL buffers outside those wrappers (UI canvas, particles, auto-instancing) are not counted |
 
 Access the full Profiler panel via **Window > Profiler**.
 
@@ -913,7 +976,7 @@ Access via **Project > Build Settings**.
 
 ## Input Remapping
 
-Access via **Settings > Input** or the Input Remapping window.
+Access via **Settings → Input Remapping**.
 
 ### Default Axis Bindings
 | Axis | Positive Keys | Negative Keys | Gamepad | Type |
@@ -964,10 +1027,15 @@ Pads use `IInputBackend`: Windows tries **XInput**, then **SDL2**, and initializ
 | **Ctrl+S** | Save scene |
 | **Ctrl+Z** | Undo (global editor undo/redo via `Edit → Undo`, or local undo inside text boxes and graph/script editors) |
 | **Ctrl+Y** / **Ctrl+Shift+Z** | Redo (`Edit → Redo`) |
-| **Ctrl+B** | Compile scripts |
+| **Ctrl+P** | Quick Open (find any project file) |
+| **Ctrl+Shift+P** | Command palette (includes **Scripts: Compile and Reload Extensions**) |
+| **Ctrl+Shift+R** | Reveal the selected object's asset in the Project panel |
+| **Ctrl+Shift+B** | Build All scripts (inside the Script Editor window) |
 | **Delete** | Delete selected object |
-| **F5** | Play / Stop game |
-| **F6** | Pause game |
+| **F1** | Open the Engine Guide |
+| **F5** | Play / Stop game (ignored while typing in a text box) |
+
+There is no global Pause shortcut — use the **Pause** button in the Game View toolbar (and **Step** while paused). Custom bindings for registered commands live in `ProjectSettings/editor_shortcuts.json`.
 
 ---
 
@@ -978,30 +1046,40 @@ Pads use `IInputBackend`: Windows tries **XInput**, then **SDL2**, and initializ
 |------|-------------|
 | **New Project** | Create a new project folder with structure |
 | **Open Project** | Load an existing project from `project.json` and auto-restore `lastOpenedScenePath` if available |
-| **Close** | Close the current project |
-| **Save Scene** | Save the current scene to `.scene` file |
+| **Project hub…** | Open the welcome hub (create/open projects) |
+| **Save Scene** | Save the current scene to `.scene` file (asks for a path only if the scene has never been saved) |
 | **Load Scene** | Open and load a `.scene` file (also updates `lastOpenedScenePath` in `project.json`) |
+| **Recent Scenes** | Reopen a recently used scene in this project |
 | **Autosave** | Toggle autosave and set 1/5/10 minute intervals (per-project) |
-| **Recent** | Open recent/pinned projects and pin/unpin current project |
+| **Build Settings...** | Open the Build Settings window |
 | **Validate Project** | Run missing-reference checks and print results to Console |
-| **Build Settings** | Open the Build Settings window |
+| **Close Project** | Close the current project |
+| **Reveal in Explorer** | Open the project folder in Windows Explorer |
+| **Recent** | Open recent/pinned projects and pin/unpin current project |
 
 ### Window Menu
 | Item | Description |
 |------|-------------|
 | **Reset Layout** | Restore default panel arrangement |
-| **Shader Editor** | Open the visual shader graph editor |
-| **Biome Graph** | Open the biome graph editor for `PlanetTerrain` |
-| **New Animation Tab** | Open a new Animation panel tab |
-| **New Timeline Tab** | Open a new Timeline Sequencer panel tab |
-| **New Blueprint Tab** | Open a new Visual Blueprint graph editor tab (`.blueprint` assets) |
-| **Profiler** | Open the performance profiler panel |
-| Panel list | Open/focus specific panels |
+| **Layout Presets** | Save / load up to three custom layouts (Preset 1–3) |
+| **New ▸** | Open another tab: Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline, Profiler, Shader Editor, Biome Graph, Blueprint (`.blueprint` assets), Extensions Status, plus **Add-on panels** from extensions |
 
 ### Settings Menu
 | Item | Description |
 |------|-------------|
-| **Input** | Open the Input Remapping window |
+| **Input Remapping** | Open the Input Remapping window |
+| **Physics Layers…** | Edit layer names and the collision matrix (`ProjectSettings/physics.layers.json`) |
+| **Quality Settings…** | Preset, shadows, shadow resolution cap, max cascades, render scale, VSync, target frame rate (saved to `ProjectSettings/rendering.json`) |
+| **Audio Mixer…** | Edit mixer groups (`ProjectSettings/audio.mixer.json`) |
+| **Bake NavMesh** | Bake navigation data for the open scene |
+| **Clear Console on Play** | Toggle: clear the Console each time Play starts |
+| **Script editor: line numbers / word wrap** | Toggles for the built-in Script Editor |
+
+### Help Menu
+| Item | Description |
+|------|-------------|
+| **Guide** (F1) | Open the Engine Guide window |
+| **About Engine 1.0 Orrery...** | Version information |
 
 ### Extension Menus
 Additional menus appear dynamically when editor extensions are compiled. Each `EditorExtension` class can add top-level menus with items, separators, sub-menus, toggles, and command invocations.

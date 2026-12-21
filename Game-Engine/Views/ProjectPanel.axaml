@@ -235,6 +235,8 @@
 								<MenuItem Header="New _C# Script" Click="OnNewScriptClick"/>
 								<MenuItem Header="New _Scene"     Click="OnNewSceneClick"/>
 								<MenuItem Header="New _Material"  Click="OnNewMaterialClick"/>
+								<MenuItem Header="New _Data Asset…" Click="OnNewDataAssetClick"/>
+								<MenuItem Header="New _Localization Table" Click="OnNewLocalizationTableClick"/>
 							</MenuItem>
 							<Separator/>
 							<MenuItem Header="_Import Files…" Click="OnImportFilesClick"/>

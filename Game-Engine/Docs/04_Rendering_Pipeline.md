@@ -42,6 +42,24 @@ Each frame, both SceneView and GameView execute these passes in order:
 - **Xbox UWP (`#if XBOX_UWP`):** **2-cascade** texel-snapped CSM (resolution clamped **256–512** per map; host default **384×384**, `MaxShadowDistance` = **120** world units) plus a fallback `ShadowMapGPU` at the same resolution. Far cascade skips planet-leaf shadow draws via `SkipPlanetLeafShadows` so crust LOD meshes are not redrawn at full cost for both cascades. `XboxGameLoop` logs the budget; desktop is unchanged. Still uses `SampleShadowCascaded` in planet/standard shaders when cascades are bound.
 - **Type:** Directional light orthographic projection per cascade
 - **Light direction:** Computed from the active directional `Light` (or `Skybox.SunElevation` / `Skybox.Yaw` fallback)
+- **Main light drives the maps:** the main light (first enabled directional light, else any light; `Light.FindMainLight`) owns the shadow maps. Its *Cast Shadows*, *Shadow Resolution* (clamped to the project cap, 256–4096), *Cascade Count* (1–4, clamped to the project's Max cascades) and *Cascade Split Lambda* (0 = uniform, 1 = logarithmic) take effect immediately; maps are rebuilt only when resolution or cascade count changes. With *Cast Shadows* off — or **Shadows** off in Quality Settings — the shadow pass is skipped and receivers render fully lit. Game View, Engine.Player and Scene View share this logic.
+- **Receive Shadows:** `MeshRenderer.ReceiveShadows = false` keeps a mesh from being darkened by shadow maps in the Standard forward shader, the deferred path (flag packed into the top bit of the G-buffer AO channel, so AO is 7-bit), custom surface shaders and auto-instanced batches (the flag is part of the batch key). The mesh still casts if *Cast Shadows* is on. Terrain and planet shaders ignore the flag.
+
+### Quality Settings
+**Settings → Quality Settings…** edits per-project quality, saved in `ProjectSettings/rendering.json` under `"quality"` (`ProjectQualitySettings`; the file is already copied into builds and the player loads it at startup).
+
+| Preset | Shadow cap | Max cascades | Render scale |
+|---|---|---|---|
+| Low | 512 | 2 | 0.75 |
+| Medium (default — matches previous engine behavior) | 1024 | 4 | 1.0 |
+| High | 2048 | 4 | 1.0 |
+| Ultra | 4096 | 4 | 1.0 |
+
+- **Shadows**: master switch for real-time shadows (Game View, player, Scene View).
+- **Shadow resolution cap / Max cascades**: upper bounds for the main light's *Shadow Resolution* and *Cascade Count*.
+- **Render scale (0.5–2.0)**: the 3D scene renders at this fraction of the Game View / player resolution and is resampled during post-processing; UI and particles stay at native resolution. Scene View is not scaled.
+- **VSync / Target frame rate**: sets the play-view update/render tick (VSync on = 60 Hz, or slower with a cap; off = the cap, or uncapped). The Avalonia compositor is always display-synced, so it cannot run faster than the monitor refresh.
+- Editing any field switches the preset to **Custom**. Changes preview live; **Save** persists them; closing without saving reverts.
 
 ### Shadow Pass
 1. Compute sun direction and split the camera frustum into 4 cascades (texel-snapped to eliminate shimmering during camera movement)

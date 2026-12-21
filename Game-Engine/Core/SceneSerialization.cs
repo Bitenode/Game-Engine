@@ -490,6 +490,7 @@ namespace Game_Engine.Core
                             instance.SetEnabledSilent(eb);
                         else
                             pi.SetValue(instance, converted);
+                        if (converted is Events.EngineEvent ev) ev.Owner = go;
                     }
                     catch
                     {
@@ -726,6 +727,14 @@ namespace Game_Engine.Core
                 return value;
             }
 
+            // Inspector-wired events: listeners as JSON, targets as hierarchy paths
+            if (typeof(Events.EngineEvent).IsAssignableFrom(t))
+                return ((Events.EngineEvent)value).ToJson((declaringInstance as Behavior)?.gameObject);
+
+            // Data assets are stored by path and loaded (cached) on restore.
+            if (typeof(Data.DataAsset).IsAssignableFrom(t))
+                return string.IsNullOrEmpty(((Data.DataAsset)value).AssetPath) ? Skip.Value : ((Data.DataAsset)value).AssetPath;
+
             // Block engine refs
             if (typeof(GameObject).IsAssignableFrom(t)
              || typeof(Behavior).IsAssignableFrom(t)
@@ -898,6 +907,17 @@ namespace Game_Engine.Core
         static object? ConvertPersisted(object? jsonValue, Type targetType)
         {
             if (jsonValue == null) return null;
+
+            if (typeof(Events.EngineEvent).IsAssignableFrom(targetType))
+                return Events.EngineEvent.FromPersisted(jsonValue, targetType);
+
+            if (typeof(Data.DataAsset).IsAssignableFrom(targetType))
+            {
+                var assetPath = jsonValue is JsonElement dje ? (dje.ValueKind == JsonValueKind.String ? dje.GetString() : null) : jsonValue as string;
+                if (string.IsNullOrWhiteSpace(assetPath)) return null;
+                var loaded = Data.DataAsset.Load(assetPath);
+                return targetType.IsInstanceOfType(loaded) ? loaded : null;
+            }
 
             if (targetType == typeof(Color))
             {

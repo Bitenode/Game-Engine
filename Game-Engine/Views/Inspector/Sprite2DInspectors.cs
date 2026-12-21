@@ -25,8 +25,7 @@ sealed class SpriteRendererInspector : ComponentInspector<SpriteRenderer>
             int r = Math.Max(1, (int)(rows.Value ?? 1));
             int cx = Math.Clamp((int)(col.Value ?? 0), 0, c - 1);
             int ry = Math.Clamp((int)(row.Value ?? 0), 0, r - 1);
-            target.SetSpriteFromGrid(cx, ry, c, r);
-            SceneService.NotifyChanged();
+            Sprite2DEditOps.ApplyAtlasSlice(target, cx, ry, c, r);
         };
         yield return new TextBlock { Text = "Atlas slice (columns × rows → UV rect)", FontSize = 11, Opacity = 0.8 };
         yield return new StackPanel
@@ -63,17 +62,38 @@ sealed class SpriteAnimatorInspector : ComponentInspector<SpriteAnimator>
             FontSize = 11,
             Opacity = 0.85
         };
+        var pick = new ComboBox { Width = 140, PlaceholderText = "clip to remove" };
+        void Refresh()
+        {
+            list.Text = FormatClips(target);
+            var names = target.GetClips().Select(c => c.Name).ToList();
+            var keep = pick.SelectedItem as string;
+            pick.ItemsSource = names;
+            pick.SelectedItem = keep != null && names.Contains(keep) ? keep : null;
+        }
+        Refresh();
+
         var add = new Button { Content = "Add / update clip", Padding = new Avalonia.Thickness(8, 2) };
         add.Click += (_, _) =>
         {
             string name = string.IsNullOrWhiteSpace(nameBox.Text) ? "clip" : nameBox.Text!.Trim();
-            target.AddClip(name, (int)(start.Value ?? 0), Math.Max(1, (int)(count.Value ?? 1)),
-                (float)(fps.Value ?? 12), loop: true);
-            list.Text = FormatClips(target);
-            SceneService.NotifyChanged();
+            Sprite2DEditOps.AddOrUpdateClip(target, name, (int)(start.Value ?? 0), Math.Max(1, (int)(count.Value ?? 1)),
+                (float)(fps.Value ?? 12), loop: true, Refresh);
+        };
+        var remove = new Button { Content = "Remove clip", Padding = new Avalonia.Thickness(8, 2) };
+        remove.Click += (_, _) =>
+        {
+            if (pick.SelectedItem is string name)
+                Sprite2DEditOps.RemoveClip(target, name, Refresh);
         };
         yield return new TextBlock { Text = "Named clips (persisted)", FontSize = 11, Opacity = 0.8 };
         yield return list;
+        yield return new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Children = { pick, remove }
+        };
         yield return new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -125,5 +145,64 @@ sealed class NavMeshAgentInspector : ComponentInspector<NavMeshAgent>
                 Opacity = 0.8
             }}
         };
+    }
+}
+
+/// <summary>Undoable edits behind the SpriteRenderer / SpriteAnimator inspector buttons.</summary>
+public static class Sprite2DEditOps
+{
+    static void Run(string label, Action undo, Action redo)
+    {
+        if (UndoService.IsExecuting)
+        {
+            redo();
+            SceneService.NotifyChanged();
+            return;
+        }
+        UndoService.RecordAction(label, undo, redo, executeNow: true);
+    }
+
+    public static void ApplyAtlasSlice(SpriteRenderer sr, int col, int row, int cols, int rows)
+    {
+        var (ux, uy, uw, uh) = (sr.UVX, sr.UVY, sr.UVWidth, sr.UVHeight);
+        Run("Apply Atlas Slice",
+            () =>
+            {
+                sr.UVX = ux; sr.UVY = uy; sr.UVWidth = uw; sr.UVHeight = uh;
+                sr.RebuildVisual();
+            },
+            () => sr.SetSpriteFromGrid(col, row, cols, rows));
+    }
+
+    public static void AddOrUpdateClip(SpriteAnimator anim, string name, int startFrame, int frameCount,
+        float fps, bool loop, Action? refresh = null)
+    {
+        string before = anim.ClipsJson ?? "[]";
+        Run("Add Sprite Clip",
+            () => SetClipsJson(anim, before, refresh),
+            () =>
+            {
+                anim.AddClip(name, startFrame, frameCount, fps, loop);
+                refresh?.Invoke();
+            });
+    }
+
+    public static bool RemoveClip(SpriteAnimator anim, string name, Action? refresh = null)
+    {
+        if (!anim.GetClips().Any(c => c.Name == name)) return false;
+        string before = anim.ClipsJson ?? "[]";
+        var remaining = anim.GetClips().Where(c => c.Name != name).ToList();
+        string after = System.Text.Json.JsonSerializer.Serialize(remaining);
+        Run("Remove Sprite Clip",
+            () => SetClipsJson(anim, before, refresh),
+            () => SetClipsJson(anim, after, refresh));
+        return true;
+    }
+
+    static void SetClipsJson(SpriteAnimator anim, string json, Action? refresh)
+    {
+        anim.ClipsJson = json;
+        anim.PostDeserialize();
+        refresh?.Invoke();
     }
 }

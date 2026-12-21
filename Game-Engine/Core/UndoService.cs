@@ -306,6 +306,49 @@ namespace Game_Engine.Core
             RefreshUI();
         }
 
+        static UndoEntry[]? _playSavedUndo;
+        static UndoEntry[]? _playSavedRedo;
+
+        /// <summary>True between <see cref="BeginPlaySession"/> and <see cref="EndPlaySession"/>.</summary>
+        public static bool IsPlaySessionActive => _playSavedUndo != null;
+
+        /// <summary>
+        /// Set aside the edit-mode history when Play starts. Play-mode edits and scene reloads only affect
+        /// the live stacks; <see cref="EndPlaySession"/> puts the edit-mode history back.
+        /// </summary>
+        public static void BeginPlaySession()
+        {
+            if (_playSavedUndo != null) return;
+            _playSavedUndo = new UndoEntry[_undo.Count];
+            _undo.CopyTo(_playSavedUndo, 0);
+            _playSavedRedo = new UndoEntry[_redo.Count];
+            _redo.CopyTo(_playSavedRedo, 0);
+        }
+
+        /// <summary>
+        /// Restore the history saved by <see cref="BeginPlaySession"/>. <paramref name="remap"/> pairs pre-Play
+        /// objects with the instances recreated when the pre-Play snapshot was reloaded.
+        /// </summary>
+        public static void EndPlaySession(IReadOnlyDictionary<object, object>? remap)
+        {
+            if (_playSavedUndo == null) return;
+            _undo.Clear();
+            _redo.Clear();
+            _groupDepth = 0;
+            _groupCommands.Clear();
+            foreach (var e in _playSavedUndo) _undo.AddLast(e);
+            foreach (var e in _playSavedRedo ?? Array.Empty<UndoEntry>()) _redo.AddLast(e);
+            _playSavedUndo = null;
+            _playSavedRedo = null;
+
+            if (remap != null && remap.Count > 0)
+            {
+                foreach (var e in _undo) PlayModeUndoRemap.Remap(e.Command, remap);
+                foreach (var e in _redo) PlayModeUndoRemap.Remap(e.Command, remap);
+            }
+            Changed?.Invoke();
+        }
+
         private static void ClearSilent()
         {
             _undo.Clear();

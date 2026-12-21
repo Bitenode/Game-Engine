@@ -1,0 +1,13 @@
+{
+  "$type": "SampleItemData",
+  "DisplayName": "Sword",
+  "NameKey": "item.sword",
+  "Price": 120,
+  "Weight": 3.5,
+  "Stackable": false,
+  "Rarity": "Rare",
+  "Tags": [
+    "weapon",
+    "melee"
+  ]
+}

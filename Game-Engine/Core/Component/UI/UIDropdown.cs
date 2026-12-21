@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using Avalonia.Media;
+using Game_Engine.Core.Events;
 
 namespace Game_Engine.Core.Component.UI
 {
@@ -17,6 +18,14 @@ namespace Game_Engine.Core.Component.UI
         [Persist] public bool Interactable { get; set; } = true;
 
         public event Action<int>? OnSelectionChanged;
+
+        /// <summary>Inspector-wired listeners; Dynamic listeners receive the new index.</summary>
+        [Persist] public EngineEvent<int> OnSelectionChangedEvent
+        {
+            get => _onSelectionChangedEvent;
+            set => _onSelectionChangedEvent = value ?? new EngineEvent<int>();
+        }
+        private EngineEvent<int> _onSelectionChangedEvent = new();
 
         public override void OnEnable()
         {
@@ -55,6 +64,8 @@ namespace Game_Engine.Core.Component.UI
             SelectedIndex = n;
             try { OnSelectionChanged?.Invoke(SelectedIndex); }
             catch (Exception ex) { Log.Error(ex, "UIDropdown.OnSelectionChanged"); }
+            _onSelectionChangedEvent.Owner = gameObject;
+            _onSelectionChangedEvent.Invoke(SelectedIndex);
         }
 
         public void Cycle(int delta) => SetIndex(SelectedIndex + delta);

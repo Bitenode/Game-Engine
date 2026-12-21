@@ -35,6 +35,12 @@ public sealed class ViewRenderResources : IDisposable
     public int SceneW, SceneH, GBufferW, GBufferH;
     public bool IsES { get; set; }
 
+    /// <summary>GPU pass timers (null when the context has no timer queries).</summary>
+    public GpuPassTimers? GpuTimers { get; private set; }
+
+    /// <summary>Incremented whenever <see cref="EnsureShadowConfig"/> rebuilds the shadow maps.</summary>
+    public int ShadowGeneration { get; private set; }
+
     /// <summary>When false, <see cref="Dispose"/> does not free GPU objects.</summary>
     public bool OwnsResources { get; set; } = true;
 
@@ -100,9 +106,53 @@ public sealed class ViewRenderResources : IDisposable
         }
 #else
         if (csmResolution > 0)
-            CascadedShadow = new CascadedShadowMap(g, cascadeCount: 4, resolution: csmResolution);
+        {
+            var quality = ProjectQualitySettings.Current;
+            CascadedShadow = new CascadedShadowMap(g,
+                cascadeCount: quality.EffectiveCascadeCount(4),
+                resolution: quality.EffectiveShadowResolution(csmResolution));
+        }
 #endif
         Canvas = new CanvasRenderer(g, Shaders);
+        GpuTimers = GpuPassTimers.TryCreate(g, es);
+    }
+
+    /// <summary>
+    /// Rebuild the cascaded (and single fallback) shadow maps when the requested per-cascade
+    /// resolution or cascade count differs from what is allocated. Cheap when nothing changed.
+    /// </summary>
+    public bool EnsureShadowConfig(int resolution, int cascadeCount)
+    {
+        if (_gl == null) return false;
+#if XBOX_UWP
+        resolution = Math.Clamp(resolution, 256, 512);
+        cascadeCount = Math.Clamp(cascadeCount, 1, 2);
+#else
+        resolution = Math.Clamp(resolution, ProjectQualitySettings.MinShadowResolution, ProjectQualitySettings.MaxShadowResolution);
+        cascadeCount = Math.Clamp(cascadeCount, 1, 4);
+#endif
+        bool changed = false;
+        if (CascadedShadow != null
+            && (CascadedShadow.CascadeCount != cascadeCount || CascadedShadow.Cascades[0].Width != resolution))
+        {
+            float maxDist = CascadedShadow.MaxShadowDistance;
+            CascadedShadow.Dispose();
+            CascadedShadow = new CascadedShadowMap(_gl, cascadeCount, resolution) { MaxShadowDistance = maxDist };
+            changed = true;
+        }
+        if (Shadow != null && Shadow.Width != resolution)
+        {
+            var lightVp = Shadow.LightVP;
+            Shadow.Dispose();
+            Shadow = new ShadowMapGPU(_gl, resolution, resolution) { LightVP = lightVp };
+            changed = true;
+        }
+        if (changed)
+        {
+            ShadowGeneration++;
+            Game_Engine.Core.Log.Info($"[Shadows] Rebuilt shadow maps: {CascadedShadow?.CascadeCount ?? 0}×{resolution}");
+        }
+        return changed;
     }
 
     /// <summary>
@@ -277,6 +327,7 @@ public sealed class ViewRenderResources : IDisposable
             ProbeCaptureSize = 0;
         }
 
+        GpuTimers?.Dispose(); GpuTimers = null;
         Canvas?.Dispose(); Canvas = null;
         TiledLights?.Dispose(); TiledLights = null;
         CascadedShadow?.Dispose(); CascadedShadow = null;

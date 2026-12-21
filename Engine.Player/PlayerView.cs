@@ -94,6 +94,8 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             }
         };
         _fixedTimer.Tick += (_, __) => TickFixedUpdate();
+        ApplyQualityFramePacing();
+        ProjectQualitySettings.Changed += () => Dispatcher.UIThread.Post(ApplyQualityFramePacing);
 
         // Play-mode NotifyChanged is extremely chatty (transforms). Do not InvalidateAll here —
         // that wiped BCn skip state and re-probed every texture path every frame.
@@ -112,6 +114,17 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         RebuildSceneCaches();
         _fpsTick.Restart();
         _fpsWindow.Restart();
+    }
+
+    /// <summary>
+    /// Avalonia presents through its compositor (no swap-interval control). VSync on keeps the 60 Hz tick;
+    /// off or a frame cap from Quality Settings changes the tick that drives Update and render requests.
+    /// </summary>
+    void ApplyQualityFramePacing()
+    {
+        var q = ProjectQualitySettings.Current;
+        _updateTimer.Interval = TimeSpan.FromMilliseconds(
+            ProjectQualitySettings.FrameIntervalMs(q.VSync, q.TargetFrameRate, minIntervalMs: 2.0));
     }
 
     /// <summary>Called by PlayerWindow after loading the startup scene.</summary>
@@ -142,7 +155,8 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             _glCtx = new GLContext(name => gl.GetProcAddress(name));
             var g = _glCtx.GL;
             _res = new ViewRenderResources();
-            _res.Initialize(g, _glCtx.IsES, shadowResolution: 768);
+            int shadowRes = ProjectQualitySettings.Current.EffectiveShadowResolution(Light.FindMainLight()?.ShadowResolution ?? 2048);
+            _res.Initialize(g, _glCtx.IsES, shadowResolution: shadowRes, csmResolution: shadowRes);
             _frame.Res = _res;
             _frame.FpsTick.Restart();
             _frame.FpsWindow.Restart();
@@ -248,7 +262,13 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             return;
         }
         if (!_playing) return;
-        Input.FeedKeyDown(KeyMap.FromAvalonia(e.Key));
+        var code = KeyMap.FromAvalonia(e.Key);
+        Input.FeedKeyDown(code);
+        if (Game_Engine.Core.Component.UI.UIInputField.AnyFocused)
+        {
+            Input.PushFieldEdit(code, e.KeyModifiers.HasFlag(KeyModifiers.Shift), e.KeyModifiers.HasFlag(KeyModifiers.Control));
+            e.Handled = true;
+        }
     }
 
     void OnKeyUp(object? s, KeyEventArgs e)

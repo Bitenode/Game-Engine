@@ -120,9 +120,14 @@ namespace Game_Engine.Core.Physics
         /// Returns true if any terrain was hit, with the highest Y and its normal.
         /// </summary>
         public static bool SampleTerrainHeight(float worldX, float worldZ, out float groundY, out System.Numerics.Vector3 groundNormal)
+            => SampleTerrainHeight(worldX, worldZ, out groundY, out groundNormal, out _);
+
+        /// <summary>Same as the other overload and also reports which <see cref="Terrain"/> supplied the height.</summary>
+        public static bool SampleTerrainHeight(float worldX, float worldZ, out float groundY, out System.Numerics.Vector3 groundNormal, out Terrain? terrain)
         {
             groundY = float.NegativeInfinity;
             groundNormal = System.Numerics.Vector3.UnitY;
+            terrain = null;
             bool anyHit = false;
 
             for (int i = 0; i < _terrains.Count; i++)
@@ -133,6 +138,7 @@ namespace Game_Engine.Core.Physics
                     {
                         groundY = y;
                         groundNormal = n;
+                        terrain = _terrains[i];
                         anyHit = true;
                     }
                 }

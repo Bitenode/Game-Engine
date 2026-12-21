@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace Game_Engine.Core
 {
@@ -74,23 +75,70 @@ namespace Game_Engine.Core
             var hits = Lookup(assetsRoot, name);
             if (hits == null || hits.Count == 0) return null;
             if (hits.Count == 1) return hits[0];
+            return ChooseBestCandidate(stored, hits, warn: true);
+        }
 
-            string? best = null;
-            int bestScore = -1;
-            foreach (var hit in hits)
+        static readonly HashSet<string> s_warnedAmbiguous = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Pick the file among same-named <paramref name="candidates"/> whose path shares the longest
+        /// trailing run of folders with <paramref name="stored"/>. Ties go to the candidate that shares the
+        /// most folder names anywhere, then the shortest path. Logs the candidates once per stored path.
+        /// </summary>
+        public static string? ChooseBestCandidate(string stored, IReadOnlyList<string> candidates, bool warn = true)
+        {
+            if (candidates == null || candidates.Count == 0) return null;
+            if (candidates.Count == 1) return candidates[0];
+
+            var parts = stored.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+            var storedFolders = new HashSet<string>(parts.Take(Math.Max(0, parts.Length - 1)), StringComparer.OrdinalIgnoreCase);
+
+            var scored = candidates.Select(hit =>
             {
                 var hp = hit.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
-                int score = 0;
-                while (score < hp.Length - 1 && score < parts.Length - 1
-                       && hp[hp.Length - 2 - score].Equals(parts[parts.Length - 2 - score], StringComparison.OrdinalIgnoreCase))
-                    score++;
-                if (score > bestScore)
+                int suffix = 0;
+                while (suffix < hp.Length - 1 && suffix < parts.Length - 1
+                       && hp[hp.Length - 2 - suffix].Equals(parts[parts.Length - 2 - suffix], StringComparison.OrdinalIgnoreCase))
+                    suffix++;
+                int shared = 0;
+                for (int i = 0; i < hp.Length - 1; i++)
+                    if (storedFolders.Contains(hp[i])) shared++;
+                return (Hit: hit, Suffix: suffix, Shared: shared);
+            })
+            .OrderByDescending(s => s.Suffix)
+            .ThenByDescending(s => s.Shared)
+            .ThenBy(s => s.Hit.Length)
+            .ThenBy(s => s.Hit, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+            var top = scored[0];
+            string best = top.Hit;
+            int bestSuffix = top.Suffix;
+            int tiesAtBest = scored.Count(s => s.Suffix == top.Suffix && s.Shared == top.Shared) - 1;
+
+            if (warn)
+            {
+                bool first;
+                lock (s_lock) first = s_warnedAmbiguous.Add(stored);
+                if (first)
                 {
-                    bestScore = score;
-                    best = hit;
+                    var list = string.Join(", ", candidates.Select(c => "'" + c + "'"));
+                    var why = tiesAtBest > 0 ? "several match equally well" : $"{bestSuffix} parent folder(s) match";
+                    Log.Warning($"[Assets] '{stored}' is missing; {candidates.Count} files share its name ({why}). Using '{best}'. Candidates: {list}");
                 }
             }
             return best;
+        }
+
+        /// <summary>Drop the file-name index (call after files are moved or renamed in the editor).</summary>
+        public static void InvalidateIndex()
+        {
+            lock (s_lock)
+            {
+                s_byName = null;
+                s_indexRoot = null;
+                s_indexBuiltUtc = DateTime.MinValue;
+            }
         }
 
         static List<string>? Lookup(string assetsRoot, string fileName)

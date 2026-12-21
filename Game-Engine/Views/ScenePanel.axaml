@@ -173,6 +173,52 @@
 					</StackPanel>
 				</Border>
 
+				<!-- 2D mode -->
+				<ToggleButton Classes="scene-tool-toggle"
+							  Content="2D"
+							  Margin="0,1,6,1"
+							  VerticalAlignment="Center"
+							  ToolTip.Tip="2D mode: orthographic XY view. Wheel zooms at the cursor, right/middle-drag (or WASD) pans, F frames the selection."
+							  IsChecked="{Binding ElementName=Scene, Path=Is2D, Mode=TwoWay}" />
+
+				<!-- Gizmo snapping -->
+				<ToggleButton x:Name="SnapToggle"
+							  Classes="scene-tool-toggle"
+							  Content="Snap"
+							  Margin="0,1,0,1"
+							  VerticalAlignment="Center"
+							  ToolTip.Tip="Snap Move / Rotate / Scale gizmo drags (Ctrl+G). Holding Ctrl while dragging inverts it." />
+				<Button x:Name="SnapSettingsButton"
+						Classes="scene-tool-btn"
+						Content="▾"
+						Margin="2,1,6,1"
+						VerticalAlignment="Center"
+						ToolTip.Tip="Snap increments">
+					<Button.Flyout>
+						<Flyout Placement="BottomEdgeAlignedLeft">
+							<Grid ColumnDefinitions="Auto,8,110" RowDefinitions="Auto,6,Auto,6,Auto" Margin="6,4">
+								<TextBlock Grid.Row="0" Grid.Column="0" Text="Move (units)" VerticalAlignment="Center"/>
+								<NumericUpDown x:Name="SnapMoveBox" Grid.Row="0" Grid.Column="2"
+											   Minimum="0.001" Maximum="1000" Increment="0.25" FormatString="0.###"/>
+								<TextBlock Grid.Row="2" Grid.Column="0" Text="Rotate (°)" VerticalAlignment="Center"/>
+								<NumericUpDown x:Name="SnapAngleBox" Grid.Row="2" Grid.Column="2"
+											   Minimum="0.1" Maximum="180" Increment="5" FormatString="0.##"/>
+								<TextBlock Grid.Row="4" Grid.Column="0" Text="Scale (step)" VerticalAlignment="Center"/>
+								<NumericUpDown x:Name="SnapScaleBox" Grid.Row="4" Grid.Column="2"
+											   Minimum="0.001" Maximum="10" Increment="0.05" FormatString="0.###"/>
+							</Grid>
+						</Flyout>
+					</Button.Flyout>
+				</Button>
+
+				<!-- Tilemap painting -->
+				<ToggleButton x:Name="TilePaintToggle"
+							  Classes="scene-tool-toggle"
+							  Content="Tile Paint"
+							  Margin="0,1,6,1"
+							  VerticalAlignment="Center"
+							  ToolTip.Tip="Paint tiles on the selected Tilemap (tools and palette are in its Inspector). Esc exits." />
+
 				<!-- AA x2 toggle -->
 				<ToggleButton Classes="scene-tool-toggle"
 							  Content="AA ×2"

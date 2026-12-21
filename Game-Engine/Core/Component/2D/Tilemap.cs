@@ -172,6 +172,34 @@ namespace Game_Engine.Core.Component
             return _tiles.TryGetValue((x, y), out var tile) ? tile : TileData.Empty;
         }
 
+        /// <summary>True when a non-empty tile is stored at the given grid position.</summary>
+        public bool TryGetTile(int x, int y, out TileData tile)
+            => _tiles.TryGetValue((x, y), out tile) && tile.TileId >= 0;
+
+        /// <summary>True when the cell lies inside <see cref="Width"/> × <see cref="Height"/>.</summary>
+        public bool InBounds(int x, int y) => x >= 0 && x < Width && y >= 0 && y < Height;
+
+        /// <summary>
+        /// Apply many cell edits with a single re-encode. A null (or negative id) entry clears the cell;
+        /// sets outside the grid bounds are ignored, clears always apply.
+        /// </summary>
+        public void ApplyTiles(IEnumerable<(int x, int y, TileData? tile)> changes)
+        {
+            bool any = false;
+            foreach (var (x, y, tile) in changes)
+            {
+                if (tile is not { TileId: >= 0 } t)
+                {
+                    any |= _tiles.Remove((x, y));
+                    continue;
+                }
+                if (!InBounds(x, y)) continue;
+                _tiles[(x, y)] = t;
+                any = true;
+            }
+            if (any) MarkDirty();
+        }
+
         /// <summary>Remove (clear) a tile at the given grid position.</summary>
         public void ClearTile(int x, int y)
         {

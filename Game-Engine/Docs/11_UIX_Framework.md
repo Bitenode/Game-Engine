@@ -4,6 +4,8 @@
 
 UIX is a lightweight **declarative UI framework** built on top of Avalonia that provides a virtual-DOM-like API for creating editor windows, dialogs, and custom inspector panels. It separates UI definition (virtual nodes) from rendering (Avalonia control generation) and windowing (window management), making it easy to build rich editor tools from scripts and extensions without directly working with Avalonia's control hierarchy.
 
+> UIX is editor-only. For **in-game** UI (Canvas, `UIText` rich text and the Latin-1/Extended-A default font, `UIInputField` selection and clipboard, Inspector-wired `EngineEvent` listeners, `LocalizedText`) see [03 — Runtime UI System](03_Components_Reference.md#runtime-ui-system) and [06 — Inspector-wired events](06_Scripting_And_Extensibility.md#inspector-wired-events-engineevent).
+
 ### Architecture
 
 ```
@@ -569,7 +571,7 @@ The engine ships with working UIX examples in `Standard Assets/Code Examples/` (
 | `FullFeatureDemoExtension.cs` | All 21 UIX widget types showcased in a single `WindowKit` window |
 | `ListAndPropsDemo.cs` | `VListBox` + `VGrid` property editing pattern, `VMount` for custom Avalonia controls |
 
-These are runnable examples — compile them with **Ctrl+B** and they appear in the editor's menu bar.
+These are runnable examples — compile them (Script Editor **Build All** / **Ctrl+Shift+B**, or command palette **Scripts: Compile and Reload Extensions**) and they appear in the editor's menu bar.
 
 ---
 

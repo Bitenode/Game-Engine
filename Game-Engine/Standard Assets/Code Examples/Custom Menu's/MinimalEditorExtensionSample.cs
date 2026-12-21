@@ -3,7 +3,7 @@ using Game_Engine.Core.Extensibility;
 
 /// <summary>
 /// Minimal editor add-on: registers two commands and attaches them under <c>Tools</c>.
-/// Copy into your project's <c>Assets/</c> or <c>Packages/</c>, then compile (Ctrl+B).
+/// Copy into your project's <c>Assets/</c> or <c>Packages/</c>, then compile (Script Editor Build All, Ctrl+Shift+B, or command palette "Scripts: Compile and Reload Extensions").
 /// Output: <c>Builds/EditorScripts/EditorScripts_*.dll</c>; the editor loads the newest DLL and calls <see cref="Contribute"/>.
 /// </summary>
 public sealed class MinimalEditorExtensionSample : EditorExtension

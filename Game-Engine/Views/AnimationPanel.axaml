@@ -227,6 +227,9 @@
                               VerticalAlignment="Center"/>
                     <Button x:Name="BtnNewClip" Classes="action" Content="+ New" Height="26" FontSize="11"
                             VerticalAlignment="Center"/>
+                    <Button x:Name="BtnSaveClip" Classes="transport" Content="Save" Height="26" FontSize="11"
+                            Padding="8,0" VerticalAlignment="Center"
+                            ToolTip.Tip="Save the active clip(s) (keys + events) to their .anim / .boneanim files"/>
                 </StackPanel>
             </Grid>
         </Border>
@@ -270,6 +273,13 @@
 
                                 <!-- Existing dynamic tracks -->
                                 <StackPanel x:Name="TrackListPanel" Spacing="0"/>
+
+                                <!-- Animation events of the active clip -->
+                                <Border x:Name="EventsSeparator" IsVisible="False"
+                                        Height="1"
+                                        Background="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                                        Margin="4,4"/>
+                                <StackPanel x:Name="EventsSection" Spacing="2" IsVisible="False"/>
                             </StackPanel>
                         </ScrollViewer>
                     </DockPanel>

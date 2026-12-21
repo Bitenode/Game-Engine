@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using Avalonia.Media;
+using Game_Engine.Core.Events;
 
 namespace Game_Engine.Core.Component.UI
 {
@@ -29,6 +30,14 @@ namespace Game_Engine.Core.Component.UI
         // ── Events ──
         /// <summary>Fired when the button is clicked.</summary>
         public event Action? OnClick;
+
+        /// <summary>Inspector-wired listeners, invoked after <see cref="OnClick"/>.</summary>
+        [Persist] public EngineEvent OnClickEvent
+        {
+            get => _onClickEvent;
+            set => _onClickEvent = value ?? new EngineEvent();
+        }
+        private EngineEvent _onClickEvent = new();
 
         // ── State ──
         private enum ButtonState { Normal, Highlighted, Pressed, Disabled }
@@ -108,6 +117,8 @@ namespace Game_Engine.Core.Component.UI
             if (!Interactable) return;
             try { OnClick?.Invoke(); }
             catch (Exception ex) { Log.Error(ex, "UIButton.OnClick"); }
+            _onClickEvent.Owner = gameObject;
+            _onClickEvent.Invoke();
         }
 
         // ── Don't emit draw data — the sibling UIImage handles rendering ──

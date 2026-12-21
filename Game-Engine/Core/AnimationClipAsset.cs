@@ -164,12 +164,13 @@ namespace Game_Engine.Core
                         clip.Events.Add(new AnimationEvent
                         {
                             Time = evtDto.Time,
-                            MethodName = evtDto.MethodName,
-                            StringParam = evtDto.StringParam,
+                            MethodName = evtDto.MethodName ?? "",
+                            StringParam = evtDto.StringParam ?? "",
                             FloatParam = evtDto.FloatParam,
                             IntParam = evtDto.IntParam
                         });
                     }
+                    clip.Events.Sort((a, b) => a.Time.CompareTo(b.Time));
                 }
 
                 _cache[clip.Name] = (clip, projectRelativePath);
@@ -187,6 +188,15 @@ namespace Game_Engine.Core
         /// <summary>Get the project-relative path for a cached clip, or null.</summary>
         public static string? GetPath(AnimationClip clip)
             => _reverseLookup.TryGetValue(clip, out var p) ? p : null;
+
+        /// <summary>Re-save a clip to the file it was loaded from / registered with. False when it has no path.</summary>
+        public static bool SaveToRegisteredPath(AnimationClip clip)
+        {
+            var path = GetPath(clip);
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            Save(clip, path);
+            return true;
+        }
 
         /// <summary>Register a clip in the cache (e.g. when created in the Animation Panel).</summary>
         public static void Register(AnimationClip clip, string projectRelativePath)

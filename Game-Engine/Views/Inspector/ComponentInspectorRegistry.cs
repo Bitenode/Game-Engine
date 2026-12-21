@@ -25,7 +25,9 @@ public static class ComponentInspectorRegistry
         new PlanetAtmosphereInspector(),
         new SpriteRendererInspector(),
         new SpriteAnimatorInspector(),
+        new TilemapInspector(),
         new NavMeshAgentInspector(),
+        new AnimatorInspector(),
     };
 
     public static IEnumerable<IComponentInspector> For(Behavior b)

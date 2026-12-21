@@ -33,11 +33,27 @@ namespace Game_Engine.Core.Rendering
 
             double Wdip = Math.Max(1.0, s.WidthDip);
             double Hdip = Math.Max(1.0, s.HeightDip);
-            int W = Math.Max(1, (int)(Wdip * s.RenderScale));
-            int H = Math.Max(1, (int)(Hdip * s.RenderScale));
+            int outW = Math.Max(1, (int)(Wdip * s.RenderScale));
+            int outH = Math.Max(1, (int)(Hdip * s.RenderScale));
+#if XBOX_UWP
+            int W = outW, H = outH;
+#else
+            // Quality render scale: the world renders off-screen at W×H and the present pass resamples to outW×outH.
+            float qualityScale = ProjectQualitySettings.Current.RenderScale;
+            int W = ProjectQualitySettings.ScaledDimension(outW, qualityScale);
+            int H = ProjectQualitySettings.ScaledDimension(outH, qualityScale);
+#endif
+            bool renderScaled = W != outW || H != outH;
+
+            var timers = s.Res!.GpuTimers;
+            if (timers != null)
+            {
+                timers.Enabled = Profiler.Enabled;
+                timers.BeginFrame();
+            }
 
             g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
-            g.Viewport(0, 0, (uint)W, (uint)H);
+            g.Viewport(0, 0, (uint)outW, (uint)outH);
             g.Enable(EnableCap.DepthTest);
             g.DepthFunc(DepthFunction.Less);
             g.Disable(EnableCap.Blend);
@@ -156,7 +172,7 @@ namespace Game_Engine.Core.Rendering
 
             GameRenderPipeline.RenderShadowMaps(g, res, (uint)fb, W, H,
                 in view, in proj, camPos, fallbackPlanetSunDir, lightIsPoint,
-                out GPUFramebuffer? shadowFBO, out SN.Matrix4x4 shadowVP, out CascadedShadowMap? activeCsm);
+                out GPUFramebuffer? shadowFBO, out SN.Matrix4x4 shadowVP, out CascadedShadowMap? activeCsm, light);
 
             // Capture up to 1 pending ReflectionProbe cubemap per frame before main passes
             SceneRenderer.CaptureReflectionProbes(g, res,
@@ -196,6 +212,7 @@ namespace Game_Engine.Core.Rendering
             GPUTexture? finalSceneTex = null;
             GPUTexture? sceneDepthTex = null;
             bool deferredActive = false;
+            timers?.Begin(GpuPass.Scene);
             if (useDeferred)
             {
                 finalSceneTex = GameRenderPipeline.RenderDeferred(g, res, W, H,
@@ -223,6 +240,7 @@ namespace Game_Engine.Core.Rendering
                         }
                     }
 
+                    timers?.Begin(GpuPass.Post);
                     GameRenderPipeline.RunPostDeferredEffects(g, res, W, H,
                         in view, in proj, camPos, sunSD, lightColorNorm,
                         shadowFBO, in shadowVP, postSettings,
@@ -238,7 +256,8 @@ namespace Game_Engine.Core.Rendering
             if (!deferredActive)
             {
                 s.TaaResetHistory = true;
-                if (usePostFX)
+                bool offscreen = usePostFX || (renderScaled && res.PostProcess != null);
+                if (offscreen)
                 {
                     if (s.SceneFbo == null) s.SceneFbo = new GPUFramebuffer(g);
                     if (s.SceneW != W || s.SceneH != H)
@@ -254,7 +273,7 @@ namespace Game_Engine.Core.Rendering
                 }
 
                 bool prevHdrP = SceneRenderer.HdrOutputActive;
-                SceneRenderer.HdrOutputActive = usePostFX && s.SceneFbo?.IsHdr == true;
+                SceneRenderer.HdrOutputActive = offscreen && s.SceneFbo?.IsHdr == true;
                 try
                 {
                     GameRenderPipeline.RenderForwardWorld(g, res,
@@ -278,9 +297,10 @@ namespace Game_Engine.Core.Rendering
                     }
                 }
 
-                finalSceneTex = usePostFX ? s.SceneFbo?.ColorTexture : null;
-                sceneDepthTex = usePostFX ? s.SceneFbo?.DepthTexture : null;
+                finalSceneTex = offscreen ? s.SceneFbo?.ColorTexture : null;
+                sceneDepthTex = offscreen ? s.SceneFbo?.DepthTexture : null;
 
+                timers?.Begin(GpuPass.Post);
                 // Forward-path Volumetric Fog (does not require G-Buffer; only needs scene color + depth)
                 if (usePostFX && res.VolFog != null && res.FsQuad != null
                     && postSettings?.VolumetricFogEnabled == true
@@ -315,6 +335,7 @@ namespace Game_Engine.Core.Rendering
             }
 
             FrameProfile.Enter(FrameProfile.Part.Post);
+            timers?.Begin(GpuPass.Post);
             if (finalSceneTex != null && res.PostProcess != null)
             {
                 bool hdrInput;
@@ -328,22 +349,27 @@ namespace Game_Engine.Core.Rendering
                 GameRenderPipeline.RunPostProcessAndPresent(g, res, (uint)fb, W, H,
                     in view, in proj, camPos, finalSceneTex, sceneDepthTex,
                     usePostFX ? postSettings : null, usePostFX ? underwater : null,
-                    usePostFX ? (float)Time.time : 0f, hdrInput: hdrInput);
+                    usePostFX ? (float)Time.time : 0f, hdrInput: hdrInput, presentW: outW, presentH: outH);
             }
 
             FrameProfile.Enter(FrameProfile.Part.Particles);
+            timers?.Begin(GpuPass.Particles);
             if (res.Particle != null && res.Cache != null)
             {
                 bool presented = finalSceneTex != null;
                 var depthFbo = presented ? (deferredActive ? (res.SceneFbo ?? res.GBufferFbo) : s.SceneFbo) : null;
-                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, proj, fb, W, H, depthFbo);
+                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, proj, fb, outW, outH, depthFbo);
             }
 
             FrameProfile.Enter(FrameProfile.Part.Ui);
+            timers?.Begin(GpuPass.Ui);
             g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
-            g.Viewport(0, 0, (uint)W, (uint)H);
+            g.Viewport(0, 0, (uint)outW, (uint)outH);
             if (res.Canvas != null && res.Cache != null)
-                res.Canvas.RenderOverlays(W, H, res.Cache);
+                res.Canvas.RenderOverlays(outW, outH, res.Cache);
+            timers?.End();
+            if (timers != null && Profiler.Enabled)
+                Profiler.SetGpuPassTimings(timers);
 
             FrameProfile.Enter(FrameProfile.Part.Finish);
             g.Flush();

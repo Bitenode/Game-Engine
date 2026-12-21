@@ -1,0 +1,59 @@
+name: Build and Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      # Build individual projects only: the solutions also contain Android / Xbox projects
+      # that need workloads and SDKs the hosted runner doesn't have.
+      - name: Restore
+        run: |
+          dotnet restore Game-Engine/Game_Engine.csproj
+          dotnet restore Engine.Tests/Engine.Tests.csproj
+
+      - name: Build editor
+        run: dotnet build Game-Engine/Game_Engine.csproj -c Debug --no-restore
+
+      - name: Build tests
+        run: dotnet build Engine.Tests/Engine.Tests.csproj -c Debug --no-restore
+
+      - name: Run tests
+        run: dotnet test Engine.Tests/Engine.Tests.csproj -c Debug --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: TestResults/*.trx
+          if-no-files-found: ignore

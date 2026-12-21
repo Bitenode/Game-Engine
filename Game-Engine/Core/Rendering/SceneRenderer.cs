@@ -288,7 +288,8 @@ namespace Game_Engine.Core
             byte ColorB,
             byte ColorA,
             bool DoubleSided,
-            bool InvertFrontFace);
+            bool InvertFrontFace,
+            bool ReceiveShadows);
 
         private sealed class AutoInstGpu
         {
@@ -406,7 +407,8 @@ namespace Game_Engine.Core
                         item.Mat,
                         c.R, c.G, c.B, c.A,
                         item.MR.DoubleSided,
-                        item.MR.InvertFrontFace);
+                        item.MR.InvertFrontFace,
+                        item.MR.ReceiveShadows);
 
                     if (!buckets.TryGetValue(key, out var list))
                     {
@@ -653,6 +655,7 @@ namespace Game_Engine.Core
                 shader.SetFloat("uEmissiveIntensity", 0f);
             }
 
+            if (!key.ReceiveShadows) shader.SetInt("uNoReceiveShadows", 1);
             try
             {
                 gpuMesh.DrawInstancedMatrices(gpu.Vbo, count, 64);
@@ -661,6 +664,7 @@ namespace Game_Engine.Core
             finally
             {
                 shader.SetInt("uInstanced", 0);
+                if (!key.ReceiveShadows) shader.SetInt("uNoReceiveShadows", 0);
             }
         }
 
@@ -2530,8 +2534,14 @@ namespace Game_Engine.Core
                 shader.SetFloat("uEmissiveIntensity", 0f);
             }
 
+            // Other Standard-shader paths never set uNoReceiveShadows, so restore the default after a non-receiver.
+            bool noReceiveShadows = !item.MR.ReceiveShadows;
+            if (noReceiveShadows) shader.SetInt("uNoReceiveShadows", 1);
+
             // Draw
             gpuMesh.Draw();
+
+            if (noReceiveShadows) shader.SetInt("uNoReceiveShadows", 0);
         }
 
         // ────────── CUSTOM SHADER DRAW ──────────
@@ -2732,6 +2742,7 @@ namespace Game_Engine.Core
                 restoreDepthWrite: true,
                 restoreBlend: false);
 
+            gbufSurfaceShader.SetInt("uNoReceiveShadows", item.MR.ReceiveShadows ? 0 : 1);
             gpuMesh.Draw();
         }
 
@@ -2857,6 +2868,7 @@ namespace Game_Engine.Core
                 restoreDepthWrite: !item.IsTransparent,
                 restoreBlend: item.IsTransparent);
 
+            customShader.SetInt("uNoReceiveShadows", item.MR.ReceiveShadows ? 0 : 1);
             gpuMesh.Draw();
         }
 

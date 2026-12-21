@@ -118,6 +118,9 @@ public partial class MainWindow : Window
         if (this.FindControl<MenuItem>("PhysicsLayersMenu") is { } physLayers)
             physLayers.Click += (_, __) => new PhysicsLayersWindow().Show(this);
 
+        if (this.FindControl<MenuItem>("QualitySettingsMenu") is { } qualityMenu)
+            qualityMenu.Click += (_, __) => new QualitySettingsWindow().Show(this);
+
         if (this.FindControl<MenuItem>("AudioMixerMenu") is { } mixerMenu)
             mixerMenu.Click += (_, __) => new AudioMixerWindow().Show(this);
 
