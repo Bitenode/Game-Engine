@@ -18,7 +18,21 @@ namespace Game_Engine.Core.Component
         [Persist] public bool BloomEnabled { get; set; } = true;
         [Persist] public float BloomThreshold { get; set; } = 0.8f;
         [Persist] public float BloomIntensity { get; set; } = 0.5f;
+        /// <summary>Mip levels in the bloom chain (1-8). More levels = wider glow.</summary>
         [Persist] public int BloomIterations { get; set; } = 5;
+        /// <summary>Soft-knee width below the threshold (0 = hard cut).</summary>
+        [Persist] public float BloomKnee { get; set; } = 0.5f;
+
+        // ── Auto Exposure (eye adaptation) ──
+        [Persist] public bool AutoExposureEnabled { get; set; } = false;
+        /// <summary>Average scene luminance the adaptation aims for (middle grey).</summary>
+        [Persist] public float AutoExposureKey { get; set; } = 0.35f;
+        [Persist] public float AutoExposureMin { get; set; } = 0.25f;
+        [Persist] public float AutoExposureMax { get; set; } = 4f;
+        /// <summary>Adaptation speed (1/s) when the scene gets darker (exposure rises).</summary>
+        [Persist] public float AutoExposureSpeedUp { get; set; } = 2f;
+        /// <summary>Adaptation speed (1/s) when the scene gets brighter (exposure falls).</summary>
+        [Persist] public float AutoExposureSpeedDown { get; set; } = 3f;
 
         // ── SSAO ──
         [Persist] public bool SSAOEnabled { get; set; } = false;
@@ -58,6 +72,14 @@ namespace Game_Engine.Core.Component
         [Persist] public float Saturation { get; set; } = 1f;       // 0..2
         [Persist] public float Exposure { get; set; } = 1f;
         [Persist] public ToneMapping ToneMap { get; set; } = ToneMapping.ACES;
+        /// <summary>Linear tint applied before tone mapping.</summary>
+        [Persist] public SN.Vector3 ColorFilter { get; set; } = SN.Vector3.One;
+        /// <summary>Shadow offset per channel (display space, ~-0.5..0.5).</summary>
+        [Persist] public SN.Vector3 Lift { get; set; } = SN.Vector3.Zero;
+        /// <summary>Midtone power per channel (1 = neutral).</summary>
+        [Persist] public SN.Vector3 Gamma { get; set; } = SN.Vector3.One;
+        /// <summary>Highlight multiplier per channel (1 = neutral).</summary>
+        [Persist] public SN.Vector3 Gain { get; set; } = SN.Vector3.One;
 
         // ── Vignette ──
         [Persist] public bool VignetteEnabled { get; set; } = false;
@@ -294,6 +316,15 @@ namespace Game_Engine.Core.Component
         public float BloomThreshold = 0.8f;
         public float BloomIntensity = 0.5f;
         public int BloomIterations = 5;
+        public float BloomKnee = 0.5f;
+
+        // Auto Exposure
+        public bool AutoExposureEnabled;
+        public float AutoExposureKey = 0.35f;
+        public float AutoExposureMin = 0.25f;
+        public float AutoExposureMax = 4f;
+        public float AutoExposureSpeedUp = 2f;
+        public float AutoExposureSpeedDown = 3f;
 
         // SSAO
         public bool SSAOEnabled;
@@ -330,6 +361,10 @@ namespace Game_Engine.Core.Component
         public float Saturation = 1f;
         public float Exposure = 1f;
         public ToneMapping ToneMap = ToneMapping.ACES;
+        public SN.Vector3 ColorFilter = SN.Vector3.One;
+        public SN.Vector3 Lift = SN.Vector3.Zero;
+        public SN.Vector3 Gamma = SN.Vector3.One;
+        public SN.Vector3 Gain = SN.Vector3.One;
 
         // Vignette
         public bool VignetteEnabled;
@@ -376,6 +411,14 @@ namespace Game_Engine.Core.Component
             BloomThreshold = v.BloomThreshold;
             BloomIntensity = v.BloomIntensity;
             BloomIterations = v.BloomIterations;
+            BloomKnee = v.BloomKnee;
+
+            AutoExposureEnabled = v.AutoExposureEnabled;
+            AutoExposureKey = v.AutoExposureKey;
+            AutoExposureMin = v.AutoExposureMin;
+            AutoExposureMax = v.AutoExposureMax;
+            AutoExposureSpeedUp = v.AutoExposureSpeedUp;
+            AutoExposureSpeedDown = v.AutoExposureSpeedDown;
 
             SSAOEnabled = v.SSAOEnabled;
             SSAORadius = v.SSAORadius;
@@ -407,6 +450,10 @@ namespace Game_Engine.Core.Component
             Saturation = v.Saturation;
             Exposure = v.Exposure;
             ToneMap = v.ToneMap;
+            ColorFilter = v.ColorFilter;
+            Lift = v.Lift;
+            Gamma = v.Gamma;
+            Gain = v.Gain;
 
             VignetteEnabled = v.VignetteEnabled;
             VignetteIntensity = v.VignetteIntensity;
@@ -446,6 +493,10 @@ namespace Game_Engine.Core.Component
             Contrast = Lerp(1f, Contrast, t);
             Saturation = Lerp(1f, Saturation, t);
             Exposure = Lerp(1f, Exposure, t);
+            ColorFilter = SN.Vector3.Lerp(SN.Vector3.One, ColorFilter, t);
+            Lift = SN.Vector3.Lerp(SN.Vector3.Zero, Lift, t);
+            Gamma = SN.Vector3.Lerp(SN.Vector3.One, Gamma, t);
+            Gain = SN.Vector3.Lerp(SN.Vector3.One, Gain, t);
             VignetteIntensity *= t;
             VolumetricFogDensity *= t;
             DoFMaxBlurRadius *= t;
@@ -460,6 +511,14 @@ namespace Game_Engine.Core.Component
             BloomThreshold = Lerp(BloomThreshold, v.BloomThreshold, t);
             BloomIntensity = Lerp(BloomIntensity, v.BloomEnabled ? v.BloomIntensity : 0f, t);
             BloomIterations = t >= 0.5f ? v.BloomIterations : BloomIterations;
+            BloomKnee = Lerp(BloomKnee, v.BloomKnee, t);
+
+            AutoExposureEnabled = t >= 0.5f ? v.AutoExposureEnabled : AutoExposureEnabled;
+            AutoExposureKey = Lerp(AutoExposureKey, v.AutoExposureKey, t);
+            AutoExposureMin = Lerp(AutoExposureMin, v.AutoExposureMin, t);
+            AutoExposureMax = Lerp(AutoExposureMax, v.AutoExposureMax, t);
+            AutoExposureSpeedUp = Lerp(AutoExposureSpeedUp, v.AutoExposureSpeedUp, t);
+            AutoExposureSpeedDown = Lerp(AutoExposureSpeedDown, v.AutoExposureSpeedDown, t);
 
             SSAOEnabled = SSAOEnabled || v.SSAOEnabled;
             SSAORadius = Lerp(SSAORadius, v.SSAORadius, t);
@@ -491,6 +550,10 @@ namespace Game_Engine.Core.Component
             Saturation = Lerp(Saturation, v.ColorGradingEnabled ? v.Saturation : 1f, t);
             Exposure = Lerp(Exposure, v.ColorGradingEnabled ? v.Exposure : 1f, t);
             if (t >= 0.5f && v.ColorGradingEnabled) ToneMap = v.ToneMap;
+            ColorFilter = SN.Vector3.Lerp(ColorFilter, v.ColorGradingEnabled ? v.ColorFilter : SN.Vector3.One, t);
+            Lift = SN.Vector3.Lerp(Lift, v.ColorGradingEnabled ? v.Lift : SN.Vector3.Zero, t);
+            Gamma = SN.Vector3.Lerp(Gamma, v.ColorGradingEnabled ? v.Gamma : SN.Vector3.One, t);
+            Gain = SN.Vector3.Lerp(Gain, v.ColorGradingEnabled ? v.Gain : SN.Vector3.One, t);
 
             VignetteEnabled = VignetteEnabled || v.VignetteEnabled;
             VignetteIntensity = Lerp(VignetteIntensity, v.VignetteEnabled ? v.VignetteIntensity : 0f, t);

@@ -848,6 +848,7 @@ public sealed class PlanetWeatherController : Behavior
             emitter.Preset = ParticlePreset.Rain;
             emitter.PlayOnAwake = false;
             emitter.ApplyPreset(ParticlePreset.Rain);
+            emitter.IsWeather = true;
             emitter.UsePlanetGravity = true;
             emitter.AlignEmissionToGravity = true;
             emitter.StopOnPlanetSurfaceHit = true;

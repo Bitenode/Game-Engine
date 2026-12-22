@@ -76,6 +76,10 @@ Awake() → OnEnable() → Start() → [Update() → FixedUpdate() → LateUpdat
 
 **Internal wrappers:** Each lifecycle method has an internal wrapper (`__Awake()`, `__Start()`, etc.) that handles lifecycle state tracking and the `LogLifecycle` debug feature.
 
+**Objects created during play** (`AddComponent`, `Instantiate`, prefabs, `AddChild`, additive loads) get the same order in the editor and the player. `Awake()` and `OnEnable()` run immediately when the component lands on an active object in the scene. On an object that is not in the scene yet (`new GameObject(...)` before `AddChild` / `SceneService.Add`), both wait until it is attached. `Start()` runs before the object's first `Update()` (or first `FixedUpdate()`, whichever comes first). You no longer call `__Awake()` / `__Start()` yourself. Components added to an inactive object, or added disabled, wait: `Awake` runs when the object first becomes active, and `Start` when the component is first enabled.
+
+**Active in hierarchy:** `OnEnable()` / `OnDisable()` follow `IsActiveAndEnabled`. They fire when the component's `Enabled` changes, and also when its GameObject or any ancestor is activated or deactivated (`SetActive`). They never fire twice in a row. `RemoveBehavior` and `Destroy` call `OnDisable()` (if enabled) and then `OnDestroy()`. `Destroy(go)` tears down the whole subtree immediately, and `Destroy(go, seconds)` waits that much scaled game time first.
+
 ### Coroutines and delayed calls
 
 `Behavior.StartCoroutine(IEnumerator)` runs a method that can suspend itself with `yield return`. The coroutine runs immediately until its first `yield`, then resumes from the play loop (editor Game View and Engine.Player alike). Add `using System.Collections;` to your script — project scripts compile without implicit usings.
@@ -147,6 +151,21 @@ Mark properties with `[Persist]` to have them automatically saved and loaded wit
 | `enum` | String name | `"Directional"` |
 | `List<T>` | JSON array | `[1, 2, 3]` |
 | `float[]` | JSON array | `[0.0, 0.5, 1.0]` |
+
+**Renaming without losing data:**
+
+```csharp
+// The class used to be MyGame.Old.EnemyBrain: scenes and prefabs that name it load as this type.
+[MovedFrom("MyGame.Old.EnemyBrain")]
+public class EnemyAI : Behavior
+{
+    // Saved files that still use "speed" or "moveSpeed" fill this property.
+    [Persist, FormerlySerializedAs("speed"), FormerlySerializedAs("moveSpeed")]
+    public float WalkSpeed { get; set; } = 3f;
+}
+```
+
+`[MovedFrom]` takes the old full type name (namespace + class, no assembly). A saved key that no property claims is logged once per component type and dropped on the next save. A component whose type cannot be found at all loads as a **Missing script** placeholder that keeps the type name and data and writes them back unchanged, and is replaced by the real component as soon as the script compiles again.
 
 ### Required Components
 Use `[Require]` to declare component dependencies. Missing components are auto-added when your component is attached to a GameObject:
@@ -259,6 +278,68 @@ int pads = Input.ConnectedGamepadCount;
 float scroll = Input.MouseScrollY;
 ```
 
+##### Local multiplayer (per-player gamepads)
+
+The queries above merge every device. Pass a player index (0–3, one pad slot each) to read a single player:
+
+```csharp
+int pads = Gamepad.Count;                              // connected pads
+GamepadState s = Gamepad.Get(1);                       // raw snapshot of pad slot 1
+bool p2Jump = Input.GetActionDown("Jump", 1);          // pad 1's bound buttons only
+float p2Move = Input.GetAxis("Horizontal", 1);         // pad 1 stick / D-pad, smoothed per player
+bool a = Input.GetGamepadButton(GamepadButton.A, 1);
+float lt = Input.GetGamepadAxis(GamepadAxis.LeftTrigger, 1);
+Input.KeyboardMousePlayer = 0;                         // which player also gets keyboard + mouse (−1 = none)
+```
+
+##### Touch
+
+Engine.Player (desktop touch screens and Android) and the editor Game View feed touches each frame.
+
+```csharp
+for (int i = 0; i < Input.TouchCount; i++)
+{
+    Touch t = Input.GetTouch(i);   // FingerId, Position (viewport px, Y down), DeltaPosition, Phase, TapCount
+    if (t.Phase == TouchPhase.Began && t.TapCount == 2) LogInfo("double tap");
+}
+Input.SimulateMouseWithTouches = true;   // default: first finger also drives the mouse (left button + position)
+```
+
+A tap that begins and ends between two frames still reports `Began` one frame and `Ended` the next. Custom hosts call `Input.FeedTouch(fingerId, x, y, TouchPhase.Began/Moved/Ended/Canceled)`.
+
+##### Action maps
+
+Every action and axis belongs to a map (default `"Gameplay"`). A disabled map makes its actions and axes report nothing, so a pause menu can silence gameplay controls while a `"UI"` map keeps working:
+
+```csharp
+Input.SetActionMap("Pause", "UI");      // also editable via ActionBindingInfo.Map / AxisBindingInfo.Map
+Input.DisableActionMap("Gameplay");
+Input.EnableActionMap("Gameplay");
+bool on = Input.IsActionMapEnabled("Gameplay");
+```
+
+The map is saved as `"map"` in `ProjectSettings/input.bindings.json`; older files without it load into `"Gameplay"`. `Input.ClearAll()` re-enables all maps.
+
+##### Runtime rebinding
+
+`InputRebinder` lets players remap controls. Rebinds are stored as **overrides** on top of the project bindings and saved per game to `input_bindings.json` — in a built game next to its saves under `%LOCALAPPDATA%/<Company>/<Product>/` (from `build.json`), in the editor under `%AppData%/GameEngine/<project name>/` — and loaded automatically the first frame a project is active. Project bindings in `ProjectSettings/input.bindings.json` are never modified by rebinding.
+
+```csharp
+InputRebinder.StartListening("Jump", slot: 0, r =>
+{
+    if (r.Completed) LogInfo($"Jump is now {r.Kind}: {r.Key} {r.Mouse} {r.Button}");
+    // r.Outcome == RebindOutcome.Canceled when the player pressed Escape (InputRebinder.CancelKey)
+});
+InputRebinder.StartListeningAxis("Horizontal", positive: true, slot: 0, callback: null);
+bool waiting = InputRebinder.IsListening;
+InputRebinder.Cancel();
+InputRebinder.ResetActionOverride("Jump");   // back to the project binding
+InputRebinder.ResetAllOverrides();
+var effective = Input.GetEffectiveActionInfo("Jump");   // binding after overrides
+```
+
+While listening (and until the captured control is released) actions report not pressed and UI navigation pauses. `slot` picks which entry of the device list is replaced (past the end appends); the same control is removed from other slots. Limit devices with `RebindDevices.Keyboard | RebindDevices.Mouse | RebindDevices.Gamepad`. Set `InputRebinder.OverridesPathResolver` for a custom location, `AutoSave` / `AutoLoad` to manage the file yourself (`SaveOverrides()` / `LoadOverrides()`).
+
 #### Time
 ```csharp
 float dt = Time.deltaTime;           // Scaled seconds since last frame (0 when paused)
@@ -331,7 +412,7 @@ Project scripts compile automatically when:
 1. **Project open / create / recent** — after `project.json` loads, if any `.cs` under `Assets/` or `Packages/` is newer than the newest `Builds/EditorScripts/EditorScripts_*.dll` (`ScriptCompiler.AreEditorScriptsStale()`)
 2. **Press Play** — when entering Play from **Stop**, or whenever scripts are stale, compile runs before the play snapshot so `Behavior` types match the files on disk
 
-The open path is **async** (UI stays responsive). Manual compile is still available from the Script Editor (**Build All**, **Ctrl+Shift+B**) or the command palette (**Ctrl+Shift+P** → **Scripts: Compile and Reload Extensions**).
+The open path is **async** (UI stays responsive). Manual compile is still available from the Script Editor (**Build All**, **Ctrl+Shift+B**) or the command palette (**Ctrl+Shift+A** → **Scripts: Compile and Reload Extensions**).
 
 If you **open a project and press Play immediately**, wait until the first script compile finishes (console / compile dialog) so Play rematerializes from the new `EditorScripts_*.dll`. Pressing Play while compile is still running can start one frame on the previous DLL until the async compile completes.
 
@@ -373,6 +454,12 @@ Compilation errors appear in the **Console Panel** with:
 - Error message
 
 Fix the errors in the Script Editor and recompile.
+
+### Which scripts are compiled
+- Copies of the same script (for example a Standard Assets sample copied into `Assets/Scripts`) are detected by the **fully-qualified types** they declare, not by file name: the copy under `Scripts/` wins over other folders, and Standard Assets comes last. Two `Mover.cs` files in different namespaces both compile.
+- **Player builds** leave out editor-only scripts: known editor folders (`Custom Menus`, `Scene Tools`, `Project Tools`, `Batch Tools`), file names containing `EditorExtension`, and scripts whose syntax tree uses an editor namespace (`Game_Engine.Core.Editor`, `.Extensibility`, `.UIX`, `.EditorWindows`, `Game_Engine.Views`) in a `using`, a qualified name or a namespace declaration, or derive from an editor extension type. Comments and strings do not count. The build log lists the excluded files as a warning.
+- **Player API check:** after `GameScripts.dll` is built, the scripts are compiled again against the player's `Engine.Player.dll` (which leaves out editor code behind `#if !PLAYER`). Use of editor-only engine API is then a build error naming the file and line, rather than a type-load failure in the shipped game. Wrap such code in `#if !PLAYER` or move it into an editor extension.
+- In **Restricted Mode** (untrusted project, see [EditorScripts_Trust](EditorScripts_Trust.md)) nothing is compiled or loaded until you run **Project: Trust Project**.
 
 ### References
 The compiled scripts automatically have access to:
@@ -551,7 +638,7 @@ Commands can be invoked from:
 
 ### Command Palette
 
-**Window → Command Palette** (default **Ctrl+Shift+P**) lists **every** registered command, including those registered by add-ons. Each row’s subtitle includes the command **id**, so you can filter by id or display name. Duplicate command ids are discouraged: the last registration wins and a **warning** is written to the log.
+**Window → Command Palette** (default **Ctrl+Shift+A**) lists **every** registered command, including those registered by add-ons. Each row’s subtitle includes the command **id**, so you can filter by id or display name. Duplicate command ids are discouraged: the last registration wins and a **warning** is written to the log.
 
 ---
 
@@ -790,6 +877,66 @@ var weapon = SceneQuery.FindByPath("Player/RightHand/Weapon");
 
 ---
 
+## Scripting API — components, objects, transforms, math
+
+Unity-style helpers available on `Behavior` and `GameObject` (namespace `Game_Engine.Core`; math types are `System.Numerics`).
+
+**Components:**
+
+| Call | Notes |
+|---|---|
+| `GetComponent<T>()`, `TryGetComponent<T>(out c)`, `GetComponents<T>()` / `GetComponents<T>(list)` | `T` may be an interface |
+| `GetComponentInChildren<T>(includeInactive = false)`, `GetComponentsInChildren<T>(…)` / `(list, …)` | Includes the object itself |
+| `GetComponentInParent<T>()` | The object itself, then its ancestors |
+| `AddComponent<T>()`, `gameObject.AddComponent(Type)` | Runs `Awake`/`OnEnable` now and `Start` before the next update during play |
+| `CompareTag("Enemy")` | |
+
+**Objects:**
+
+| Call | Notes |
+|---|---|
+| `GameObject.Find("Player")` / `Find("Ship/Turret")` | Active objects only; a path with `/` walks the hierarchy (a leading `/` anchors at a root) |
+| `GameObject.FindWithTag(tag)`, `FindGameObjectsWithTag(tag)` | |
+| `FindObjectOfType<T>(includeInactive)`, `FindObjectsOfType<T>(…)` | Components or interfaces |
+| `Instantiate(original, parent?)`, `Instantiate(original, position, rotation, parent?)` | Deep clone; `position`/`rotation` are world space |
+| `Instantiate(prefab, position, rotation, parent?)`, `prefab.Instantiate(…)`, `Prefab.Instantiate("Prefabs/Bullet.prefab", pos, rot)` | Prefab JSON is parsed once and cached (reloaded when the file changes) |
+| `Destroy(go)`, `Destroy(go, seconds)`, `Destroy(component)` | |
+| `DontDestroyOnLoad(go)` | Moves a root object (or the root of `go`) into the persistent set that survives `SceneManager.LoadScene` in Single mode; `SceneManager.DontDestroyOnLoadObjects` lists them. Cleared when Play stops |
+
+**Transform world API** (`Transform`):
+- **Local and world pose:** `LocalPosition`, `LocalRotation` (quaternion) and `LocalScale`; `WorldPosition`, `WorldRotation` and `LossyScale`. The world setters account for the parent.
+- **Matrices and directions:** `LocalToWorldMatrix` / `WorldToLocalMatrix`, cached until the transform or a parent changes. `Forward` (−Z), `Back`, `Right` and `Up`.
+- **Conversions:** `TransformPoint` / `InverseTransformPoint`, `TransformDirection` / `InverseTransformDirection`, `TransformVector` / `InverseTransformVector`.
+- **Movement:** `LookAt(target[, up])`, `Translate(delta, worldSpace)`, `Rotate(euler, worldSpace)`, `RotateAround(point, axis, deg)`, `SetPositionAndRotation(worldPos, worldRot)`.
+- **Parenting:** `gameObject.SetParent(parent, worldPositionStays)`.
+
+`Position`/`Rotation`/`Scale` (local `Vector3`, Euler degrees) are unchanged.
+
+**Math:** `Mathf` (float `Clamp`/`Clamp01`, `Lerp`/`LerpUnclamped`/`InverseLerp`, `LerpAngle`/`DeltaAngle`, `MoveTowards`/`MoveTowardsAngle`, `SmoothStep`, `SmoothDamp`, `Repeat`, `PingPong`, `Approximately`, `NextPowerOfTwo`, `PerlinNoise`, `Deg2Rad`/`Rad2Deg`/`PI`/`Epsilon`, and vector `MoveTowards`/`ClampMagnitude`/`Angle`). Random values come from **`Rand`**, named so to avoid clashing with `System.Random`: `Rand.InitState(seed)`, `value`, `Range(min, max)` (the int overload excludes `max`), `Chance(p)`, `onUnitSphere`, `insideUnitSphere`, `insideUnitCircle`, `rotation`, `Pick(list)`.
+
+**Resources:** `Resources.Load<T>(path)` / `await Resources.LoadAsync<T>(path)` resolve `path` (extension optional) against the project root, `Assets/Resources/`, `Resources/` and `Assets/`. Supported types are `Prefab`, `Texture2D`, `MaterialAsset`, any `DataAsset` subclass, `AnimationClip`, `string` (text) and `byte[]`. `LoadAsync` reads on a worker thread, so instantiate the result on the main thread.
+
+**Object pooling:**
+
+```csharp
+using System.Numerics;
+using Game_Engine.Core;
+
+public class Gun : Behavior
+{
+    GameObjectPool? _bullets;
+    public override void Start() => _bullets = new GameObjectPool(Prefab.Load("Prefabs/Bullet.prefab")!, prewarm: 32);
+    public void Fire() => _bullets!.Spawn(Transform.WorldPosition, Transform.WorldRotation);
+    public void Return(GameObject bullet) => _bullets!.Release(bullet); // deactivates, ready for reuse
+}
+```
+
+`GameObjectPool(prefab | template, prewarm, maxSize)`: `Spawn(pos, rot, parent?)` reactivates (or creates) an instance; `Release(go)` deactivates it, and destroys objects the pool doesn't own; `Clear()` destroys the inactive ones. Behaviors implementing `IPoolable` get `OnSpawnFromPool()` / `OnReturnToPool()`. For plain objects use `ObjectPool<T>(create, onGet, onRelease, onDestroy, maxSize)` with `Get`/`Release`/`Prewarm`/`Clear`.
+
+**Async scene instantiation:** `SceneManager.LoadSceneAsync` reads and parses on a background thread but builds every object in one main-thread frame at activation. Time-sliced (multi-frame) instantiation is not implemented yet. For very large scenes, split content into additive scenes, or spread spawns over frames with a coroutine.
+
+---
+
 ## Runtime UI API
 
 Scripts can interact with the runtime UI system (Canvas, UIText, UIButton, etc.) to build and control in-game interfaces:
@@ -816,6 +963,13 @@ if (!UIEventSystem.PointerOverUI)
 {
     // Process game input (shooting, camera, etc.)
 }
+
+// Keyboard / gamepad focus (arrows move spatially; NavigateUp/Down/Left/Right override)
+UIEventSystem.Focus(GetComponent<UIButton>());
+
+// Scroll a list to the end
+var list = SceneQuery.FindByName("ItemList")?.GetComponent<UIScrollView>();
+list?.SetNormalizedPosition(1f);
 
 // Standard Assets hotbar prefab (HotbarController on the canvas root)
 var hotbar = SceneQuery.FindBehaviors<HotbarController>().FirstOrDefault();

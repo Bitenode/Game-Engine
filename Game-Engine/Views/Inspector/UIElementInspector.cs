@@ -16,6 +16,10 @@ static class UIElementInspector
         nameof(UIElement.OpacityTransitionSpeed),
         nameof(UIElement.OpacityTargetEnabled),
         nameof(UIElement.OpacityTarget),
+        nameof(UIElement.NavigateUp),
+        nameof(UIElement.NavigateDown),
+        nameof(UIElement.NavigateLeft),
+        nameof(UIElement.NavigateRight),
     };
 
     public static readonly HashSet<string> ButtonDeferred = new(StringComparer.Ordinal)

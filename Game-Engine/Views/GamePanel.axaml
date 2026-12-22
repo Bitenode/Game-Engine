@@ -135,7 +135,7 @@
 			<WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
 				<!-- Transport controls -->
 				<StackPanel Orientation="Horizontal" Spacing="4" Margin="0,1,8,1" VerticalAlignment="Center">
-					<ToggleButton x:Name="PlayBtn" Classes="tool" ToolTip.Tip="Play (F5)"
+					<ToggleButton x:Name="PlayBtn" Classes="tool" ToolTip.Tip="Play (Ctrl+P or F5)"
 								  IsChecked="{Binding ElementName=Root, Path=State,
                                               Converter={StaticResource EnumEq},
                                               ConverterParameter=Playing}"
@@ -145,7 +145,7 @@
 							  Data="M1,0.5 L10,5.5 L1,10.5 Z"/>
 					</ToggleButton>
 
-					<ToggleButton x:Name="PauseBtn" Classes="tool" ToolTip.Tip="Pause"
+					<ToggleButton x:Name="PauseBtn" Classes="tool" ToolTip.Tip="Pause (Ctrl+Shift+P)"
 								  IsChecked="{Binding ElementName=Root, Path=State,
                                               Converter={StaticResource EnumEq},
                                               ConverterParameter=Paused}"
@@ -155,7 +155,7 @@
 							  Data="M1,0.5 H4 V10.5 H1 Z M6,0.5 H9 V10.5 H6 Z"/>
 					</ToggleButton>
 
-					<ToggleButton x:Name="StopBtn" Classes="tool" ToolTip.Tip="Stop (F5)"
+					<ToggleButton x:Name="StopBtn" Classes="tool" ToolTip.Tip="Stop (Ctrl+P)"
 								  IsChecked="{Binding ElementName=Root, Path=State,
                                               Converter={StaticResource EnumEq},
                                               ConverterParameter=Stopped}"
@@ -166,7 +166,7 @@
 					</ToggleButton>
 
 					<Button x:Name="StepBtn" Classes="game-tool-btn"
-							ToolTip.Tip="Step one frame (pauses if playing)"
+							ToolTip.Tip="Step one frame (Ctrl+Alt+P; pauses if playing)"
 							Click="OnStepClicked">
 						<Path Width="11" Height="11" Stretch="Uniform"
 							  Fill="{Binding $parent[Button].Foreground}"

@@ -258,9 +258,11 @@
 		<Border x:Name="TreeHostBorder" Margin="6,2,6,6" Padding="4">
 			<Grid>
 				<TreeView x:Name="Tree"
+						  SelectionMode="Multiple"
 						  ItemsSource="{Binding Roots}">
 					<TreeView.Styles>
 						<Style Selector="TreeViewItem">
+							<Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
 							<Setter Property="MinHeight" Value="24"/>
 							<Setter Property="Padding" Value="4,1"/>
 							<Setter Property="Margin" Value="0,1"/>

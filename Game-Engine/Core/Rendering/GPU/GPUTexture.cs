@@ -825,20 +825,27 @@ public sealed class GPUTexture : IDisposable
     }
 
     /// <summary>Allocate an RGBA8 cubemap (empty). Faces are size×size.</summary>
-    public unsafe void CreateCubemapRgba8(int faceSize)
+    public void CreateCubemapRgba8(int faceSize)
+        => CreateEmptyCubemap(faceSize, InternalFormat.Rgba8, PixelType.UnsignedByte, 4);
+
+    /// <summary>Allocate an RGBA16F (linear HDR) cubemap (empty). Faces are size×size.</summary>
+    public void CreateCubemapRgba16f(int faceSize)
+        => CreateEmptyCubemap(faceSize, InternalFormat.Rgba16f, PixelType.HalfFloat, 8);
+
+    private unsafe void CreateEmptyCubemap(int faceSize, InternalFormat format, PixelType type, int bytesPerPixel)
     {
         Width = faceSize;
         Height = faceSize;
         Layers = 6;
         Target = TextureTarget.TextureCubeMap;
-        TrackMemory(4, mipmapped: true, layers: 6);
+        TrackMemory(bytesPerPixel, mipmapped: true, layers: 6);
         _gl.BindTexture(TextureTarget.TextureCubeMap, Handle);
         for (int i = 0; i < 6; i++)
         {
             var target = TextureTarget.TextureCubeMapPositiveX + i;
-            _gl.TexImage2D(target, 0, InternalFormat.Rgba8,
+            _gl.TexImage2D(target, 0, format,
                 (uint)faceSize, (uint)faceSize, 0,
-                PixelFormat.Rgba, PixelType.UnsignedByte, null);
+                PixelFormat.Rgba, type, null);
         }
         _gl.TexParameter(TextureTarget.TextureCubeMap, TextureParameterName.TextureMinFilter,
             (int)TextureMinFilter.LinearMipmapLinear);

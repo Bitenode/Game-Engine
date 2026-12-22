@@ -114,12 +114,38 @@ static class TextureImportInspector
             working.ApplyPixelArtPreset();
             Refresh();
         };
+        void ApplySidecar(TextureImportSettings? state)
+        {
+            try
+            {
+                if (state == null) TextureImportSettings.DeleteSidecar(imagePath);
+                else TextureImportSettings.Save(imagePath, state);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Texture] Could not restore import settings for {imagePath}: {ex.Message}");
+            }
+            saved = state?.Clone();
+            working = (state ?? TextureImportSettings.ImplicitDefaultFor(imagePath)).Clone();
+            SceneService.RequestFrame();
+            Refresh();
+        }
+
+        void RecordSidecarUndo(string label, TextureImportSettings? before, TextureImportSettings? after)
+        {
+            var b = before?.Clone();
+            var a = after?.Clone();
+            UndoService.RecordAction($"{label} ({Path.GetFileName(imagePath)})", () => ApplySidecar(b), () => ApplySidecar(a), executeNow: false);
+        }
+
         apply.Click += (_, _) =>
         {
             try
             {
+                var before = saved?.Clone();
                 TextureImportSettings.Save(imagePath, working);
                 saved = working.Clone();
+                RecordSidecarUndo("Texture Import Settings", before, saved);
                 Log.Info($"[Texture] Import settings saved for {Path.GetFileName(imagePath)}: "
                          + $"{working.Type}, {working.Filter}, {working.Wrap}, mips={working.Mipmaps}, aniso={working.Anisotropy}, sRGB={working.Srgb}");
             }
@@ -138,6 +164,7 @@ static class TextureImportInspector
         };
         reset.Click += (_, _) =>
         {
+            if (saved != null) RecordSidecarUndo("Reset Texture Import", saved, null);
             TextureImportSettings.DeleteSidecar(imagePath);
             saved = null;
             working = TextureImportSettings.ImplicitDefaultFor(imagePath).Clone();

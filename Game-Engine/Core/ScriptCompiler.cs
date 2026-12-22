@@ -28,10 +28,6 @@ public static class ScriptCompiler
     };
 
     static readonly Regex s_windowsCopyName = new(@" \(\d+\)$", RegexOptions.Compiled);
-    static readonly Regex s_topLevelType = new(
-        @"^((?:public|internal|sealed|abstract|static|partial)\s+)*(?:class|struct|interface|enum|record)\s+(\w+)",
-        RegexOptions.Compiled | RegexOptions.Multiline);
-
     /// <summary>
     /// Result returned from <see cref="CompileToDll"/>.
     /// </summary>
@@ -60,7 +56,13 @@ public static class ScriptCompiler
         bool optimized = false,
         bool playerBuild = false)
     {
-        var allFiles = CollectProjectCsFiles(scriptRoots, playerBuild);
+        var excluded = playerBuild ? new List<string>() : null;
+        var allFiles = CollectProjectCsFiles(scriptRoots, playerBuild, excluded);
+        if (excluded is { Count: > 0 })
+        {
+            Log.Warning($"[Build] {excluded.Count} editor-only script(s) left out of GameScripts.dll:\n  "
+                        + string.Join("\n  ", excluded.Select(p => Path.GetFileName(p) + "  (" + p + ")")));
+        }
 
         if (allFiles.Count == 0)
         {
@@ -76,25 +78,7 @@ public static class ScriptCompiler
         if (playerBuild)
             parseOpts = parseOpts.WithPreprocessorSymbols("PLAYER");
 
-        var trees = allFiles
-            .Select(f => CSharpSyntaxTree.ParseText(ReadScriptSource(f), parseOpts, f))
-            .ToList();
-
-        // Avalonia 11 used SystemDecorations; 12 renamed it to WindowDecorations.
-        var prelude = playerBuild
-            ? """
-            global using Avalonia.Controls;
-            global using Avalonia.Input.Platform;
-            global using SystemDecorations = Avalonia.Controls.WindowDecorations;
-            """
-            : """
-            global using Avalonia.Controls;
-            global using Avalonia.Input.Platform;
-            global using Game_Engine.Views;
-            global using SystemDecorations = Avalonia.Controls.WindowDecorations;
-            """;
-        trees.Insert(0, CSharpSyntaxTree.ParseText(prelude, parseOpts, "ScriptPrelude.g.cs"));
-
+        var trees = ParseScripts(allFiles, parseOpts, playerBuild);
         var refs = CollectMetadataReferences();
 
         var compOpts = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
@@ -128,6 +112,84 @@ public static class ScriptCompiler
             Success = true,
             DllPath = outputDllPath,
             FileCount = allFiles.Count
+        };
+    }
+
+    static List<SyntaxTree> ParseScripts(List<string> files, CSharpParseOptions parseOpts, bool playerBuild)
+    {
+        var trees = files
+            .Select(f => CSharpSyntaxTree.ParseText(ReadScriptSource(f), parseOpts, f))
+            .ToList();
+
+        // Avalonia 11 used SystemDecorations; 12 renamed it to WindowDecorations.
+        var prelude = playerBuild
+            ? """
+            global using Avalonia.Controls;
+            global using Avalonia.Input.Platform;
+            global using SystemDecorations = Avalonia.Controls.WindowDecorations;
+            """
+            : """
+            global using Avalonia.Controls;
+            global using Avalonia.Input.Platform;
+            global using Game_Engine.Views;
+            global using SystemDecorations = Avalonia.Controls.WindowDecorations;
+            """;
+        trees.Insert(0, CSharpSyntaxTree.ParseText(prelude, parseOpts, "ScriptPrelude.g.cs"));
+        return trees;
+    }
+
+    /// <summary>
+    /// Compile the player scripts against the player's own engine assembly (<paramref name="playerAssemblyPath"/>,
+    /// e.g. the published <c>Engine.Player.dll</c>) without emitting anything. The shipped GameScripts.dll is built
+    /// against the editor assembly, which also contains editor-only types and members (<c>#if !PLAYER</c>); a script
+    /// that uses one of those compiles there but fails to bind in the game. This turns that into a build error.
+    /// Assemblies that are not in the player folder (other than the .NET runtime) are not referenced either.
+    /// </summary>
+    public static CompileResult VerifyAgainstPlayerAssembly(IEnumerable<string> scriptRoots, string playerAssemblyPath)
+    {
+        var files = CollectProjectCsFiles(scriptRoots, playerBuild: true);
+        if (files.Count == 0)
+            return new CompileResult { Success = true, FileCount = 0 };
+
+        var parseOpts = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview).WithPreprocessorSymbols("PLAYER");
+        var trees = ParseScripts(files, parseOpts, playerBuild: true);
+
+        var playerDir = Path.GetDirectoryName(Path.GetFullPath(playerAssemblyPath))!;
+        var playerFiles = new HashSet<string>(
+            Directory.EnumerateFiles(playerDir, "*.dll").Select(Path.GetFileName)!, StringComparer.OrdinalIgnoreCase);
+        var runtimeDir = Path.GetFullPath(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory());
+        var editorAsm = typeof(ScriptCompiler).Assembly.Location;
+
+        var refs = new List<MetadataReference>();
+        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            try
+            {
+                if (asm.IsDynamic) continue;
+                var loc = asm.Location;
+                if (string.IsNullOrWhiteSpace(loc) || !File.Exists(loc)) continue;
+                if (string.Equals(loc, editorAsm, StringComparison.OrdinalIgnoreCase)) continue;
+                var name = Path.GetFileName(loc);
+                if (name.StartsWith("EditorScripts_", StringComparison.OrdinalIgnoreCase)) continue;
+                bool framework = Path.GetFullPath(loc).StartsWith(runtimeDir, StringComparison.OrdinalIgnoreCase);
+                if (!framework && !playerFiles.Contains(name)) continue;
+                refs.Add(MetadataReference.CreateFromFile(loc));
+            }
+            catch { }
+        }
+        refs.Add(MetadataReference.CreateFromFile(playerAssemblyPath));
+
+        var compilation = CSharpCompilation.Create("GameScripts_PlayerCheck", trees, refs,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary).WithAllowUnsafe(true));
+        var errors = compilation.GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .Select(d => d.ToString())
+            .ToList();
+        return new CompileResult
+        {
+            Success = errors.Count == 0,
+            FileCount = files.Count,
+            ErrorText = errors.Count == 0 ? null : string.Join("\n", errors.Take(50))
         };
     }
 
@@ -199,10 +261,10 @@ public static class ScriptCompiler
 
     /// <summary>
     /// Enumerate compile candidates under <paramref name="scriptRoots"/>, skipping junk folders,
-    /// Windows duplicate copies, same-name files (prefers <c>Assets/Scripts</c> over Standard Assets),
-    /// and — for player builds — editor-only samples.
+    /// Windows duplicate copies, copies that declare the same fully-qualified types (prefers <c>Assets/Scripts</c>
+    /// over Standard Assets), and — for player builds — editor-only scripts (added to <paramref name="excluded"/>).
     /// </summary>
-    public static List<string> CollectProjectCsFiles(IEnumerable<string> scriptRoots, bool playerBuild = false)
+    public static List<string> CollectProjectCsFiles(IEnumerable<string> scriptRoots, bool playerBuild = false, List<string>? excluded = null)
     {
         var raw = new List<string>();
         var seenPath = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -231,49 +293,119 @@ public static class ScriptCompiler
             catch { /* skip unreadable directories */ }
         }
 
-        if (playerBuild)
-            raw = raw.Where(p => !IsExcludedFromPlayerBuild(p)).ToList();
+        var infos = new Dictionary<string, ScriptInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in raw)
+            infos[path] = AnalyzeScript(path);
 
-        var byFileName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in raw.OrderBy(PreferUserScriptsThenPath))
+        if (playerBuild)
         {
-            var name = Path.GetFileName(path);
-            if (byFileName.TryGetValue(name, out var existing))
+            var kept = new List<string>(raw.Count);
+            foreach (var p in raw)
             {
-                Log.Info($"[Scripts] Skipping duplicate '{name}' ({path}) — using {existing}");
-                continue;
+                if (IsExcludedFromPlayerBuild(p, infos[p])) excluded?.Add(p);
+                else kept.Add(p);
             }
-            byFileName[name] = path;
+            raw = kept;
         }
 
+        // Copies of the same script (a Standard Assets sample copied into Assets/Scripts) declare the same
+        // fully-qualified types; keep the preferred one. Same-named files in different namespaces both compile.
         var claimedTypes = new Dictionary<string, string>(StringComparer.Ordinal);
         var result = new List<string>();
-        foreach (var path in byFileName.Values.OrderBy(PreferUserScriptsThenPath))
+        foreach (var path in raw.OrderBy(PreferUserScriptsThenPath))
         {
-            string text;
-            try { text = File.ReadAllText(path); }
-            catch { continue; }
+            var info = infos[path];
+            if (!info.Readable) continue;
 
-            var clash = false;
-            foreach (Match m in s_topLevelType.Matches(text))
+            string? clashType = null, clashOwner = null;
+            foreach (var (fqn, partial) in info.Types)
             {
-                var typeName = m.Groups[2].Value;
-                if (claimedTypes.TryGetValue(typeName, out var owner))
-                {
-                    Log.Info($"[Scripts] Skipping '{path}' — type {typeName} already defined in {owner}");
-                    clash = true;
-                    break;
-                }
+                if (!claimedTypes.TryGetValue(fqn, out var owner)) continue;
+                // Partial types legitimately span files; a same-named file declaring it again is a copy.
+                if (partial && !string.Equals(Path.GetFileName(owner), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                clashType = fqn;
+                clashOwner = owner;
+                break;
             }
-            if (clash) continue;
+            if (clashType != null)
+            {
+                Log.Info($"[Scripts] Skipping '{path}' — type {clashType} already defined in {clashOwner}");
+                continue;
+            }
 
-            foreach (Match m in s_topLevelType.Matches(text))
-                claimedTypes[m.Groups[2].Value] = path;
+            foreach (var (fqn, _) in info.Types)
+                claimedTypes.TryAdd(fqn, path);
             result.Add(path);
         }
 
         result.Sort(StringComparer.OrdinalIgnoreCase);
         return result;
+    }
+
+    internal sealed class ScriptInfo
+    {
+        public bool Readable;
+        public readonly List<(string FullName, bool Partial)> Types = new();
+        public readonly List<string> UsingNamespaces = new();
+        public readonly List<string> BaseTypeNames = new();
+        public readonly List<string> QualifiedNames = new();
+    }
+
+    static readonly string[] s_editorNamespaces =
+    {
+        "Game_Engine.Core.Extensibility", "Game_Engine.Core.UIX", "Game_Engine.Core.Editor", "Game_Engine.Core.EditorWindows", "Game_Engine.Views"
+    };
+
+    static readonly string[] s_editorBaseTypes = { "EditorExtension", "ICustomInspector", "IEditorExtension", "EditorWindow" };
+
+    /// <summary>Syntax-only facts about a script: declared types (with namespace), usings, base types, qualified names.</summary>
+    internal static ScriptInfo AnalyzeScript(string path)
+    {
+        var info = new ScriptInfo();
+        string text;
+        try { text = File.ReadAllText(path); }
+        catch { return info; }
+        info.Readable = true;
+
+        var root = CSharpSyntaxTree.ParseText(text, CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview)).GetRoot();
+        foreach (var u in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.UsingDirectiveSyntax>())
+            if (u.Name != null) info.UsingNamespaces.Add(u.Name.ToString());
+
+        foreach (var decl in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.BaseTypeDeclarationSyntax>())
+        {
+            if (decl.BaseList != null)
+            {
+                foreach (var bt in decl.BaseList.Types)
+                {
+                    var name = bt.Type.ToString();
+                    int lt = name.IndexOf('<');
+                    if (lt >= 0) name = name[..lt];
+                    info.BaseTypeNames.Add(name[(name.LastIndexOf('.') + 1)..]);
+                }
+            }
+            if (decl.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.BaseTypeDeclarationSyntax) continue; // nested
+            var ns = string.Join(".", decl.Ancestors().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.BaseNamespaceDeclarationSyntax>()
+                .Reverse().Select(n => n.Name.ToString()));
+            int arity = decl is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax td && td.TypeParameterList != null
+                ? td.TypeParameterList.Parameters.Count : 0;
+            var fqn = (ns.Length > 0 ? ns + "." : "") + decl.Identifier.Text + (arity > 0 ? "`" + arity : "");
+            bool partial = decl.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword));
+            info.Types.Add((fqn, partial));
+        }
+
+        foreach (var q in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax>())
+        {
+            if (q.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax) continue;
+            info.QualifiedNames.Add(q.ToString());
+        }
+        foreach (var m in root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax>())
+        {
+            if (m.Parent is Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax) continue;
+            var s = m.ToString();
+            if (s.StartsWith("Game_Engine.", StringComparison.Ordinal)) info.QualifiedNames.Add(s);
+        }
+        return info;
     }
 
     static string PreferUserScriptsThenPath(string path)
@@ -287,7 +419,12 @@ public static class ScriptCompiler
         return rank.ToString("D1") + n;
     }
 
-    static bool IsExcludedFromPlayerBuild(string path)
+    /// <summary>
+    /// Editor-only scripts stay out of GameScripts.dll: known editor folders, scripts already linked into the
+    /// player, and (from the syntax tree, so comments and strings do not count) scripts that use an editor
+    /// namespace or derive from an editor extension type.
+    /// </summary>
+    internal static bool IsExcludedFromPlayerBuild(string path, ScriptInfo? info = null)
     {
         var n = path.Replace('/', Path.DirectorySeparatorChar);
         var file = Path.GetFileName(n);
@@ -298,17 +435,22 @@ public static class ScriptCompiler
         if (ContainsFolder(n, "Project Tools")) return true;
         if (ContainsFolder(n, "Batch Tools")) return true;
 
-        try
-        {
-            var text = File.ReadAllText(path);
-            if (text.Contains("EditorExtension", StringComparison.Ordinal)) return true;
-            if (text.Contains("ICustomInspector", StringComparison.Ordinal)) return true;
-            if (text.Contains("Game_Engine.Core.Extensibility", StringComparison.Ordinal)) return true;
-            if (text.Contains("Game_Engine.Core.UIX", StringComparison.Ordinal)) return true;
-            if (text.Contains("Game_Engine.Core.Editor", StringComparison.Ordinal)) return true;
-        }
-        catch { return true; }
+        info ??= AnalyzeScript(path);
+        if (!info.Readable) return true;
+        if (info.UsingNamespaces.Any(IsEditorNamespace)) return true;
+        if (info.QualifiedNames.Any(IsEditorNamespace)) return true;
+        if (info.BaseTypeNames.Any(b => s_editorBaseTypes.Contains(b, StringComparer.Ordinal))) return true;
+        if (info.Types.Any(t => IsEditorNamespace(t.FullName))) return true;
+        return false;
+    }
 
+    static bool IsEditorNamespace(string name)
+    {
+        foreach (var ns in s_editorNamespaces)
+        {
+            if (name.Equals(ns, StringComparison.Ordinal) || name.StartsWith(ns + ".", StringComparison.Ordinal))
+                return true;
+        }
         return false;
     }
 

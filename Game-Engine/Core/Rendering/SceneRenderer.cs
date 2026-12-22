@@ -106,6 +106,8 @@ namespace Game_Engine.Core
             public bool ForceStandardShader;
             /// <summary>Planet vegetation forward pass: imported trees get sun/weather/wind.</summary>
             public bool PlanetFoliagePass;
+            /// <summary>Standard shader draws pick their own point/spot lights (<c>uFwdLightMode = 1</c>).</summary>
+            public bool ForwardLights;
         }
 
         static int BoneUniformLimit(bool isES) => isES ? 48 : SkeletonLimits.MaxBones;
@@ -211,6 +213,9 @@ namespace Game_Engine.Core
             return true;
         }
 
+        /// <summary>True while gathering for a pass whose target takes projected decals (their quads are skipped).</summary>
+        [ThreadStatic] static bool s_projectedDecalPass;
+
         /// <summary>
         /// Pairs a <see cref="MeshFilter"/> with the next <see cref="MeshRenderer"/> on the same GameObject.
         /// Skinned meshes require <see cref="SkinnedMeshRenderer"/> so <c>uBones</c> are set; a plain
@@ -241,6 +246,8 @@ namespace Game_Engine.Core
             for (int j = start; j < behaviors.Count; j++)
             {
                 if (behaviors[j] is not MeshRenderer r || !r.Enabled)
+                    continue;
+                if (s_projectedDecalPass && r.DrawnByDecalPass)
                     continue;
                 // Do not bind a SkinnedMeshRenderer to a non-skinned mesh — save it for a later MF with bones.
                 if (mesh?.HasBones != true && r is SkinnedMeshRenderer)
@@ -514,7 +521,27 @@ namespace Game_Engine.Core
             {
                 if (ctx.CascadedShadow != null || ctx.ShadowFBO?.DepthTexture != null)
                     BindShadowMapsToShader(shader, ctx.ShadowFBO, ctx.CascadedShadow, 7);
-                BindEnvMapToShader(gl, shader, ctx.CamPos, 12);
+                BindEnvMapToShader(gl, shader, ctx.CamPos, 12, secondUnit: 14);
+                if (ctx.ForwardLights)
+                {
+                    // One light list for the whole batch: the union of the instance spheres.
+                    var sum = SN.Vector3.Zero;
+                    for (int i = 0; i < count; i++)
+                        sum += new SN.Vector3(items[i].World.M41, items[i].World.M42, items[i].World.M43);
+                    var center = sum / count;
+                    float radius = 0f;
+                    for (int i = 0; i < count; i++)
+                    {
+                        var instWorld = items[i].World;
+                        WorldSphere(key.Mesh, in instWorld, out var c, out float instRadius);
+                        radius = MathF.Max(radius, SN.Vector3.Distance(center, c) + instRadius);
+                    }
+                    ApplyForwardLights(shader, center, radius);
+                }
+                else
+                {
+                    shader.SetInt("uFwdLightMode", 0);
+                }
             }
 
             var mat = key.Mat;
@@ -712,9 +739,19 @@ namespace Game_Engine.Core
             var camPos = SN.Matrix4x4.Invert(view, out var invV) ? invV.Translation : SN.Vector3.Zero;
             globals.UpdateFrame(in view, in proj, camPos, WindSystem.Time, viewportW, viewportH);
 
-            // Find all particle emitters
+            // Gather emitters, then draw farthest emitter first so blended emitters layer correctly.
+            var emitters = s_particleEmitters ??= new List<(ParticleEmitter Pe, float Dist2)>(32);
+            emitters.Clear();
             foreach (var root in SceneService.Root)
-                RenderParticlesRecursive(gl, particleShader, cache, batcher, root, overlayPass, weatherOnly, skipWeather);
+                GatherParticleEmitters(root, camPos, emitters);
+            if (emitters.Count > 1)
+                emitters.Sort(static (a, b) => b.Dist2.CompareTo(a.Dist2));
+            try
+            {
+                for (int i = 0; i < emitters.Count; i++)
+                    DrawParticleEmitter(gl, particleShader, cache, batcher, emitters[i].Pe, camPos, overlayPass, weatherOnly, skipWeather);
+            }
+            finally { emitters.Clear(); }
 
             if (useSceneDepth)
             {
@@ -755,8 +792,14 @@ namespace Game_Engine.Core
                 overlayPass: true, weatherOnly: true);
         }
 
-        private static bool TryBindParticleTexture(GameObject go, ResourceCache cache)
+        private static bool TryBindParticleTexture(ParticleEmitter pe, GameObject go, ResourceCache cache)
         {
+            var explicitTex = pe.ResolveTexture();
+            if (explicitTex != null)
+            {
+                cache.GetTexture(explicitTex).Bind(TextureUnit.Texture0);
+                return true;
+            }
             for (int bi = 0; bi < go.Behaviors.Count; bi++)
             {
                 if (go.Behaviors[bi] is MeshRenderer mr && mr.Material?.Textures != null)
@@ -787,9 +830,9 @@ namespace Game_Engine.Core
             return false;
         }
 
-        private static void RenderParticlesRecursive(
-            GL gl, ShaderProgram shader, ResourceCache cache, GPUParticleBatcher batcher,
-            GameObject go, bool overlayPass, bool weatherOnly = false, bool skipWeather = false)
+        [ThreadStatic] static List<(ParticleEmitter Pe, float Dist2)>? s_particleEmitters;
+
+        private static void GatherParticleEmitters(GameObject go, SN.Vector3 camPos, List<(ParticleEmitter Pe, float Dist2)> into)
         {
             if (!go.Enabled) return;
 
@@ -800,49 +843,73 @@ namespace Game_Engine.Core
             {
                 if (b is ParticleEmitter pe && pe.IsActiveAndEnabled && pe.ActiveParticleCount > 0)
                 {
-                    int activeCount = pe.ActiveParticleCount;
-                    float[] staging = batcher.EnsureStagingCapacity(activeCount);
-                    int count = pe.FillInstancedData(staging, activeCount);
-                    if (count <= 0) continue;
-
-                    shader.Use();
-                    int particleLook = pe.Look == ParticleLook.Flame ? 2
-                        : pe.Look == ParticleLook.Streak || pe.StretchAlongVelocity ? 1
-                        : 0;
-                    shader.SetInt("uParticleLook", particleLook);
-                    shader.SetInt("uAlignVelocity", particleLook == 1 ? 1 : 0);
-                    shader.SetFloat("uStretchLength", Math.Max(0.08f, pe.StretchLength));
-                    var fall = particleLook == 2 && pe.EmissionDirection.LengthSquared() > 1e-6f
-                        ? pe.EmissionDirection
-                        : pe.GetRenderFallDirection();
-                    shader.SetVector3("uFallDir", fall);
-
-                    bool hasTex = TryBindParticleTexture(go, cache);
-                    shader.SetTexture("uParticleTex", 0);
-                    shader.SetInt("uHasTexture", hasTex ? 1 : 0);
-
-                    gl.Enable(EnableCap.Blend);
-                    gl.BlendFunc(
-                        BlendingFactor.SrcAlpha,
-                        particleLook == 2 ? BlendingFactor.One : BlendingFactor.OneMinusSrcAlpha);
-                    gl.DepthMask(false);
-                    bool weatherPrecip = go.Name?.StartsWith("BiomeWeatherPrecipitation", StringComparison.Ordinal) == true;
-                    if (weatherOnly && !weatherPrecip) { gl.DepthMask(true); gl.Disable(EnableCap.Blend); continue; }
-                    if (skipWeather && weatherPrecip) { gl.DepthMask(true); gl.Disable(EnableCap.Blend); continue; }
-                    if (weatherPrecip || overlayPass)
-                        gl.Disable(EnableCap.DepthTest);
-
-                    batcher.UploadAndDraw(count);
-
-                    if (weatherPrecip || overlayPass)
-                        gl.Enable(EnableCap.DepthTest);
-                    gl.DepthMask(true);
-                    gl.Disable(EnableCap.Blend);
+                    var w = SceneGraphUtil.AccumulateWorld(go);
+                    into.Add((pe, SN.Vector3.DistanceSquared(new SN.Vector3(w.M41, w.M42, w.M43), camPos)));
                 }
             }
 
             foreach (var c in go.Children)
-                RenderParticlesRecursive(gl, shader, cache, batcher, c, overlayPass, weatherOnly, skipWeather);
+                GatherParticleEmitters(c, camPos, into);
+        }
+
+        private static void DrawParticleEmitter(
+            GL gl, ShaderProgram shader, ResourceCache cache, GPUParticleBatcher batcher,
+            ParticleEmitter pe, SN.Vector3 camPos, bool overlayPass, bool weatherOnly, bool skipWeather)
+        {
+            var go = pe.gameObject;
+            if (go == null) return;
+            bool weatherPrecip = pe.IsWeatherEmitter;
+            if (weatherOnly && !weatherPrecip) return;
+            if (skipWeather && weatherPrecip) return;
+
+            var blend = pe.EffectiveBlendMode;
+            int activeCount = pe.ActiveParticleCount;
+            float[] staging = batcher.EnsureStagingCapacity(activeCount);
+            bool sort = pe.SortByDistance && blend != ParticleBlendMode.Additive;
+            int count = pe.FillInstancedData(staging, activeCount, sort ? camPos : null);
+            if (count <= 0) return;
+
+            shader.Use();
+            int particleLook = pe.Look == ParticleLook.Flame ? 2
+                : pe.Look == ParticleLook.Streak || pe.StretchAlongVelocity ? 1
+                : 0;
+            shader.SetInt("uParticleLook", particleLook);
+            shader.SetInt("uAlignVelocity", particleLook == 1 ? 1 : 0);
+            shader.SetFloat("uStretchLength", Math.Max(0.08f, pe.StretchLength));
+            var fall = particleLook == 2 && pe.EmissionDirection.LengthSquared() > 1e-6f
+                ? pe.EmissionDirection
+                : pe.GetRenderFallDirection();
+            shader.SetVector3("uFallDir", fall);
+            shader.SetInt("uPremultiplied", blend == ParticleBlendMode.Premultiplied ? 1 : 0);
+            shader.SetInt("uLit", pe.Lit ? 1 : 0);
+
+            bool hasTex = TryBindParticleTexture(pe, go, cache);
+            shader.SetTexture("uParticleTex", 0);
+            shader.SetInt("uHasTexture", hasTex ? 1 : 0);
+
+            gl.Enable(EnableCap.Blend);
+            switch (blend)
+            {
+                case ParticleBlendMode.Additive:
+                    gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.One);
+                    break;
+                case ParticleBlendMode.Premultiplied:
+                    gl.BlendFunc(BlendingFactor.One, BlendingFactor.OneMinusSrcAlpha);
+                    break;
+                default:
+                    gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+                    break;
+            }
+            gl.DepthMask(false);
+            if (weatherPrecip || overlayPass)
+                gl.Disable(EnableCap.DepthTest);
+
+            batcher.UploadAndDraw(count);
+
+            if (weatherPrecip || overlayPass)
+                gl.Enable(EnableCap.DepthTest);
+            gl.DepthMask(true);
+            gl.Disable(EnableCap.Blend);
         }
 
         static bool IsPlanetVegetationDrawName(string? name)
@@ -983,11 +1050,16 @@ namespace Game_Engine.Core
             UnderwaterState? underwater = null,
             float underwaterTime = 0f,
             GPUTexture? depthTexture = null,
-            bool hdrInput = false)
+            bool hdrInput = false,
+            GPUTexture? bloomTexture = null,
+            int bloomLevels = 0,
+            GPUTexture? exposureTexture = null)
         {
             // Always bind the post-process shader, even for passthrough —
             // rendering without a shader causes a black screen.
             postShader.Use();
+            postShader.SetTexture("uBloomTex", 2);
+            postShader.SetTexture("uExposureTex", 3);
             gl.GetInteger(GetPName.DrawFramebufferBinding, out int presentFb);
             GPUFramebuffer.DrawColorTo(gl, (uint)presentFb);
             gl.ColorMask(true, true, true, true);
@@ -1029,6 +1101,10 @@ namespace Game_Engine.Core
                 postShader.SetInt("uToneMap", needDefaultHdrToneMap ? (int)ToneMapping.ACES : 0);
                 postShader.SetFloat("uBloomThreshold", 1f);
                 postShader.SetFloat("uBloomIntensity", 0f);
+                postShader.SetInt("uBloomMode", 0);
+                postShader.SetInt("uAutoExposure", 0);
+                postShader.SetInt("uLGGEnabled", 0);
+                postShader.SetVector3("uColorFilterAdj", SN.Vector3.Zero);
             }
             else
             {
@@ -1041,6 +1117,35 @@ namespace Game_Engine.Core
                     : settings.BloomThreshold / (MathF.Max(settings.BloomThreshold, 0f) + 1f);
                 postShader.SetFloat("uBloomThreshold", effectiveBloomThresh);
                 postShader.SetFloat("uBloomIntensity", settings.BloomIntensity);
+                if (settings.BloomEnabled && bloomTexture != null && bloomLevels > 0)
+                {
+                    bloomTexture.Bind(TextureUnit.Texture2);
+                    postShader.SetInt("uBloomMode", 1);
+                    // Each up-sample pass adds one level additively; normalize so intensity matches the legacy look.
+                    postShader.SetFloat("uBloomIntensity", settings.BloomIntensity / bloomLevels);
+                }
+                else
+                {
+                    postShader.SetInt("uBloomMode", 0);
+                }
+
+                if (exposureTexture != null && settings.AutoExposureEnabled)
+                {
+                    exposureTexture.Bind(TextureUnit.Texture3);
+                    postShader.SetInt("uAutoExposure", 1);
+                }
+                else
+                {
+                    postShader.SetInt("uAutoExposure", 0);
+                }
+
+                bool lgg = settings.ColorGradingEnabled
+                    && (settings.Lift != SN.Vector3.Zero || settings.Gamma != SN.Vector3.One || settings.Gain != SN.Vector3.One);
+                postShader.SetInt("uLGGEnabled", lgg ? 1 : 0);
+                postShader.SetVector3("uLift", settings.Lift);
+                postShader.SetVector3("uGammaAdj", settings.Gamma - SN.Vector3.One);
+                postShader.SetVector3("uGainAdj", settings.Gain - SN.Vector3.One);
+                postShader.SetVector3("uColorFilterAdj", settings.ColorGradingEnabled ? settings.ColorFilter - SN.Vector3.One : SN.Vector3.Zero);
 
                 // Fog (real depth & height fog)
                 postShader.SetInt("uFogEnabled", settings.FogEnabled ? 1 : 0);
@@ -1244,10 +1349,16 @@ namespace Game_Engine.Core
             var prevSkip = SkipPlanetVegetationDraws;
             SkipPlanetVegetationDraws = skipPlanetVegInSceneGraph || prevSkip;
 
-            foreach (var root in SceneService.Root)
+            bool projectedDecals = DecalRenderer.CanRenderInto(gl);
+            s_projectedDecalPass = projectedDecals;
+            try
             {
-                GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
+                foreach (var root in SceneService.Root)
+                {
+                    GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
+                }
             }
+            finally { s_projectedDecalPass = false; }
 
             SkipPlanetVegetationDraws = prevSkip;
 
@@ -1276,6 +1387,7 @@ namespace Game_Engine.Core
                 windDir: windDir,
                 windTime: WindSystem.Time);
             BindNearestPointLights(globals, camPos, lightIsPoint ? lightPosW : null);
+            BeginForwardLights(gl, standardShader, lightIsPoint ? lightPosW : null);
 
             standardShader.Use();
             standardShader.SetInt("uHdrOutput", HdrOutputActive ? 1 : 0);
@@ -1287,7 +1399,7 @@ namespace Game_Engine.Core
                 standardShader.SetVector3("uSunDir", sunShineDir);
                 BindShadowMapsToShader(standardShader, shadowFBO, cascadedShadow, 7);
             }
-            BindEnvMapToShader(gl, standardShader, camPos, 12);
+            BindEnvMapToShader(gl, standardShader, camPos, 12, secondUnit: 14);
 
             bool desktopWireframe = DebugViewMode == RenderDebugMode.Wireframe && !isES;
             if (desktopWireframe)
@@ -1312,7 +1424,8 @@ namespace Game_Engine.Core
                 StandardShader = standardShader,
                 Cache = cache,
                 Globals = globals,
-                IsES = isES
+                IsES = isES,
+                ForwardLights = true
             };
 
             // --- BATCH terrain draw items by Terrain reference ---
@@ -1363,12 +1476,14 @@ namespace Game_Engine.Core
             }
 
             DrawWorldBeforeTransparency(globals, drawWorldBeforeTransparency);
+            if (projectedDecals) DecalRenderer.Active?.Render(cache);
             DrawTransparentItems(gl, transparentItems, in renderCtx);
             }
             finally
             {
                 if (desktopWireframe)
                     gl.PolygonMode(TriangleFace.FrontAndBack, PolygonMode.Fill);
+                EndForwardLights(standardShader);
             }
 
             // --- WORLD-SPACE UI CANVASES (rendered as transparent overlays in 3D) ---
@@ -1412,7 +1527,9 @@ namespace Game_Engine.Core
                     shader.SetVector3("uSunDir", ctx.SunShineDir);
                     BindShadowMapsToShader(shader, ctx.ShadowFBO, ctx.CascadedShadow, 7);
                 }
-                BindEnvMapToShader(gl, shader, ctx.CamPos, 12);
+                BindEnvMapToShader(gl, shader, ctx.CamPos, 12, secondUnit: 14);
+                if (ctx.ForwardLights)
+                    LocalShadowAtlas.BindActive(gl, shader, 13);
 
                 foreach (var item in items)
                     DrawMeshItem(gl, shader, ctx.Cache, item, in ctx);
@@ -1434,9 +1551,7 @@ namespace Game_Engine.Core
             in SN.Matrix4x4 view,
             in SN.Matrix4x4 proj)
         {
-            var worldCanvases = Component.UI.Canvas.All
-                .Where(c => c.IsActiveAndEnabled && c.RenderMode == Component.UI.CanvasRenderMode.WorldSpace)
-                .ToList();
+            var worldCanvases = Component.UI.Canvas.GetWorldSpaceCanvases();
 
             if (worldCanvases.Count == 0) return;
 
@@ -1689,12 +1804,15 @@ namespace Game_Engine.Core
             SN.Vector3 worldPos,
             int textureUnit,
             GPUTexture? explicitCubemap = null,
-            float explicitIntensity = 0f)
+            float explicitIntensity = 0f,
+            int secondUnit = -1)
         {
             // Always assign uEnvMap to its dedicated texture unit (even when uHasEnvMap == 0).
             // OpenGL / GLES 3.0 (strictly enforced by ANGLE) rejects draw calls with GL_INVALID_OPERATION
             // if a samplerCube (defaulting to unit 0) shares a texture unit with a sampler2D (uAlbedoTex on unit 0).
             shader.SetTexture("uEnvMap", textureUnit);
+            shader.SetTexture("uEnvMap2", secondUnit >= 0 ? secondUnit : textureUnit);
+            shader.SetInt("uHasEnvMap2", 0);
 
             if (s_suppressEnvMap)
             {
@@ -1706,14 +1824,19 @@ namespace Game_Engine.Core
 
             GPUTexture? cube = explicitCubemap;
             float intensity = explicitIntensity;
+            ReflectionProbe? probe = null, probe2 = null;
             if (cube == null)
             {
-                var probe = ReflectionProbe.GetBestForPosition(worldPos, gl);
+                probe = ReflectionProbe.GetBestTwoForPosition(worldPos, gl, out probe2);
                 var probeCube = probe?.GetCubemap(gl);
                 if (probe != null && probeCube != null && probe.HasCapturedFor(gl) && probe.Intensity > 0.001f)
                 {
                     cube = probeCube;
                     intensity = probe.Intensity;
+                }
+                else
+                {
+                    probe = null;
                 }
             }
 
@@ -1722,9 +1845,25 @@ namespace Game_Engine.Core
                 cube.BindCubemap(TextureUnit.Texture0 + textureUnit);
                 shader.SetInt("uHasEnvMap", 1);
                 shader.SetFloat("uEnvIntensity", Math.Clamp(intensity, 0f, 3f));
-                int dim = Math.Max(1, cube.Width);
-                float maxMip = MathF.Max(0f, MathF.Floor(MathF.Log2(dim)));
-                shader.SetFloat("uEnvMaxMip", maxMip);
+                shader.SetFloat("uEnvMaxMip", CubeMaxMip(cube));
+
+                Span<SN.Vector4> boxMin = stackalloc SN.Vector4[2];
+                Span<SN.Vector4> boxMax = stackalloc SN.Vector4[2];
+                Span<SN.Vector4> probePos = stackalloc SN.Vector4[2];
+                PackProbeBox(probe, out boxMin[0], out boxMax[0], out probePos[0]);
+
+                var cube2 = probe2?.GetCubemap(gl);
+                if (secondUnit >= 0 && probe != null && probe2 != null && cube2 != null && probe2.HasCapturedFor(gl))
+                {
+                    cube2.BindCubemap(TextureUnit.Texture0 + secondUnit);
+                    shader.SetInt("uHasEnvMap2", 1);
+                    shader.SetFloat("uEnvIntensity2", Math.Clamp(probe2.Intensity, 0f, 3f));
+                    shader.SetFloat("uEnvMaxMip2", CubeMaxMip(cube2));
+                    PackProbeBox(probe2, out boxMin[1], out boxMax[1], out probePos[1]);
+                }
+                shader.SetVector4Array("uEnvBoxMin", boxMin);
+                shader.SetVector4Array("uEnvBoxMax", boxMax);
+                shader.SetVector4Array("uEnvProbePos", probePos);
             }
             else
             {
@@ -1732,6 +1871,25 @@ namespace Game_Engine.Core
                 shader.SetFloat("uEnvIntensity", 0f);
                 shader.SetFloat("uEnvMaxMip", 0f);
             }
+        }
+
+        private static float CubeMaxMip(GPUTexture cube)
+            => MathF.Max(0f, MathF.Floor(MathF.Log2(Math.Max(1, cube.Width))));
+
+        /// <summary>xyz = box min/max, min.w = box projection flag, max.w = blend distance. Null probe = unbounded, no projection.</summary>
+        private static void PackProbeBox(ReflectionProbe? probe, out SN.Vector4 boxMin, out SN.Vector4 boxMax, out SN.Vector4 probePos)
+        {
+            if (probe == null)
+            {
+                boxMin = new SN.Vector4(-1e6f, -1e6f, -1e6f, 0f);
+                boxMax = new SN.Vector4(1e6f, 1e6f, 1e6f, 1f);
+                probePos = SN.Vector4.Zero;
+                return;
+            }
+            probe.GetWorldBox(out var bmin, out var bmax, out var pos);
+            boxMin = new SN.Vector4(bmin, probe.BoxProjection ? 1f : 0f);
+            boxMax = new SN.Vector4(bmax, MathF.Max(0.001f, probe.BlendDistance));
+            probePos = new SN.Vector4(pos, 1f);
         }
 
         // OpenGL cubemap face directions and exact up vectors (+X, -X, +Y, -Y, +Z, -Z)
@@ -1837,6 +1995,17 @@ namespace Game_Engine.Core
             DrawBufferMode color0 = DrawBufferMode.ColorAttachment0;
             gl.DrawBuffers(1, &color0);
 
+            if (targetState.IsHdr)
+            {
+                gl.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0,
+                    TextureTarget.TextureCubeMapPositiveX, targetCubemap.Handle, 0);
+                if (gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer) != GLEnum.FramebufferComplete)
+                {
+                    targetState = target.FallBackToLdr(gl);
+                    targetCubemap = targetState.Cubemap!;
+                }
+            }
+
             var worldMat = SceneGraphUtil.AccumulateWorld(target.gameObject);
             var probePos = new SN.Vector3(worldMat.M41, worldMat.M42, worldMat.M43);
             var faceProj = SN.Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI * 0.5f, 1f, 0.1f, 500f);
@@ -1845,7 +2014,7 @@ namespace Game_Engine.Core
             bool prevHdr = HdrOutputActive;
             var prevDebug = DebugViewMode;
             s_suppressEnvMap = true;
-            HdrOutputActive = false;
+            HdrOutputActive = targetState.IsHdr;
             DebugViewMode = RenderDebugMode.Lit;
 
             try
@@ -2128,7 +2297,9 @@ namespace Game_Engine.Core
                         ctx.StandardShader.Use();
                         if (ctx.CascadedShadow != null || ctx.ShadowFBO?.DepthTexture != null)
                             BindShadowMapsToShader(ctx.StandardShader, ctx.ShadowFBO, ctx.CascadedShadow, 7);
-                        BindEnvMapToShader(gl, ctx.StandardShader, ctx.CamPos, 12);
+                        BindEnvMapToShader(gl, ctx.StandardShader, ctx.CamPos, 12, secondUnit: 14);
+                        if (ctx.ForwardLights)
+                            LocalShadowAtlas.BindActive(gl, ctx.StandardShader, 13);
                         return;
                     }
                 }
@@ -2138,6 +2309,16 @@ namespace Game_Engine.Core
 
             // Model matrix
             shader.SetMatrix4("uModel", item.World);
+
+            if (ctx.ForwardLights)
+            {
+                WorldSphere(mesh, in item.World, out var boundsCenter, out float boundsRadius);
+                ApplyForwardLights(shader, boundsCenter, boundsRadius);
+            }
+            else
+            {
+                shader.SetInt("uFwdLightMode", 0);
+            }
 
             // Normal matrix = transpose(inverse(model))
             SN.Matrix4x4.Invert(item.World, out var invWorld);
@@ -3114,8 +3295,14 @@ namespace Game_Engine.Core
             bool skipPlanetVegInSceneGraph = PlanetVegetationSystem.AnyUseDedicatedRenderPass;
             var prevSkipG = SkipPlanetVegetationDraws;
             SkipPlanetVegetationDraws = skipPlanetVegInSceneGraph || prevSkipG;
-            foreach (var root in SceneService.Root)
-                GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
+            // The deferred scene target (texture color + depth) always takes the projected decal pass.
+            s_projectedDecalPass = DecalRenderer.Active?.CanRenderDeferred(gl) == true;
+            try
+            {
+                foreach (var root in SceneService.Root)
+                    GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
+            }
+            finally { s_projectedDecalPass = false; }
             SkipPlanetVegetationDraws = prevSkipG;
 
             gl.Enable(EnableCap.DepthTest);
@@ -3179,6 +3366,8 @@ namespace Game_Engine.Core
         /// Deferred lighting pass: fullscreen quad that reads G-buffer, computes PBR Cook-Torrance
         /// lighting with multi-light support, and outputs the lit scene.
         /// </summary>
+        [ThreadStatic] static List<Light>? s_deferredDirScratch, s_deferredLocalScratch;
+
         public static void RenderDeferredLighting(
             GL gl,
             ShaderProgram deferredShader,
@@ -3267,15 +3456,17 @@ namespace Game_Engine.Core
 
             SetPlanetPropFill(deferredShader, camPos);
 
-            var dirScratch = new List<Light>(8);
-            var localScratch = new List<Light>(128);
+            var dirScratch = s_deferredDirScratch ??= new List<Light>(8);
+            var localScratch = s_deferredLocalScratch ??= new List<Light>(128);
+            dirScratch.Clear();
+            localScratch.Clear();
             if (tiledLights != null && screenWidth > 0 && screenHeight > 0)
                 tiledLights.BuildAndUpload(screenWidth, screenHeight, in view, in proj, dirScratch, localScratch);
             else
             {
                 foreach (var light in Light.AllLights)
                 {
-                    if (light is not { Enabled: true, gameObject: not null }) continue;
+                    if (light is not { IsActiveAndEnabled: true, gameObject: not null }) continue;
                     if (light.Type == LightType.Directional)
                     {
                         if (dirScratch.Count < TiledLightTextureSystem.MaxDirLights)
@@ -3325,7 +3516,10 @@ namespace Game_Engine.Core
             }
 
             // ReflectionProbe specular IBL (unit 14)
-            BindEnvMapToShader(gl, deferredShader, camPos, 14, reflectionProbeCubemap, reflectionProbeBlend);
+            BindEnvMapToShader(gl, deferredShader, camPos, 14, reflectionProbeCubemap, reflectionProbeBlend, secondUnit: 6);
+
+            // Point/spot shadow atlas (unit 5)
+            LocalShadowAtlas.BindActive(gl, deferredShader, 5);
 
             // Draw fullscreen quad — do not write depth here; scene FBO depth is filled by the
             // gbuffer→scene blit in GameView so forward overlays (terrain) depth-test correctly.
@@ -3403,8 +3597,14 @@ namespace Game_Engine.Core
             bool skipPlanetVegInSceneGraph = PlanetVegetationSystem.AnyUseDedicatedRenderPass;
             var prevSkipF = SkipPlanetVegetationDraws;
             SkipPlanetVegetationDraws = skipPlanetVegInSceneGraph || prevSkipF;
-            foreach (var root in SceneService.Root)
-                GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
+            bool projectedDecals = DecalRenderer.CanRenderInto(gl);
+            s_projectedDecalPass = projectedDecals;
+            try
+            {
+                foreach (var root in SceneService.Root)
+                    GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
+            }
+            finally { s_projectedDecalPass = false; }
             SkipPlanetVegetationDraws = prevSkipF;
 
             var globals = GlobalUniforms.ForContext(gl);
@@ -3425,6 +3625,7 @@ namespace Game_Engine.Core
                 windDir: windDir,
                 windTime: WindSystem.Time);
             BindNearestPointLights(globals, camPos, lightIsPoint ? lightPosW : null);
+            BeginForwardLights(gl, standardShader, lightIsPoint ? lightPosW : null);
 
             var renderCtx = new RenderContext
             {
@@ -3442,7 +3643,8 @@ namespace Game_Engine.Core
                 StandardShader = standardShader,
                 Cache = cache,
                 Globals = globals,
-                IsES = isES
+                IsES = isES,
+                ForwardLights = true
             };
 
             // --- TERRAIN PASS ---
@@ -3510,7 +3712,8 @@ namespace Game_Engine.Core
                     Cache = cache,
                     Globals = globals,
                     IsES = isES,
-                    ForceStandardShader = false
+                    ForceStandardShader = false,
+                    ForwardLights = true
                 };
 
                 gl.DepthFunc(DepthFunction.Lequal);
@@ -3530,7 +3733,9 @@ namespace Game_Engine.Core
             }
 
             DrawWorldBeforeTransparency(globals, drawWorldBeforeTransparency);
+            if (projectedDecals) DecalRenderer.Active?.Render(cache);
             DrawTransparentItems(gl, transparentItems, in renderCtx);
+            EndForwardLights(standardShader);
         }
 
         /// <summary>
@@ -3797,6 +4002,110 @@ namespace Game_Engine.Core
         [ThreadStatic] private static Light?[]? s_nearestPointSlots;
         [ThreadStatic] private static float[]? s_nearestPointDists;
 
+        // ---------- Forward per-object point/spot lights ----------
+        [ThreadStatic] static LocalLightInfo[]? s_fwdLights;
+        [ThreadStatic] static int s_fwdLightCount;
+        [ThreadStatic] static SN.Vector4[]? s_fwdPosRange, s_fwdColor, s_fwdDirType, s_fwdCone;
+
+        /// <summary>Collect this frame's point/spot lights (and their local shadow tiles) for <see cref="ApplyForwardLights"/>.</summary>
+        static void GatherForwardLights(GL gl, SN.Vector3? excludePointPos)
+        {
+            var arr = s_fwdLights ??= new LocalLightInfo[64];
+            int n = 0;
+            var lights = Light.AllLights;
+            for (int i = 0; i < lights.Count; i++)
+            {
+                var light = lights[i];
+                if (light is not { IsActiveAndEnabled: true, gameObject: not null } || light.Type == LightType.Directional) continue;
+                if (light.Intensity <= 0.01f || light.Range <= 0.05f) continue;
+                var p = light.GetWorldPosition();
+                // The primary point light is already applied through uLightIsPoint.
+                if (light.Type == LightType.Point && excludePointPos is { } ex && SN.Vector3.DistanceSquared(p, ex) < 1e-4f)
+                    continue;
+                if (n == arr.Length)
+                {
+                    Array.Resize(ref arr, n * 2);
+                    s_fwdLights = arr;
+                }
+                bool spot = light.Type == LightType.Spot;
+                var dir = spot ? light.GetWorldDirection() : -SN.Vector3.UnitY;
+                arr[n++] = new LocalLightInfo
+                {
+                    Position = p,
+                    Range = light.Range,
+                    Color = new SN.Vector3(light.Color.R / 255f, light.Color.G / 255f, light.Color.B / 255f),
+                    Intensity = light.Intensity,
+                    Direction = dir.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(dir) : -SN.Vector3.UnitZ,
+                    IsSpot = spot,
+                    CosInner = MathF.Cos(Math.Clamp(light.InnerAngle, 0.5f, 89f) * MathF.PI / 180f),
+                    CosOuter = MathF.Cos(Math.Clamp(light.OuterAngle, 1f, 90f) * MathF.PI / 180f),
+                    ShadowSlot = LocalShadowAtlas.ActiveSlotFor(gl, light),
+                };
+            }
+            s_fwdLightCount = n;
+        }
+
+        static void WorldSphere(Mesh mesh, in SN.Matrix4x4 world, out SN.Vector3 center, out float radius)
+        {
+            var s = GetMeshSphere(mesh);
+            center = SN.Vector3.Transform(s.Center, world);
+            float sx = new SN.Vector3(world.M11, world.M12, world.M13).Length();
+            float sy = new SN.Vector3(world.M21, world.M22, world.M23).Length();
+            float sz = new SN.Vector3(world.M31, world.M32, world.M33).Length();
+            radius = s.Radius * Math.Max(sx, Math.Max(sy, sz));
+        }
+
+        /// <summary>Upload the strongest lights for a draw whose world bounds are (<paramref name="center"/>, <paramref name="radius"/>).</summary>
+        static void ApplyForwardLights(ShaderProgram shader, SN.Vector3 center, float radius)
+        {
+            shader.SetInt("uFwdLightMode", 1);
+            var lights = s_fwdLights;
+            int n = s_fwdLightCount;
+            if (lights == null || n == 0)
+            {
+                shader.SetInt("uFwdLightCount", 0);
+                return;
+            }
+            const int Max = ForwardLightSelector.MaxPerObject;
+            Span<int> pick = stackalloc int[Max];
+            Span<float> weights = stackalloc float[Max];
+            int c = ForwardLightSelector.Select(lights.AsSpan(0, n), center, radius, pick, weights);
+            shader.SetInt("uFwdLightCount", c);
+            if (c == 0) return;
+
+            var pr = s_fwdPosRange ??= new SN.Vector4[Max];
+            var col = s_fwdColor ??= new SN.Vector4[Max];
+            var dt = s_fwdDirType ??= new SN.Vector4[Max];
+            var cone = s_fwdCone ??= new SN.Vector4[Max];
+            for (int i = 0; i < c; i++)
+            {
+                ref readonly var l = ref lights[pick[i]];
+                pr[i] = new SN.Vector4(l.Position, l.Range);
+                col[i] = new SN.Vector4(l.Color, l.Intensity);
+                dt[i] = new SN.Vector4(l.Direction, l.IsSpot ? 1f : 0f);
+                cone[i] = new SN.Vector4(l.CosInner, l.CosOuter, l.ShadowSlot, 0f);
+            }
+            shader.SetVector4Array("uFwdLightPosRange", pr.AsSpan(0, c));
+            shader.SetVector4Array("uFwdLightColor", col.AsSpan(0, c));
+            shader.SetVector4Array("uFwdLightDirType", dt.AsSpan(0, c));
+            shader.SetVector4Array("uFwdLightCone", cone.AsSpan(0, c));
+        }
+
+        /// <summary>Forward-pass setup: gather lights and bind the local shadow atlas (unit 13) on the standard shader.</summary>
+        static void BeginForwardLights(GL gl, ShaderProgram standardShader, SN.Vector3? excludePointPos)
+        {
+            GatherForwardLights(gl, excludePointPos);
+            standardShader.Use();
+            LocalShadowAtlas.BindActive(gl, standardShader, 13);
+        }
+
+        /// <summary>Other users of the standard program (previews, planet foliage) keep the legacy UBO point lights.</summary>
+        static void EndForwardLights(ShaderProgram standardShader)
+        {
+            standardShader.Use();
+            standardShader.SetInt("uFwdLightMode", 0);
+        }
+
         static void BindNearestPointLights(GlobalUniforms globals, SN.Vector3 camPos, SN.Vector3? excludePointPos = null)
         {
             const int Max = 4;
@@ -3812,7 +4121,7 @@ namespace Game_Engine.Core
             for (int i = 0; i < lights.Count; i++)
             {
                 var light = lights[i];
-                if (light is not { Enabled: true, gameObject: not null }) continue;
+                if (light is not { IsActiveAndEnabled: true, gameObject: not null }) continue;
                 if (light.Type != LightType.Point || light.Intensity <= 0.01f || light.Range <= 0.05f)
                     continue;
                 var lightPos = light.GetWorldPosition();
@@ -4414,7 +4723,7 @@ namespace Game_Engine.Core
                 standardShader.SetVector3("uSunDir", sunShineDir);
                 BindShadowMapsToShader(standardShader, shadowFBO, renderCtx.CascadedShadow, 7);
             }
-            BindEnvMapToShader(gl, standardShader, camPos, 12);
+            BindEnvMapToShader(gl, standardShader, camPos, 12, secondUnit: 14);
 
             gl.Enable(EnableCap.DepthTest);
             gl.DepthMask(true);

@@ -49,6 +49,7 @@ public partial class MainWindow : Window
         Opened += (_, __) => EditorJobScheduler.AttachDispatcher(Dispatcher.UIThread);
 
         _dock = new DockManager(LeftTabs, CenterTabs, CenterGameTabs, RightTabs, BottomLeftTabs, BottomTabs);
+        _dock.CanClosePanel = ConfirmPanelCloseAsync;
 
         // Register panels
         _registry = new()
@@ -197,7 +198,15 @@ public partial class MainWindow : Window
         ProjectService.Changed += RefreshProjectUI;
         ProjectService.ProjectOpened += TryRestoreProjectDockLayout;
         Closing += OnMainWindowClosing;
-        Closing += (_, __) => SaveProjectDockLayout();
+        Closing += (_, e) =>
+        {
+            if (e.Cancel) return;
+            SaveProjectDockLayout();
+            CaptureWindowLayoutSettings();
+        };
+        RestoreWindowLayoutSettings();
+        UndoService.MaxHistory = EditorSettings.UndoHistoryLimit;
+        WireEditorMenus();
         Closed += (_, __) =>
         {
             _closingAfterUnsavedOk = false;
@@ -308,6 +317,7 @@ public partial class MainWindow : Window
         CommandRegistry.Register("editor.project.emptyScene", "Project: Empty Scene…", () => _ = CreateEmptySceneFromPaletteAsync(), HasProject);
         CommandRegistry.Register("editor.project.loadScene", "Project: Load Scene…", () => _ = PromptLoadSceneAsync(), HasProject);
         CommandRegistry.Register("editor.project.revealExplorer", "Project: Reveal in Explorer", RevealInExplorer, HasProject);
+        CommandRegistry.Register("editor.project.trust", "Project: Trust Project (leave Restricted Mode)", () => _ = TrustCurrentProjectAsync(), () => HasProject() && ProjectTrust.IsRestricted);
         CommandRegistry.Register("editor.project.buildSettings", "Project: Build Settings…", () => _ = OpenBuildSettingsAsync(), HasProject);
         CommandRegistry.Register("editor.project.validate", "Project: Validate Project", RunProjectValidation, HasProject);
         CommandRegistry.Register("editor.project.new", "Project: New Project…", () => OnNewProject(this, new RoutedEventArgs()));
@@ -322,6 +332,107 @@ public partial class MainWindow : Window
         CommandRegistry.Register("editor.game.togglePlay", "Game: Toggle Play / Stop", TogglePlayStopShortcut, HasProject);
         CommandRegistry.Register("editor.edit.undo", "Edit: Undo", UndoService.Undo, () => UndoService.CanUndo);
         CommandRegistry.Register("editor.edit.redo", "Edit: Redo", UndoService.Redo, () => UndoService.CanRedo);
+
+        bool HasSelection() => SelectionService.Selected.Count > 0;
+        CommandRegistry.Register("editor.project.saveSceneAs", "Project: Save Scene As…", () => _ = SaveSceneAsync(forceSaveAsDialog: true), HasProject);
+        CommandRegistry.Register("editor.game.pause", "Game: Pause / Resume", TogglePauseFirstGamePanel, HasProject);
+        CommandRegistry.Register("editor.game.step", "Game: Step Frame", StepFirstGamePanel, HasProject);
+        CommandRegistry.Register("editor.edit.cut", "Edit: Cut", () => { SceneEditOps.Cut(SelectionService.Selected); }, HasSelection);
+        CommandRegistry.Register("editor.edit.copy", "Edit: Copy", () => { SceneEditOps.Copy(SelectionService.Selected); }, HasSelection);
+        CommandRegistry.Register("editor.edit.paste", "Edit: Paste", () => { SceneEditOps.Paste(); }, () => SceneEditOps.HasClipboard);
+        CommandRegistry.Register("editor.edit.duplicate", "Edit: Duplicate", () => { SceneEditOps.Duplicate(SelectionService.Selected); }, HasSelection);
+        CommandRegistry.Register("editor.edit.delete", "Edit: Delete", () => SceneEditOps.Delete(SelectionService.Selected), HasSelection);
+        CommandRegistry.Register("editor.edit.selectAll", "Edit: Select All", SceneEditOps.SelectAll, () => SceneService.Root.Count > 0);
+        CommandRegistry.Register("editor.edit.frameSelected", "Edit: Frame Selected", () => SelectionService.RequestFrame(SelectionService.Current), () => SelectionService.Current != null);
+        CommandRegistry.Register("editor.preferences", "Edit: Preferences…", () => _ = PreferencesWindow.ShowAsync(this));
+        CommandRegistry.Register("editor.assets.refresh", "Assets: Refresh", () => FindProjectPanel()?.RefreshFromDisk(), HasProject);
+    }
+
+    private void WireEditorMenus()
+    {
+        ConsoleLogStore.EnsureHooked();
+        EngineEventTargetTracker.Install();
+        ConsoleLogStore.ErrorPauseHandler = item =>
+        {
+            bool paused = false;
+            foreach (var p in EnumerateGamePanels())
+            {
+                if (p.State != GamePanel.GameState.Playing) continue;
+                p.State = GamePanel.GameState.Paused;
+                paused = true;
+            }
+            if (paused) Log.Warning("[Console] Error Pause: Play paused on an error (Ctrl+Shift+P resumes).");
+        };
+
+        void On(MenuItem? mi, Action action)
+        {
+            if (mi != null) mi.Click += (_, __) => action();
+        }
+
+        On(MI_NewScene, () => _ = CreateEmptySceneFromPaletteAsync());
+        On(MI_SaveSceneAs, () => _ = SaveSceneAsync(forceSaveAsDialog: true));
+
+        On(MI_EditCut, () => SceneEditOps.Cut(SelectionService.Selected));
+        On(MI_EditCopy, () => SceneEditOps.Copy(SelectionService.Selected));
+        On(MI_EditPaste, () => SceneEditOps.Paste());
+        On(MI_EditDuplicate, () => SceneEditOps.Duplicate(SelectionService.Selected));
+        On(MI_EditDelete, () => SceneEditOps.Delete(SelectionService.Selected));
+        On(MI_EditSelectAll, SceneEditOps.SelectAll);
+        On(MI_EditFrame, () => { if (SelectionService.Current is { } go) SelectionService.RequestFrame(go); });
+        On(MI_EditPlay, TogglePlayStopShortcut);
+        On(MI_EditPause, TogglePauseFirstGamePanel);
+        On(MI_EditStep, StepFirstGamePanel);
+        On(MI_Preferences, () => _ = PreferencesWindow.ShowAsync(this));
+        PreferencesWindow.Applied += RefreshProjectUI;
+        ProjectPanel.ScriptsChangedOnDisk += files => _ = RecompileChangedScriptsAsync();
+
+        ProjectPanel? Project()
+        {
+            var panel = FindProjectPanel();
+            if (panel == null) Log.Warning("[Editor] Open a Project panel first (Window → New Project Tab).");
+            return panel;
+        }
+        On(MI_AssetCreateFolder, () => _ = Project()?.CreateFolderAsync());
+        On(MI_AssetCreateScript, () => _ = Project()?.CreateScriptAsync());
+        On(MI_AssetCreateMaterial, () => _ = Project()?.CreateMaterialAsync());
+        On(MI_AssetImport, () => _ = Project()?.ImportFilesAsync());
+        On(MI_AssetReveal, () => Project()?.RevealSelectedOrAssets());
+        On(MI_AssetRefresh, () => Project()?.RefreshFromDisk());
+        MI_AssetsRoot.SubmenuOpened += (_, __) =>
+        {
+            bool has = ProjectService.Current is not null;
+            foreach (var mi in new[] { MI_AssetCreateFolder, MI_AssetCreateScript, MI_AssetCreateMaterial, MI_AssetImport, MI_AssetReveal, MI_AssetRefresh })
+                mi.IsEnabled = has;
+        };
+
+        MI_EditRoot.SubmenuOpened += (_, __) =>
+        {
+            bool sel = SelectionService.Selected.Count > 0;
+            MI_EditCut.IsEnabled = sel;
+            MI_EditCopy.IsEnabled = sel;
+            MI_EditDuplicate.IsEnabled = sel;
+            MI_EditDelete.IsEnabled = sel;
+            MI_EditFrame.IsEnabled = SelectionService.Current != null;
+            MI_EditPaste.IsEnabled = SceneEditOps.HasClipboard;
+            bool proj = ProjectService.Current is not null;
+            MI_EditPlay.IsEnabled = proj;
+            MI_EditPause.IsEnabled = proj;
+            MI_EditStep.IsEnabled = proj;
+        };
+
+        On(MI_GoEmptyChild, () => SceneEditOps.CreatePreset("Empty", SelectionService.Current));
+        void WirePresets(ItemsControl parent)
+        {
+            foreach (var item in parent.Items)
+            {
+                if (item is not MenuItem mi) continue;
+                if (mi.Tag is string kind && kind.Length > 0)
+                    mi.Click += (_, __) => SceneEditOps.CreatePreset(kind, null);
+                else if (mi.Items.Count > 0)
+                    WirePresets(mi);
+            }
+        }
+        WirePresets(MI_GameObjectRoot);
     }
 
     private void UpdateUndoRedoMenuItems()
@@ -426,6 +537,13 @@ public partial class MainWindow : Window
 
     private void TogglePlayStopShortcut() => TryToggleFirstGamePanelPlay();
 
+    private GamePanel? ActiveGamePanel()
+        => EnumerateGamePanels().FirstOrDefault(p => p.State != GamePanel.GameState.Stopped);
+
+    private void TogglePauseFirstGamePanel() => ActiveGamePanel()?.RequestPauseToggle();
+
+    private void StepFirstGamePanel() => ActiveGamePanel()?.RequestStep();
+
     /// <summary>Stops all playing Game panels, or starts play on the first Game panel in dock order.</summary>
     private void TryToggleFirstGamePanelPlay()
     {
@@ -486,13 +604,33 @@ public partial class MainWindow : Window
     private void OnMainWindowClosing(object? sender, WindowClosingEventArgs e)
     {
         if (_closingAfterUnsavedOk) return;
-        if (!SceneService.IsDirty || ProjectService.Current is null) return;
+        bool sceneDirty = SceneService.IsDirty && ProjectService.Current is not null;
+        if (!sceneDirty && !UnsavedPanels().Any()) return;
         e.Cancel = true;
         _ = PromptCloseWithOptionalSaveAsync();
     }
 
+    private IEnumerable<IUnsavedChangesPanel> UnsavedPanels()
+        => _dock == null
+            ? Enumerable.Empty<IUnsavedChangesPanel>()
+            : _dock.AllContents.OfType<IUnsavedChangesPanel>().Where(p => p.HasUnsavedChanges).ToList();
+
+    /// <summary>Save / Don't Save / Cancel for one panel's document. True when it is safe to close the panel.</summary>
+    private async Task<bool> ConfirmPanelCloseAsync(Control content)
+    {
+        if (content is not IUnsavedChangesPanel p || !p.HasUnsavedChanges) return true;
+        var choice = await ShowUnsavedChangesPromptAsync($"{p.UnsavedDocumentName} has unsaved changes.\nSave before closing?");
+        if (choice == UnsavedChoice.Cancel) return false;
+        if (choice == UnsavedChoice.DontSave) return true;
+        return await p.SaveUnsavedChangesAsync();
+    }
+
     private async Task PromptCloseWithOptionalSaveAsync()
     {
+        foreach (var panel in UnsavedPanels())
+        {
+            if (panel is Control c && !await ConfirmPanelCloseAsync(c)) return;
+        }
         if (!await EnsureSafeToLoseUnsavedSceneAsync()) return;
         _closingAfterUnsavedOk = true;
         try
@@ -543,12 +681,99 @@ public partial class MainWindow : Window
 
     private ProjectPanel? FindProjectPanel()
     {
-        foreach (var obj in BottomLeftTabs.Items)
+        foreach (DockRegion region in Enum.GetValues<DockRegion>())
         {
-            if (obj is TabItem { Content: ProjectPanel pp })
-                return pp;
+            var tc = HostOf(region);
+            if (tc.SelectedItem is TabItem { Content: ProjectPanel selected })
+                return selected;
+            foreach (var obj in tc.Items)
+                if (obj is TabItem { Content: ProjectPanel pp })
+                    return pp;
         }
-        return null;
+        return _dock?.AllContents.OfType<ProjectPanel>().FirstOrDefault();
+    }
+
+    // ---------- Window placement + splitter persistence ----------
+
+    private IEnumerable<(string Key, Func<GridLength> Get, Action<GridLength> Set)> DockGridSlots()
+    {
+        if (this.FindControl<Avalonia.Controls.Grid>("MainDockGrid") is { } main)
+        {
+            foreach (int c in new[] { 0, 2, 4 })
+            {
+                var cd = main.ColumnDefinitions[c];
+                yield return ($"MainDockGrid.C{c}", () => cd.Width, v => cd.Width = v);
+            }
+            foreach (int r in new[] { 0, 2 })
+            {
+                var rd = main.RowDefinitions[r];
+                yield return ($"MainDockGrid.R{r}", () => rd.Height, v => rd.Height = v);
+            }
+        }
+        if (this.FindControl<Avalonia.Controls.Grid>("CenterSplitGrid") is { } center)
+        {
+            foreach (int c in new[] { 0, 2 })
+            {
+                var cd = center.ColumnDefinitions[c];
+                yield return ($"CenterSplitGrid.C{c}", () => cd.Width, v => cd.Width = v);
+            }
+        }
+    }
+
+    private void CaptureWindowLayoutSettings()
+    {
+        try
+        {
+            EditorSettings.MainWindowMaximized = WindowState == WindowState.Maximized;
+            if (WindowState == WindowState.Normal)
+            {
+                EditorSettings.MainWindowX = Position.X;
+                EditorSettings.MainWindowY = Position.Y;
+                EditorSettings.MainWindowWidth = Bounds.Width;
+                EditorSettings.MainWindowHeight = Bounds.Height;
+            }
+            foreach (var (key, get, _) in DockGridSlots())
+                EditorSettings.DockGridLengths[key] = get().ToString();
+            EditorSettings.Save();
+        }
+        catch { /* best effort */ }
+    }
+
+    private void RestoreWindowLayoutSettings()
+    {
+        try
+        {
+            if (EditorSettings.MainWindowWidth is > 400 and < 20000 && EditorSettings.MainWindowHeight is > 300 and < 20000)
+            {
+                Width = EditorSettings.MainWindowWidth.Value;
+                Height = EditorSettings.MainWindowHeight.Value;
+            }
+            if (EditorSettings.MainWindowX is { } x && EditorSettings.MainWindowY is { } y)
+            {
+                var pt = new PixelPoint((int)x, (int)y);
+                bool onScreen = Screens?.All.Any(s => s.WorkingArea.Contains(new PixelPoint(pt.X + 40, pt.Y + 20))) ?? false;
+                if (onScreen)
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual;
+                    Position = pt;
+                }
+            }
+            if (EditorSettings.MainWindowMaximized)
+                WindowState = WindowState.Maximized;
+
+            foreach (var (key, _, set) in DockGridSlots())
+            {
+                if (!EditorSettings.DockGridLengths.TryGetValue(key, out var s)) continue;
+                try
+                {
+                    var len = GridLength.Parse(s);
+                    if (len.IsAbsolute && (len.Value < 40 || len.Value > 10000)) continue;
+                    set(len);
+                }
+                catch { }
+            }
+        }
+        catch { /* best effort */ }
     }
 
     private void SaveLayoutPreset(int slot)
@@ -594,6 +819,24 @@ public partial class MainWindow : Window
         Scan(DockRegion.Right, RightTabs);
         Scan(DockRegion.BottomLeft, BottomLeftTabs);
         Scan(DockRegion.Bottom, BottomTabs);
+        if (_dock != null)
+        {
+            foreach (var (content, home, header, win) in _dock.FloatingPanels)
+            {
+                var t = content.GetType();
+                list.Add(new DockLayoutTabDto
+                {
+                    Region = home.ToString(),
+                    TypeName = t.AssemblyQualifiedName ?? t.FullName ?? "",
+                    Header = header,
+                    Floating = true,
+                    FloatX = win.Position.X,
+                    FloatY = win.Position.Y,
+                    FloatWidth = win.Bounds.Width,
+                    FloatHeight = win.Bounds.Height
+                });
+            }
+        }
         return list;
     }
 
@@ -619,6 +862,40 @@ public partial class MainWindow : Window
     }
 
     private void RestoreDockLayout(List<DockLayoutTabDto> tabs)
+    {
+        if (_dock is null) return;
+        _dock.DockAllFloating();
+        RestoreDockLayoutTabs(tabs);
+        RestoreFloatingPanels(tabs);
+    }
+
+    private void RestoreFloatingPanels(List<DockLayoutTabDto> tabs)
+    {
+        if (_dock is null) return;
+        var used = new HashSet<Control>();
+        foreach (var t in tabs)
+        {
+            if (!t.Floating || !Enum.TryParse<DockRegion>(t.Region, out var region)) continue;
+            var type = ResolveDockPanelType(t.TypeName);
+            if (type == null) continue;
+            Control? match = null;
+            foreach (var obj in HostOf(region).Items.Cast<object>().Reverse())
+            {
+                if (obj is TabItem { Content: Control c } && c.GetType() == type && !used.Contains(c))
+                {
+                    match = c;
+                    break;
+                }
+            }
+            if (match == null) continue;
+            used.Add(match);
+            PixelPoint? pos = t.FloatX is { } fx && t.FloatY is { } fy ? new PixelPoint((int)fx, (int)fy) : null;
+            Size? size = t.FloatWidth is { } fw && t.FloatHeight is { } fh ? new Size(fw, fh) : null;
+            _dock.Float(match, pos, size);
+        }
+    }
+
+    private void RestoreDockLayoutTabs(List<DockLayoutTabDto> tabs)
     {
         if (_dock is null) return;
 
@@ -809,15 +1086,59 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (e.Key == Key.F5 && !ctrl && !shift && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+        var alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+
+        // F5 only enters Play; while playing it belongs to the game (Ctrl+P stops).
+        if (e.Key == Key.F5 && !ctrl && !shift && !alt)
         {
-            if (FocusInMainWindowTextEntry()) return;
+            if (Game_Engine.Views.GameView.IsAnyViewPlaying || FocusInMainWindowTextEntry()) return;
             TogglePlayStopShortcut();
             e.Handled = true;
             return;
         }
 
         if (!ctrl) return;
+
+        if (e.Key == Key.P)
+        {
+            if (FocusInMainWindowTextEntry()) return;
+            if (alt && !shift) StepFirstGamePanel();
+            else if (shift && !alt) TogglePauseFirstGamePanel();
+            else if (!shift && !alt) TogglePlayStopShortcut();
+            else return;
+            e.Handled = true;
+            return;
+        }
+
+        if (!shift && !alt && e.Key == Key.O)
+        {
+            if (ProjectService.Current is null) return;
+            ShowQuickOpen();
+            e.Handled = true;
+            return;
+        }
+
+        if (shift && !alt && e.Key == Key.A)
+        {
+            ShowCommandPalette();
+            e.Handled = true;
+            return;
+        }
+
+        if (shift && !alt && e.Key == Key.S)
+        {
+            if (ProjectService.Current is null || FocusInMainWindowTextEntry()) return;
+            _ = SaveSceneAsync(forceSaveAsDialog: true);
+            e.Handled = true;
+            return;
+        }
+
+        if (!shift && !alt && e.Key == Key.N && ProjectService.Current is not null && !FocusInMainWindowTextEntry())
+        {
+            _ = CreateEmptySceneFromPaletteAsync();
+            e.Handled = true;
+            return;
+        }
 
         if (!shift && e.Key == Key.Z)
         {
@@ -849,21 +1170,6 @@ public partial class MainWindow : Window
         {
             if (ProjectService.Current is null || FocusInMainWindowTextEntry()) return;
             RevealInProjectForSelection();
-            e.Handled = true;
-            return;
-        }
-
-        if (!shift && e.Key == Key.P)
-        {
-            if (ProjectService.Current is null) return;
-            ShowQuickOpen();
-            e.Handled = true;
-            return;
-        }
-
-        if (shift && e.Key == Key.P)
-        {
-            ShowCommandPalette();
             e.Handled = true;
             return;
         }
@@ -1105,19 +1411,25 @@ public partial class MainWindow : Window
 
         var projectRoot = this.FindControl<MenuItem>("MI_ProjectRoot");
         var editRoot = this.FindControl<MenuItem>("MI_EditRoot");
+        var assetsRoot = this.FindControl<MenuItem>("MI_AssetsRoot");
+        var gameObjectRoot = this.FindControl<MenuItem>("MI_GameObjectRoot");
         var windowRoot = this.FindControl<MenuItem>("MI_WindowRoot");
         var SettingsRoot = this.FindControl<MenuItem>("MI_SettingsRoot");
+        var helpRoot = this.FindControl<MenuItem>("MI_HelpRoot");
 
         //  Log.Info($"[UI] RebuildExtensionMenus: clearing old menu (was count={host.Items?.Count ?? 0})");
         host.Items.Clear();
 
         if (projectRoot != null) host.Items.Add(projectRoot);
         if (editRoot != null) host.Items.Add(editRoot);
+        if (assetsRoot != null) host.Items.Add(assetsRoot);
+        if (gameObjectRoot != null) host.Items.Add(gameObjectRoot);
         if (windowRoot != null) host.Items.Add(windowRoot);
         if (SettingsRoot != null) host.Items.Add(SettingsRoot);
 
         var customs = ExtensionService.BuildAvaloniaMenus();
         for (int i = 0; i < customs.Count; i++) host.Items.Add(customs[i]);
+        if (helpRoot != null) host.Items.Add(helpRoot);
 
       //  Log.Info($"[UI] RebuildExtensionMenus: rebuilt total count={host.Items.Count} (project+window+customs={2 + customs.Count})");
 
@@ -1256,6 +1568,7 @@ public partial class MainWindow : Window
     {
         if (_dock is null) return;
 
+        _dock.DockAllFloating();
         LeftTabs.Items.Clear();
         CenterTabs.Items.Clear();
         CenterGameTabs.Items.Clear();
@@ -1264,6 +1577,7 @@ public partial class MainWindow : Window
         BottomTabs.Items.Clear();
 
         _dock = new DockManager(LeftTabs, CenterTabs, CenterGameTabs, RightTabs, BottomLeftTabs, BottomTabs);
+        _dock.CanClosePanel = ConfirmPanelCloseAsync;
         _counts.Clear();
         if (addDefaultPanels)
             AddInitialPanels();
@@ -1294,7 +1608,7 @@ public partial class MainWindow : Window
                 items.Add(new Separator());
             }
 
-            items.Add(Make("_Close", () => _dock!.Close(content)));
+            items.Add(Make("_Close", () => _ = _dock!.TryCloseAsync(content)));
             items.Add(new Separator());
             items.Add(Make("_Float", () => _dock!.Float(content)));
             items.Add(new Separator());
@@ -1324,6 +1638,8 @@ public partial class MainWindow : Window
         MI_CloseProject.IsEnabled = has;
         MI_RevealInExplorer.IsEnabled = has;
         MI_SaveScene.IsEnabled = has;
+        MI_NewScene.IsEnabled = has;
+        MI_SaveSceneAs.IsEnabled = has;
         MI_LoadScene.IsEnabled = has;
         MI_BuildSettings.IsEnabled = has;
         MI_ValidateProject.IsEnabled = has;
@@ -1419,14 +1735,53 @@ public partial class MainWindow : Window
         // Compile first so a successful build matches scene Behaviour types.
         // A failed compile must not skip or clear the Scene view — load the
         // last scene with the previous good scripts, then show the errors.
-        var (compiled, compileError) = await TryRebuildProjectScriptsAsync();
+        bool trusted = await ProjectOpenPrompts.EnsureTrustDecisionAsync(this);
+        var (compiled, compileError) = trusted ? await TryRebuildProjectScriptsAsync() : (true, null);
         ExtensionService.RefreshForCurrentProject();
         RebuildExtensionMenus();
         SceneService.SetCurrentScenePath(null);
         SceneService.SetDirty(false);
         TryAutoLoadLastOpenedScene();
+        await ProjectOpenPrompts.OfferSceneRecoveryAsync(this);
+        if (ProjectService.LastVersionCheck.Kind == ProjectService.EngineVersionRelation.NewerProject)
+            ProjectOpenPrompts.Notify("Newer project version", ProjectService.LastVersionCheck.Message, Avalonia.Controls.Notifications.NotificationType.Warning);
         if (!compiled)
             await ShowCompileError(compileError ?? "Script compile failed.");
+    }
+
+    private async Task TrustCurrentProjectAsync()
+    {
+        if (ProjectService.Current is not { } proj || !ProjectTrust.IsRestricted) return;
+        ProjectTrust.Trust(proj);
+        ProjectTrust.SetRestricted(false);
+        var (compiled, compileError) = await TryRebuildProjectScriptsAsync();
+        ExtensionService.RefreshForCurrentProject();
+        RebuildExtensionMenus();
+        Log.Success($"[Trust] '{proj.Name}' is now trusted; project scripts compiled.");
+        if (!compiled)
+            await ShowCompileError(compileError ?? "Script compile failed.");
+    }
+
+    private bool _watcherCompileRunning;
+
+    /// <summary>Recompile after the Assets watcher saw .cs edits; Play recompiles stale scripts anyway, so skip while playing.</summary>
+    private async Task RecompileChangedScriptsAsync()
+    {
+        if (_watcherCompileRunning || ProjectService.Current is null || ProjectTrust.IsRestricted
+            || Game_Engine.Views.GameView.IsAnyViewPlaying)
+            return;
+        _watcherCompileRunning = true;
+        try
+        {
+            var (ok, _) = await TryRebuildProjectScriptsAsync(onlyIfStale: true);
+            if (ok)
+            {
+                Game_Engine.Views.Inspector.ComponentCatalog.InvalidateScripts();
+                ExtensionService.RefreshForCurrentProject();
+                RebuildExtensionMenus();
+            }
+        }
+        finally { _watcherCompileRunning = false; }
     }
 
     internal async Task<(bool ok, string? error)> TryRebuildProjectScriptsAsync(bool onlyIfStale = false)
@@ -1513,6 +1868,8 @@ public partial class MainWindow : Window
         }
 
         SceneService.SaveToFile(path);
+        SceneRecovery.DeleteFor(path);
+        path = SceneService.CurrentScenePath ?? path;
         ProjectService.RememberLastOpenedScene(path);
         Log.Info($"Scene saved: {path}");
         return true;
@@ -1537,32 +1894,27 @@ public partial class MainWindow : Window
     private async Task TryAutosaveTickAsync()
     {
         var proj = ProjectService.Current;
-        if (proj is null || !proj.AutosaveEnabled || !SceneService.IsDirty) return;
+        if (proj is null || !proj.AutosaveEnabled || !SceneService.IsDirty || RuntimeLifecycle.IsPlaying) return;
 
         var interval = TimeSpan.FromMinutes(Math.Clamp(proj.AutosaveIntervalMinutes, 1, 60));
-        var sinceModified = DateTime.UtcNow - proj.ModifiedUtc;
-        if (sinceModified < interval) return;
+        var last = SceneRecovery.LastWriteUtc > proj.ModifiedUtc ? SceneRecovery.LastWriteUtc : proj.ModifiedUtc;
+        if (DateTime.UtcNow - last < interval) return;
 
-        if (string.IsNullOrWhiteSpace(SceneService.CurrentScenePath))
-        {
-            if (!_autosaveMissingPathLogged)
-            {
-                Log.Warning("Autosave skipped: scene has no save path yet. Save once manually to enable autosave.");
-                _autosaveMissingPathLogged = true;
-            }
-            return;
-        }
-
+        // Autosave never overwrites the scene file: it writes a recovery copy offered on the next open.
         try
         {
-            await SaveSceneAsync(forceSaveAsDialog: false);
-            _autosaveMissingPathLogged = false;
-            Log.Info($"Autosaved scene ({proj.AutosaveIntervalMinutes} min interval).");
+            var written = SceneRecovery.WriteRecovery("autosave");
+            if (written != null && !_autosaveMissingPathLogged)
+            {
+                Log.Info($"Autosave writes recovery copies to {Path.GetDirectoryName(written)} ({proj.AutosaveIntervalMinutes} min interval).");
+                _autosaveMissingPathLogged = true;
+            }
         }
         catch (Exception ex)
         {
             Log.Warning($"Autosave failed: {ex.Message}");
         }
+        await Task.CompletedTask;
     }
 
     internal async Task<bool> EnsureSafeToLoseUnsavedSceneAsync()
@@ -1576,10 +1928,10 @@ public partial class MainWindow : Window
         return await SaveSceneAsync(forceSaveAsDialog: false);
     }
 
-    private async Task<UnsavedChoice> ShowUnsavedChangesPromptAsync()
+    private async Task<UnsavedChoice> ShowUnsavedChangesPromptAsync(string? message = null)
     {
         var tcs = new TaskCompletionSource<UnsavedChoice>();
-        var msg = "You have unsaved scene changes.\nSave before continuing?";
+        var msg = message ?? "You have unsaved scene changes.\nSave before continuing?";
 
         var btnSave = new Button { Content = "Save", MinWidth = 90 };
         var btnDontSave = new Button { Content = "Don't Save", MinWidth = 90 };

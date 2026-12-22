@@ -117,6 +117,22 @@ A scene is a JSON file (`.scene`) containing the complete hierarchy of GameObjec
 - Saving a scene clears dirty state and updates the current scene path.
 - Autosave runs only when dirty and autosave is enabled for the project.
 
+### Autosave and crash recovery
+- **Autosave** (`AutosaveEnabled` in `project.json`, on by default; older projects without the field get it on) never overwrites your scene. Every few minutes, while not in Play mode, it writes a recovery copy to `<project>/Temp/Recovery/` (`<scene>.<hash>.scene` plus a `.meta.json` with the original path, time and reason).
+- **On a crash** (unhandled exception on any thread), the log is flushed, a minidump is written next to it (Windows, last 3 kept), and an emergency recovery copy of the open scene is written the same way.
+- **UI-thread exceptions** that are not fatal are logged and shown as a notification instead of closing the editor. Fatal ones (out of memory, access violation, stack exhaustion, invalid program) still end the process after writing the crash data.
+- **Next time the project opens**, recovery copies newer than their scene file (or of an untitled scene) are offered: **Restore** loads the copy (marked unsaved, original path kept), **Discard** deletes it, **Later** keeps it for the next open. Saving the scene deletes its recovery copy.
+
+### File format versions and backups
+- Scenes, prefabs, materials, shaders, shader graphs, biome graphs and save files carry a format `version`. Older files are upgraded on load by registered JSON migrations (`FormatMigrations`, e.g. `SceneSerialization.Migrations.Register(fromVersion, node => ...)`).
+- A file written by a **newer** engine still loads (with a warning that unknown data may be missing), but saving never replaces it: the save goes to a sibling such as `Main (format 2).scene` (`FormatVersionGuard`).
+- `project.json` records the `EngineVersion` that last saved it. Opening a project from a newer engine shows a warning notification.
+- Every atomic save keeps the previous file as `<file>.bak`. When a scene, prefab or save does not parse, the `.bak` is used instead and a notification says so.
+- A scene is fully read and parsed before the open scene is replaced, so a corrupt file never leaves you with an empty scene.
+
+### Missing scripts
+A component whose type cannot be found (script deleted, renamed, not compiled, or Restricted Mode) loads as a **Missing script** placeholder that keeps the type name and every saved property; saving writes them back unchanged, and the real component returns once the type exists again. Renames are handled with `[MovedFrom("Old.Namespace.OldName")]` on the class and `[FormerlySerializedAs("oldName")]` on a property (see 06_Scripting_And_Extensibility).
+
 ### Scene Format
 Scene files are camelCase JSON, **`version`: 2**, with a **`root`** array. Transforms use **`localPosition`** / **`localRotationEuler`** / **`localScale`**. Behavior types are assembly-qualified names.
 ```json
@@ -445,14 +461,17 @@ The `AudioManager` provides global audio management:
 | **Component Registry** | Tracks all `AudioSource` components in the scene |
 | **Listener Management** | Single active `AudioListener` per scene |
 | **Global Control** | `PlayOneShot()`, `StopAll()`, `PauseAll()`, `ResumeAll()` |
+| **Game pause** | `IsGameplayPaused` follows `Time.paused`, `Time.timeScale == 0` and the editor Pause button (`SetHostPaused`); applied once per frame. Sources with `AudioSource.IgnorePause` keep playing |
 
 ### AudioBackend
-Low-level audio playback on Windows via **NAudio 3.0.1** (non-Windows `Engine.Player` builds use OpenAL; clips decode wav/ogg/mp3/flac to PCM when a decoder is available):
+Low-level audio playback on Windows via **NAudio 3.0.1** (non-Windows `Engine.Player` builds use OpenAL). `.ogg` is decoded by **NVorbis** everywhere and `.mp3` by **NLayer** off Windows (both fully managed NuGet packages shipped with every player); `.flac`/`.aiff` need the Windows codecs:
 
 | Feature | Description |
 |---------|-------------|
+| **Background decode** | `Play()` never blocks: uncached clips decode on the thread pool and start when ready; `Preload()` warms the cache (AudioSource does this in `Awake`) |
+| **Streaming** | `AudioClipLoadMode.Auto` streams compressed files > 1 MB and uncompressed files > 10 MB (`AudioLoadPolicy`) through a ~2 s ring buffer filled by a decoder thread; `Streaming` / `DecompressOnLoad` force either path |
 | **Decoded clip cache** | `AudioClipCache` decodes `.wav`/`.mp3`/`.ogg` once into shared `44.1 kHz` stereo IEEE-float PCM; LRU eviction (`MaxCacheBytes`, default 256 MB); `ClearCache()` on project close / shutdown |
-| **Shared output device** | One `WaveOutEvent` + hierarchical `MixingSampleProvider` bus graph — voices are `CachedSoundSampleProvider` instances, not one `WaveOut` per sound |
+| **Shared output device** | One `WaveOutEvent` + hierarchical `MixingSampleProvider` bus graph — voices are `CachedSoundSampleProvider` / `StreamingSoundSampleProvider` instances, not one `WaveOut` per sound |
 | **Mixer routing** | `AudioSource.MixerGroup` (or `Channel` fallback) routes each voice into named `AudioMixer` groups up to **Master**, then through per-group `AudioMixerGroupProvider` DSP |
 | **AudioHandle** | Wraps playback state with volume, pitch, pan, loop, pause, resume, stop |
 | **Path resolution** | Tries absolute, project-relative, Assets folder, filename search |
@@ -460,8 +479,9 @@ Low-level audio playback on Windows via **NAudio 3.0.1** (non-Windows `Engine.Pl
 
 ### Spatial Audio
 `AudioSource` components support 3D spatial audio:
-- **Distance attenuation** — volume decreases with distance from the `AudioListener`
-- **Stereo panning** — sounds pan left/right based on the listener's orientation
+- **Distance attenuation** — `RolloffMode` `Linear` (default), `Logarithmic` (inverse distance) or `Custom` (`CustomRolloffCurve` keys)
+- **Stereo panning** — sounds pan left/right based on the listener's world orientation; `Spread` (0–360°) narrows the panning
+- **Doppler** — `DopplerLevel` shifts pitch from the source/listener approach speed (clamped to one octave)
 - **SpatialBlend** — 0.0 = full 2D (no spatialization), 1.0 = full 3D
 - **Min/Max Distance** — configurable attenuation range
 - **Channel routing** — each source belongs to Master, Music, or SFX channel when `MixerGroup` is empty
@@ -642,7 +662,7 @@ Set **`PlaySceneName`** to the **same** gameplay scene file name (without `.scen
 | **`Terrain`** | Persists height/splat/etc. under **`TerrainAssetPath`** (`.terrain.json` / `.terrain.bin`). See [05 — Terrain System](05_Terrain_System.md). Edits call **`Terrain.Save()`** / asset write on the machine that sculpted. |
 | **`PlanetTerrain`** | Planet height and biome data live in **`.planet`** / linked assets; see [13 — Planet System](13_Planet_System.md). With **`StreamSurfaceFromServerWhenClient`**, clients **do not** run procedural chunk mesh generation — they request meshes from the server. |
 | **`TerrainStreamer`** | With **`StreamTilesFromServerWhenClient`**, clients request tile heightmaps from the server instead of loading local **`TilesSubfolder`** files. Add **`NetworkIdentity`** on the streamer (and matching **`NetworkId`**) when multiple streamers exist. |
-| **`SaveManager`** | Slot JSON saves **`ISaveable`** behaviors, their GameObject transforms, plus **`SceneName`**. Editor saves go to `{project}/Saves`. Standalone player saves go to `%LOCALAPPDATA%/GameEngine/Saves`. **`Load(slot)`** calls **`SceneManager.LoadScene`** when the saved scene differs, then applies data on **`SceneLoaded`**. Use **`LoadIntoCurrentScene`** to skip the scene change. **`Terrain`** / **`PlanetTerrain`** voxel worlds are **not** serialized by SaveManager. |
+| **`SaveManager`** | Slot JSON saves **`ISaveable`** behaviors, their GameObject transforms, plus **`SceneName`**. Editor saves go to `{project}/Saves`. Standalone player saves go to `%LOCALAPPDATA%/<Company>/<Product>/Saves` (from Build Settings); saves in the old shared `%LOCALAPPDATA%/GameEngine/Saves` folder are copied there once. **`Load(slot)`** calls **`SceneManager.LoadScene`** when the saved scene differs, then applies data on **`SceneLoaded`**. Use **`LoadIntoCurrentScene`** to skip the scene change. Save files are versioned (`SaveManager.CurrentVersion`, upgrade steps via `SaveManager.Migrations.Register`), written atomically with a `.bak` fallback; **`DeleteSlot`** also removes the `.bak` and leftover temp files. Two saveables with the same `SaveId` produce a warning on save (only the last one would restore). **Runtime-spawned objects:** create them with **`SpawnTracked(prefabPath, pos, rot)`** (or **`TrackSpawned`**) and they are re-created on load; **`DestroyTracked`** / **`MarkDestroyed(saveId)`** records scene objects that were destroyed so loading removes them again. Untracked spawns are not saved. **`Terrain`** / **`PlanetTerrain`** voxel worlds are **not** serialized by SaveManager. |
 
 For multiplayer, you can either treat **terrain/planet files** as shared level data (same files on every peer) **or** use **server streaming** (`StreamSurfaceFromServerWhenClient` / `StreamTilesFromServerWhenClient`) so only the host generates procedural surfaces. Use **network components** for objects that move or change at runtime. After connecting, check the log for **`[NetworkWorld]`** fingerprint lines — when streaming, the client log notes **`streamSurface=1`** / **`streamTiles=1`** for components that rely on the server.
 

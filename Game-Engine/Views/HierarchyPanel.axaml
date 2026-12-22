@@ -13,10 +13,28 @@
 
 		<ContextMenu x:Key="HierarchyMenu">
 			<MenuItem Header="Create">
-				<MenuItem Header="Empty Child"  Click="OnCreateChild"/>
-				<MenuItem Header="Cube"         Click="OnCreateCube"/>
-				<MenuItem Header="Cone"         Click="OnCreateCone"/>
-				<MenuItem Header="Cylinder"     Click="OnCreateCylinder"/>
+				<MenuItem Header="Empty Child"  Click="OnCreatePreset" Tag="Empty"/>
+				<MenuItem Header="3D Object">
+					<MenuItem Header="Cube"     Click="OnCreatePreset" Tag="Cube"/>
+					<MenuItem Header="Sphere"   Click="OnCreatePreset" Tag="Sphere"/>
+					<MenuItem Header="Plane"    Click="OnCreatePreset" Tag="Plane"/>
+					<MenuItem Header="Quad"     Click="OnCreatePreset" Tag="Quad"/>
+					<MenuItem Header="Cone"     Click="OnCreatePreset" Tag="Cone"/>
+					<MenuItem Header="Cylinder" Click="OnCreatePreset" Tag="Cylinder"/>
+				</MenuItem>
+				<MenuItem Header="Light">
+					<MenuItem Header="Directional Light" Click="OnCreatePreset" Tag="Directional Light"/>
+					<MenuItem Header="Point Light"       Click="OnCreatePreset" Tag="Point Light"/>
+					<MenuItem Header="Spot Light"        Click="OnCreatePreset" Tag="Spot Light"/>
+				</MenuItem>
+				<MenuItem Header="Camera"       Click="OnCreatePreset" Tag="Camera"/>
+				<MenuItem Header="Audio Source" Click="OnCreatePreset" Tag="Audio Source"/>
+				<MenuItem Header="2D Sprite"    Click="OnCreatePreset" Tag="Sprite"/>
+				<MenuItem Header="UI">
+					<MenuItem Header="Canvas" Click="OnCreatePreset" Tag="Canvas"/>
+					<MenuItem Header="Text"   Click="OnCreatePreset" Tag="Text"/>
+					<MenuItem Header="Button" Click="OnCreatePreset" Tag="Button"/>
+				</MenuItem>
 				<Separator/>
 				<MenuItem Header="Import Model" Click="OnImportModel"/>
 			</MenuItem>
@@ -30,6 +48,10 @@
 			</MenuItem>
 			<Separator/>
 			<MenuItem Header="Unparent"          Click="OnUnparent"/>
+			<MenuItem Header="Cut"               Click="OnCut"              InputGesture="Ctrl+X"/>
+			<MenuItem Header="Copy"              Click="OnCopy"             InputGesture="Ctrl+C"/>
+			<MenuItem Header="Paste"             Click="OnPaste"            InputGesture="Ctrl+V"/>
+			<MenuItem Header="Paste as Child"    Click="OnPasteAsChild"/>
 			<MenuItem Header="Duplicate"         Click="OnDuplicate"        InputGesture="Ctrl+D"/>
 			<MenuItem Header="Rename"            Click="OnRename"           InputGesture="F2"/>
 			<MenuItem Header="Delete"            Click="OnDelete"           InputGesture="Delete"/>
@@ -149,10 +171,28 @@
 					ToolTip.Tip="Create GameObject…">
 				<Button.Flyout>
 					<MenuFlyout Opening="OnCreateFlyoutOpening">
-						<MenuItem Header="Empty Child"  Click="OnCreateChild"/>
-						<MenuItem Header="Cube"         Click="OnCreateCube"/>
-						<MenuItem Header="Cone"         Click="OnCreateCone"/>
-						<MenuItem Header="Cylinder"     Click="OnCreateCylinder"/>
+						<MenuItem Header="Empty Child"  Click="OnCreatePreset" Tag="Empty"/>
+						<MenuItem Header="3D Object">
+							<MenuItem Header="Cube"     Click="OnCreatePreset" Tag="Cube"/>
+							<MenuItem Header="Sphere"   Click="OnCreatePreset" Tag="Sphere"/>
+							<MenuItem Header="Plane"    Click="OnCreatePreset" Tag="Plane"/>
+							<MenuItem Header="Quad"     Click="OnCreatePreset" Tag="Quad"/>
+							<MenuItem Header="Cone"     Click="OnCreatePreset" Tag="Cone"/>
+							<MenuItem Header="Cylinder" Click="OnCreatePreset" Tag="Cylinder"/>
+						</MenuItem>
+						<MenuItem Header="Light">
+							<MenuItem Header="Directional Light" Click="OnCreatePreset" Tag="Directional Light"/>
+							<MenuItem Header="Point Light"       Click="OnCreatePreset" Tag="Point Light"/>
+							<MenuItem Header="Spot Light"        Click="OnCreatePreset" Tag="Spot Light"/>
+						</MenuItem>
+						<MenuItem Header="Camera"       Click="OnCreatePreset" Tag="Camera"/>
+						<MenuItem Header="Audio Source" Click="OnCreatePreset" Tag="Audio Source"/>
+						<MenuItem Header="2D Sprite"    Click="OnCreatePreset" Tag="Sprite"/>
+						<MenuItem Header="UI">
+							<MenuItem Header="Canvas" Click="OnCreatePreset" Tag="Canvas"/>
+							<MenuItem Header="Text"   Click="OnCreatePreset" Tag="Text"/>
+							<MenuItem Header="Button" Click="OnCreatePreset" Tag="Button"/>
+						</MenuItem>
 						<Separator/>
 						<MenuItem Header="Import Model" Click="OnImportModel"/>
 					</MenuFlyout>
@@ -345,6 +385,14 @@
 								<Setter Property="Background" Value="{DynamicResource SystemControlHighlightListAccentLowBrush}"/>
 								<Setter Property="BorderBrush" Value="{DynamicResource SystemControlHighlightAccentBrush}"/>
 								<Setter Property="BorderThickness" Value="1.5"/>
+							</Style>
+							<Style Selector="TreeViewItem.drop-above /template/ Border#PART_LayoutRoot">
+								<Setter Property="BorderBrush" Value="{DynamicResource SystemControlHighlightAccentBrush}"/>
+								<Setter Property="BorderThickness" Value="0,2,0,0"/>
+							</Style>
+							<Style Selector="TreeViewItem.drop-below /template/ Border#PART_LayoutRoot">
+								<Setter Property="BorderBrush" Value="{DynamicResource SystemControlHighlightAccentBrush}"/>
+								<Setter Property="BorderThickness" Value="0,0,0,2"/>
 							</Style>
 						</TreeView.Styles>
 

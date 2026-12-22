@@ -600,6 +600,15 @@ public partial class InspectorPanel : UserControl
         };
     }
 
+    /// <summary>One undo step per slider drag (or keyboard focus session) on <paramref name="p"/>.</summary>
+    void WireSliderUndo(Slider slider, object target, PropertyInfo p)
+    {
+        slider.AddHandler(InputElement.PointerPressedEvent, (_, _) => BeginPropertyEdit(target, p), RoutingStrategies.Tunnel);
+        slider.AddHandler(InputElement.PointerReleasedEvent, (_, _) => CommitPropertyEdit(target, p), RoutingStrategies.Tunnel);
+        slider.GotFocus += (_, _) => BeginPropertyEdit(target, p);
+        slider.LostFocus += (_, _) => CommitPropertyEdit(target, p);
+    }
+
     void AddComponentWithUndo(GameObject go, Behavior b)
     {
         int beforeCount = go.Behaviors.Count;
@@ -1948,10 +1957,19 @@ public partial class InspectorPanel : UserControl
             pOp.SetValue(el, (float)slOp.Value);
             SceneService.NotifyChanged();
         };
+        WireSliderUndo(slOp, el, pOp);
         panel.Children.Add(InspectorLabeledRow("Opacity", slOp));
 
         var pFoc = t.GetProperty(nameof(UIElement.Focusable))!;
         panel.Children.Add(InspectorLabeledRow("Focusable", PropertyEditor(el, pFoc)));
+        foreach (var (navName, navLabel) in new[]
+        {
+            (nameof(UIElement.NavigateUp), "Navigate up"),
+            (nameof(UIElement.NavigateDown), "Navigate down"),
+            (nameof(UIElement.NavigateLeft), "Navigate left"),
+            (nameof(UIElement.NavigateRight), "Navigate right"),
+        })
+            panel.Children.Add(InspectorLabeledRow(navLabel, PropertyEditor(el, t.GetProperty(navName)!)));
 
         var pSpd = t.GetProperty(nameof(UIElement.OpacityTransitionSpeed))!;
         var slSpd = new Slider { Minimum = 0, Maximum = 2, Width = 168 };
@@ -1961,6 +1979,7 @@ public partial class InspectorPanel : UserControl
             pSpd.SetValue(el, (float)slSpd.Value);
             SceneService.NotifyChanged();
         };
+        WireSliderUndo(slSpd, el, pSpd);
         panel.Children.Add(InspectorLabeledRow("Opacity transition (s)", slSpd));
 
         var pEn = t.GetProperty(nameof(UIElement.OpacityTargetEnabled))!;
@@ -1974,6 +1993,7 @@ public partial class InspectorPanel : UserControl
             pTgt.SetValue(el, (float)slTgt.Value);
             SceneService.NotifyChanged();
         };
+        WireSliderUndo(slTgt, el, pTgt);
         panel.Children.Add(InspectorLabeledRow("Opacity target", slTgt));
     }
 
@@ -3935,7 +3955,29 @@ public partial class InspectorPanel : UserControl
             summary.Children.Add(new TextBlock { Text = "Metallic: " + info.metallic.ToString("0.00") + "   Roughness: " + info.rough.ToString("0.00") });
         }
 
+        var committedSlots = slots.ToList();
+
+        // Every slot edit funnels through here, so one snapshot undo step covers add/remove/reorder/side/material.
         void WriteBackToOwner()
+        {
+            WriteSlotsToOwner();
+            if (UndoService.IsExecuting) { committedSlots = slots.ToList(); return; }
+            var before = committedSlots;
+            var after = slots.ToList();
+            committedSlots = after;
+            if (before.SequenceEqual(after)) return;
+            void Restore(List<(Material Mat, string RelPath, int Side)> state)
+            {
+                slots.Clear();
+                slots.AddRange(state);
+                committedSlots = state.ToList();
+                WriteSlotsToOwner();
+                try { RebuildListUI(); } catch { }
+            }
+            UndoService.RecordAction("Edit Materials", () => Restore(before), () => Restore(after), executeNow: false);
+        }
+
+        void WriteSlotsToOwner()
         {
             try
             {
@@ -6667,6 +6709,24 @@ public partial class InspectorPanel : UserControl
         var elementsPanel = new StackPanel { Spacing = 4, Margin = new Thickness(8, 0, 0, 0) };
         container.Children.Add(elementsPanel);
 
+        // Structural edits (add/remove/move/clear) record the whole element sequence before and after.
+        void EditList(string label, Action mutate)
+        {
+            var before = list.Cast<object?>().ToArray();
+            mutate();
+            var after = list.Cast<object?>().ToArray();
+            SceneService.NotifyChanged();
+            RebuildElements();
+            void Restore(object?[] items)
+            {
+                list.Clear();
+                foreach (var it in items) list.Add(it);
+                SceneService.NotifyChanged();
+                RebuildElements();
+            }
+            UndoService.RecordAction($"{label} ({prop.Name})", () => Restore(before), () => Restore(after), executeNow: false);
+        }
+
         // Rebuild the elements UI
         void RebuildElements()
         {
@@ -6702,14 +6762,12 @@ public partial class InspectorPanel : UserControl
                         FontSize = 9,
                         VerticalAlignment = VerticalAlignment.Center
                     };
-                    btnUp.Click += (_, __) =>
+                    btnUp.Click += (_, __) => EditList("Move Element", () =>
                     {
                         var item = list[idx]!;
                         list.RemoveAt(idx);
                         list.Insert(idx - 1, item);
-                        SceneService.NotifyChanged();
-                        RebuildElements();
-                    };
+                    });
                     elemRow.Children.Add(btnUp);
                 }
 
@@ -6723,14 +6781,12 @@ public partial class InspectorPanel : UserControl
                         FontSize = 9,
                         VerticalAlignment = VerticalAlignment.Center
                     };
-                    btnDown.Click += (_, __) =>
+                    btnDown.Click += (_, __) => EditList("Move Element", () =>
                     {
                         var item = list[idx]!;
                         list.RemoveAt(idx);
                         list.Insert(idx + 1, item);
-                        SceneService.NotifyChanged();
-                        RebuildElements();
-                    };
+                    });
                     elemRow.Children.Add(btnDown);
                 }
 
@@ -6743,12 +6799,7 @@ public partial class InspectorPanel : UserControl
                     VerticalAlignment = VerticalAlignment.Center,
                     Foreground = Brushes.IndianRed
                 };
-                btnRemove.Click += (_, __) =>
-                {
-                    list.RemoveAt(idx);
-                    SceneService.NotifyChanged();
-                    RebuildElements();
-                };
+                btnRemove.Click += (_, __) => EditList("Remove Element", () => list.RemoveAt(idx));
                 elemRow.Children.Add(btnRemove);
 
                 elementsPanel.Children.Add(elemRow);
@@ -6758,20 +6809,16 @@ public partial class InspectorPanel : UserControl
         RebuildElements();
 
         // ── Add button handler ──
-        btnAdd.Click += (_, __) =>
-        {
-            object newItem = CreateDefaultForType(elementType);
-            list.Add(newItem);
-            SceneService.NotifyChanged();
-            RebuildElements();
-        };
+        btnAdd.Click += (_, __) => EditList("Add Element", () => list.Add(CreateDefaultForType(elementType)));
 
         // ── Clear All handler ──
-        btnClearAll.Click += (_, __) =>
+        btnClearAll.Click += async (_, __) =>
         {
-            list.Clear();
-            SceneService.NotifyChanged();
-            RebuildElements();
+            if (list.Count == 0) return;
+            if (list.Count > 1 && !await EditorDialogs.ConfirmAsync(TopLevel.GetTopLevel(this) as Window, "Clear List",
+                    $"Remove all {list.Count} elements from {prop.Name}?", okText: "Clear"))
+                return;
+            EditList("Clear List", list.Clear);
         };
 
         return container;

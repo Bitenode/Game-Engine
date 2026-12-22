@@ -144,6 +144,15 @@ public partial class GamePanel : UserControl
     // - Stop: only if not already Stopped (and implicitly "unpauses")
     public void RequestPlay() => OnPlayClicked(null, new RoutedEventArgs());
 
+    /// <summary>Pause while playing, resume while paused; ignored when stopped.</summary>
+    public void RequestPauseToggle()
+    {
+        if (State == GameState.Playing) State = GameState.Paused;
+        else if (State == GameState.Paused) RequestPlay();
+    }
+
+    public void RequestStep() => OnStepClicked(null, new RoutedEventArgs());
+
     private async void OnPlayClicked(object? s, RoutedEventArgs e)
     {
         bool fromStop = State == GameState.Stopped;

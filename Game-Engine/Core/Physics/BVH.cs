@@ -24,6 +24,9 @@ namespace Game_Engine.Core.Physics
         private int _nodeCount;
         private int _root = -1;
         private Component.Collider[] _colliders = Array.Empty<Component.Collider>();
+        private SN.Vector3[] _leafMin = Array.Empty<SN.Vector3>();
+        private SN.Vector3[] _leafMax = Array.Empty<SN.Vector3>();
+        private int[] _indices = Array.Empty<int>();
         private int _colliderCount;
 
         /// <summary>Number of colliders in the BVH.</summary>
@@ -44,7 +47,13 @@ namespace Game_Engine.Core.Physics
 
             // Ensure arrays are big enough
             if (_colliders.Length < _colliderCount)
-                _colliders = new Component.Collider[_colliderCount * 2];
+            {
+                int cap = _colliderCount * 2;
+                _colliders = new Component.Collider[cap];
+                _leafMin = new SN.Vector3[cap];
+                _leafMax = new SN.Vector3[cap];
+                _indices = new int[cap];
+            }
 
             // Max nodes = 2 * n - 1 for a full binary tree
             int maxNodes = Math.Max(2 * _colliderCount, 4);
@@ -53,15 +62,18 @@ namespace Game_Engine.Core.Physics
 
             _nodeCount = 0;
 
-            // Copy colliders and compute AABBs
-            var indices = new int[_colliderCount];
+            // Copy colliders and compute AABBs once; GetWorldAABB is not free for oriented or mesh shapes.
             for (int i = 0; i < _colliderCount; i++)
             {
-                _colliders[i] = colliders[i];
-                indices[i] = i;
+                var c = colliders[i];
+                _colliders[i] = c;
+                var aabb = c.GetWorldAABB();
+                _leafMin[i] = aabb.Min;
+                _leafMax[i] = aabb.Max;
+                _indices[i] = i;
             }
 
-            _root = BuildRecursive(indices, 0, _colliderCount);
+            _root = BuildRecursive(_indices, 0, _colliderCount);
         }
 
         private int BuildRecursive(int[] indices, int start, int end)
@@ -74,30 +86,31 @@ namespace Game_Engine.Core.Physics
             if (count == 1)
             {
                 // Leaf node
-                var aabb = _colliders[indices[start]].GetWorldAABB();
+                int leaf = indices[start];
                 _nodes[nodeIdx] = new Node
                 {
-                    Min = aabb.Min,
-                    Max = aabb.Max,
+                    Min = _leafMin[leaf],
+                    Max = _leafMax[leaf],
                     Left = -1,
                     Right = -1,
-                    ColliderIndex = indices[start]
+                    ColliderIndex = leaf
                 };
                 return nodeIdx;
             }
 
             // Compute combined AABB
-            var firstAABB = _colliders[indices[start]].GetWorldAABB();
-            SN.Vector3 min = firstAABB.Min, max = firstAABB.Max;
-            SN.Vector3 centroidMin = (firstAABB.Min + firstAABB.Max) * 0.5f;
+            int first = indices[start];
+            SN.Vector3 min = _leafMin[first], max = _leafMax[first];
+            SN.Vector3 centroidMin = (min + max) * 0.5f;
             SN.Vector3 centroidMax = centroidMin;
 
             for (int i = start + 1; i < end; i++)
             {
-                var aabb = _colliders[indices[i]].GetWorldAABB();
-                min = SN.Vector3.Min(min, aabb.Min);
-                max = SN.Vector3.Max(max, aabb.Max);
-                var centroid = (aabb.Min + aabb.Max) * 0.5f;
+                var lMin = _leafMin[indices[i]];
+                var lMax = _leafMax[indices[i]];
+                min = SN.Vector3.Min(min, lMin);
+                max = SN.Vector3.Max(max, lMax);
+                var centroid = (lMin + lMax) * 0.5f;
                 centroidMin = SN.Vector3.Min(centroidMin, centroid);
                 centroidMax = SN.Vector3.Max(centroidMax, centroid);
             }
@@ -144,8 +157,7 @@ namespace Game_Engine.Core.Physics
             int left = start;
             for (int i = start; i < end; i++)
             {
-                var aabb = _colliders[indices[i]].GetWorldAABB();
-                float centroid = GetComponent((aabb.Min + aabb.Max) * 0.5f, axis);
+                float centroid = GetComponent((_leafMin[indices[i]] + _leafMax[indices[i]]) * 0.5f, axis);
                 if (centroid < splitValue)
                 {
                     (indices[left], indices[i]) = (indices[i], indices[left]);
@@ -188,7 +200,32 @@ namespace Game_Engine.Core.Physics
             QueryAABBRecursive(node.Right, qMin, qMax, results);
         }
 
-        /// <summary>Raycast through the BVH. Returns the closest hit.</summary>
+        /// <summary>
+        /// Collect colliders whose AABB, inflated by <paramref name="inflate"/>, is crossed by the ray within
+        /// <paramref name="maxDist"/>. Cheaper than querying the AABB of a long diagonal ray.
+        /// </summary>
+        public void QueryRay(SN.Vector3 origin, SN.Vector3 direction, float maxDist, float inflate, List<Component.Collider> results)
+        {
+            if (_root < 0) return;
+            QueryRayRecursive(_root, origin, direction, maxDist, new SN.Vector3(MathF.Max(0f, inflate)), results);
+        }
+
+        private void QueryRayRecursive(int nodeIdx, SN.Vector3 origin, SN.Vector3 dir, float maxDist, SN.Vector3 inflate,
+                                       List<Component.Collider> results)
+        {
+            if (nodeIdx < 0) return;
+            ref var node = ref _nodes[nodeIdx];
+            if (!RayAABBTest(origin, dir, node.Min - inflate, node.Max + inflate, maxDist)) return;
+            if (node.ColliderIndex >= 0)
+            {
+                results.Add(_colliders[node.ColliderIndex]);
+                return;
+            }
+            QueryRayRecursive(node.Left, origin, dir, maxDist, inflate, results);
+            QueryRayRecursive(node.Right, origin, dir, maxDist, inflate, results);
+        }
+
+        /// <summary>Raycast against collider AABBs only (no narrow phase). Use CollisionWorld.Raycast for shape-accurate hits.</summary>
         public bool Raycast(SN.Vector3 origin, SN.Vector3 direction, float maxDist,
                             out SN.Vector3 hitPoint, out SN.Vector3 hitNormal, out float hitDist,
                             out Component.Collider? hitCollider, bool ignoreTriggers = true)
@@ -269,7 +306,7 @@ namespace Game_Engine.Core.Physics
             RaycastAllRecursive(node.Right, origin, dir, maxDist, results);
         }
 
-        /// <summary>Sphere overlap query — returns all colliders within the sphere.</summary>
+        /// <summary>Sphere overlap broadphase — colliders whose AABB touches the sphere (no narrow phase).</summary>
         public void OverlapSphere(SN.Vector3 center, float radius, List<Component.Collider> results)
         {
             if (_root < 0) return;
@@ -286,6 +323,7 @@ namespace Game_Engine.Core.Physics
             ref var node = ref _nodes[nodeIdx];
 
             if (!AABBOverlap(node.Min, node.Max, sMin, sMax)) return;
+            if (SN.Vector3.DistanceSquared(SN.Vector3.Clamp(center, node.Min, node.Max), center) > radius * radius) return;
 
             if (node.ColliderIndex >= 0)
             {

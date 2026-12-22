@@ -110,7 +110,6 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         AddHandler(Avalonia.Input.InputElement.PointerReleasedEvent, OnPointerReleased, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         AddHandler(Avalonia.Input.InputElement.PointerMovedEvent, OnPointerMoved, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         AddHandler(Avalonia.Input.InputElement.PointerWheelChangedEvent, OnPointerWheel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-
         RebuildSceneCaches();
         _fpsTick.Restart();
         _fpsWindow.Restart();
@@ -140,7 +139,6 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         _fixedWatch.Restart();
         Input.ClearAll();
         _updateTimer.Start();
-        _fixedTimer.Start();
         _fpsTick.Restart();
         _fpsWindow.Restart();
         RebuildSceneCaches();
@@ -160,12 +158,21 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             _frame.Res = _res;
             _frame.FpsTick.Restart();
             _frame.FpsWindow.Restart();
+            GlReady = true;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[PlayerView] GL init failed: {ex}");
+            Log.Error(ex, "[PlayerView] Graphics (OpenGL) initialization failed");
+            FileLogger.Flush();
+            GlInitFailed?.Invoke(ex.Message);
         }
     }
+
+    /// <summary>True once the GL context and render resources were created.</summary>
+    public bool GlReady { get; private set; }
+
+    /// <summary>Raised (on the render thread) with the error message when GL initialization throws.</summary>
+    public event Action<string>? GlInitFailed;
 
     protected override void OnOpenGlDeinit(GlInterface gl)
     {
@@ -293,10 +300,25 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             Math.Max(1f, (float)Bounds.Height * s));
     }
 
+    /// <summary>
+    /// Touch pointers feed <see cref="Input.FeedTouch"/> (Android and Windows touch screens). Input turns the first
+    /// finger into mouse button 0 when <see cref="Input.SimulateMouseWithTouches"/> is on.
+    /// </summary>
+    bool TryFeedTouch(PointerEventArgs e, TouchPhase phase)
+    {
+        if (e.Pointer.Type != PointerType.Touch) return false;
+        var pos = e.GetPosition(this);
+        float s = PlayUiScale();
+        Input.FeedViewportSize(Math.Max(1f, (float)Bounds.Width * s), Math.Max(1f, (float)Bounds.Height * s));
+        Input.FeedTouch(e.Pointer.Id, (float)pos.X * s, (float)pos.Y * s, phase);
+        return true;
+    }
+
     void OnPointerPressed(object? s, PointerPressedEventArgs e)
     {
         if (!_playing) return;
         Focus();
+        if (TryFeedTouch(e, TouchPhase.Began)) return;
         var pt = e.GetCurrentPoint(this);
         var pos = e.GetPosition(this);
         FeedPlayUiPointer((float)pos.X, (float)pos.Y);
@@ -313,6 +335,7 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     void OnPointerReleased(object? s, PointerReleasedEventArgs e)
     {
         if (!_playing) return;
+        if (TryFeedTouch(e, TouchPhase.Ended)) return;
         var pt = e.GetCurrentPoint(this);
         if (!pt.Properties.IsLeftButtonPressed) Input.FeedMouseButtonUp(Core.Input.MouseButton.Left);
         if (!pt.Properties.IsMiddleButtonPressed) Input.FeedMouseButtonUp(Core.Input.MouseButton.Middle);
@@ -328,6 +351,7 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     void OnPointerMoved(object? s, PointerEventArgs e)
     {
         if (!_playing) return;
+        if (TryFeedTouch(e, TouchPhase.Moved)) return;
         var p = e.GetPosition(this);
         var cur = new SN.Vector2((float)p.X, (float)p.Y);
         if (_hasLastMouse)

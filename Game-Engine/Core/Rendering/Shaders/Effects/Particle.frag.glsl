@@ -3,12 +3,18 @@
 in vec4 vColor;
 in vec2 vUV;
 in vec2 vQuadUV;
+in vec3 vWorldPos;
 flat in int vInstanceID;
+
+#include "Common/FrameGlobals.glsl"
+#include "Common/LightingGlobals.glsl"
 
 uniform sampler2D uParticleTex;
 uniform int uHasTexture;
 uniform int uAlignVelocity;
 uniform int uParticleLook;
+uniform int uPremultiplied;  // 1 = blend One / OneMinusSrcAlpha (texture rgb already premultiplied)
+uniform int uLit;            // 1 = tint by main light, ambient and the four nearest point lights
 
 // Play views draw onto the presentation framebuffer, whose depth buffer may not hold
 // the scene; sample the scene depth texture instead of relying on the hardware test.
@@ -17,6 +23,40 @@ uniform int uUseSceneDepth;
 uniform vec2 uSceneDepthSize;
 
 out vec4 FragColor;
+
+// Billboards have no surface normal: wrap the sun term around the view direction.
+vec3 ParticleLighting(vec3 p)
+{
+    vec3 light = vec3(max(uAmbient, 0.05));
+    if (uLightIsPoint == 0)
+    {
+        vec3 L = normalize(-uLightDir);
+        vec3 N = normalize(uCamPos - p);
+        float wrap = 0.5 + 0.5 * dot(N, L);
+        light += uLightColor * max(uDiffuseK, 0.0) * (0.35 + 0.65 * wrap);
+    }
+    for (int i = 0; i < 4; i++)
+    {
+        if (i >= uPointCount) break;
+        vec3 d = uPointPosRange[i].xyz - p;
+        float t = length(d) / max(uPointPosRange[i].w, 0.001);
+        if (t < 1.0)
+        {
+            float a = 1.0 - t * t;
+            light += uPointColor[i].rgb * max(uPointColor[i].a, 0.0) * a * a;
+        }
+    }
+    return light;
+}
+
+vec4 Finish(vec4 c, bool texPremultiplied)
+{
+    if (uLit != 0)
+        c.rgb *= ParticleLighting(vWorldPos);
+    if (uPremultiplied != 0 && !texPremultiplied)
+        c.rgb *= c.a;
+    return c;
+}
 
 void main()
 {
@@ -29,9 +69,13 @@ void main()
     if (uHasTexture != 0)
     {
         vec4 tex = texture(uParticleTex, vUV);
-        vec4 col = tex * vColor;
+        vec4 col;
+        if (uPremultiplied != 0)
+            col = vec4(tex.rgb * vColor.rgb * vColor.a, tex.a * vColor.a);
+        else
+            col = tex * vColor;
         if (col.a < 0.01) discard;
-        FragColor = col;
+        FragColor = Finish(col, true);
         return;
     }
 
@@ -52,7 +96,7 @@ void main()
         col = mix(col, hot, clamp(core, 0.0, 1.0));
         float alpha = body * tip * base * vColor.a;
         if (alpha < 0.01) discard;
-        FragColor = vec4(col, alpha);
+        FragColor = Finish(vec4(col, alpha), false);
         return;
     }
 
@@ -69,6 +113,7 @@ void main()
         alpha = 1.0 - smoothstep(0.3, 0.5, dist);
     }
 
-    FragColor = vec4(vColor.rgb, vColor.a * alpha);
-    if (FragColor.a < 0.01) discard;
+    vec4 outColor = vec4(vColor.rgb, vColor.a * alpha);
+    if (outColor.a < 0.01) discard;
+    FragColor = Finish(outColor, false);
 }

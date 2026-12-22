@@ -172,26 +172,33 @@ namespace Game_Engine.Core.Rendering.ShaderGraph
             };
 
             var opts = new JsonSerializerOptions { WriteIndented = true };
-            Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(path, root.ToJsonString(opts));
+            var target = Game_Engine.Core.IO.FormatVersionGuard.ResolveSavePath(path, CurrentFormatVersion, "ShaderGraph");
+            Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(target, root.ToJsonString(opts));
         }
+
+        /// <summary>Upgrade steps for older .shadergraph files.</summary>
+        public static readonly Game_Engine.Core.IO.FormatMigrations Migrations = new("ShaderGraph", CurrentFormatVersion);
 
         /// <summary>Load a shader graph from a JSON file.</summary>
         public static ShaderGraph LoadFromFile(string path)
         {
             var json = Game_Engine.Core.IO.AtomicFile.ReadAllTextWithBackupFallback(path);
-            return LoadFromJson(json);
+            return LoadFromJson(json, path);
         }
 
         /// <summary>Load a shader graph from a JSON string.</summary>
-        public static ShaderGraph LoadFromJson(string json)
+        public static ShaderGraph LoadFromJson(string json) => LoadFromJson(json, null);
+
+        static ShaderGraph LoadFromJson(string json, string? sourcePath)
         {
             var root = JsonNode.Parse(json)!.AsObject();
 
             if (root["version"] != null)
             {
                 int fileVer = root["version"]!.GetValue<int>();
-                if (fileVer > CurrentFormatVersion)
-                    Log.Warning($"[ShaderGraph] Shader graph has format version {fileVer} (supported: {CurrentFormatVersion}). Attempting to load anyway.");
+                if (!Game_Engine.Core.IO.FormatVersionGuard.NoteLoaded(sourcePath, fileVer, CurrentFormatVersion, "ShaderGraph")
+                    && Migrations.NeedsMigration(fileVer))
+                    root = Migrations.Migrate(root, fileVer);
             }
 
             var graph = new ShaderGraph();

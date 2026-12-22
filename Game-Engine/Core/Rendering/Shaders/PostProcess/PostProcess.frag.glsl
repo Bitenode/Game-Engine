@@ -13,6 +13,19 @@ uniform vec2 uTexelSize;        // 1.0 / resolution
 uniform int   uBloomEnabled;
 uniform float uBloomThreshold;
 uniform float uBloomIntensity;
+uniform int       uBloomMode;   // 0 = legacy single-pass 9-tap, 1 = mip-chain texture (BloomChain)
+uniform sampler2D uBloomTex;    // unit 2
+
+// Auto exposure (BloomChain.UpdateExposure: 1x1, log2 exposure encoded as (e + 8) / 16)
+uniform int       uAutoExposure;
+uniform sampler2D uExposureTex; // unit 3
+
+// Lift / Gamma / Gain + color filter. Stored as offsets from neutral so unset uniforms (0) are neutral.
+uniform int   uLGGEnabled;
+uniform vec3  uLift;
+uniform vec3  uGammaAdj;        // gamma - 1
+uniform vec3  uGainAdj;         // gain - 1
+uniform vec3  uColorFilterAdj;  // filter - 1
 
 // Fog
 uniform int   uFogEnabled;
@@ -84,6 +97,30 @@ vec3 ApplyToneMap(vec3 color)
     return color;
 }
 
+float AutoExposureScale()
+{
+    if (uAutoExposure == 0) return 1.0;
+    return exp2(texture(uExposureTex, vec2(0.5)).r * 16.0 - 8.0);
+}
+
+// Exposure + single-pass tone mapping (HDR -> LDR) + display-space grading
+vec3 GradeColor(vec3 color)
+{
+    color = max(color, vec3(0.0)) * (vec3(1.0) + uColorFilterAdj) * (uExposure * AutoExposureScale());
+    color = ApplyToneMap(color);
+    color += vec3(uBrightness);
+    color = ((color - 0.5) * uContrast) + 0.5;
+    float gray = dot(color, vec3(0.299, 0.587, 0.114));
+    color = mix(vec3(gray), color, uSaturation);
+    if (uLGGEnabled != 0)
+    {
+        color = clamp(color, 0.0, 1.0);
+        color = (vec3(1.0) + uGainAdj) * (color + uLift * (vec3(1.0) - color));
+        color = pow(max(color, vec3(0.0)), vec3(1.0) / max(vec3(1.0) + uGammaAdj, vec3(0.01)));
+    }
+    return color;
+}
+
 void main()
 {
     vec3 color = texture(uScene, vUV).rgb;
@@ -129,8 +166,12 @@ void main()
         }
     }
 
-    // Bloom (linear HDR bright-pass extraction + 9-tap gather BEFORE tone mapping)
-    if (uBloomEnabled != 0)
+    // Bloom (before tone mapping): mip-chain texture, or legacy bright-pass + 9-tap gather
+    if (uBloomEnabled != 0 && uBloomMode != 0)
+    {
+        color += texture(uBloomTex, vUV).rgb * uBloomIntensity;
+    }
+    else if (uBloomEnabled != 0)
     {
         vec3 thresh = vec3(max(uBloomThreshold, 0.0));
         vec3 bloom = max(color - thresh, vec3(0.0));
@@ -191,23 +232,7 @@ void main()
 
     // Exposure + Single-Pass Tone Mapping (HDR -> LDR) + Display-Space Color Grading
     if (uColorGradingEnabled != 0)
-    {
-        // Exposure in linear HDR space
-        color = max(color, vec3(0.0)) * uExposure;
-
-        // Single-pass tone mapping
-        color = ApplyToneMap(color);
-
-        // Brightness
-        color += vec3(uBrightness);
-
-        // Contrast
-        color = ((color - 0.5) * uContrast) + 0.5;
-
-        // Saturation
-        float gray = dot(color, vec3(0.299, 0.587, 0.114));
-        color = mix(vec3(gray), color, uSaturation);
-    }
+        color = GradeColor(color);
 
     // Vignette
     if (uVignetteEnabled != 0)
@@ -229,14 +254,7 @@ void main()
 
         // Re-apply exposure, tone mapping, and color grading on distorted sample
         if (uColorGradingEnabled != 0)
-        {
-            color = max(color, vec3(0.0)) * uExposure;
-            color = ApplyToneMap(color);
-            color += vec3(uBrightness);
-            color = ((color - 0.5) * uContrast) + 0.5;
-            float grayUW = dot(color, vec3(0.299, 0.587, 0.114));
-            color = mix(vec3(grayUW), color, uSaturation);
-        }
+            color = GradeColor(color);
 
         // Underwater fog (depth-based tinting — stronger further below surface)
         float depthFactor = clamp(uUnderwaterDepth * uUnderwaterFogDensity, 0.0, 0.85);

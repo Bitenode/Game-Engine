@@ -339,6 +339,16 @@ public sealed class ShaderProgram : IDisposable
         }
     }
 
+    public unsafe void SetVector4Array(string name, ReadOnlySpan<SN.Vector4> values)
+    {
+        int loc = GetUniformLocation(name);
+        if (loc < 0 || values.IsEmpty) return;
+        fixed (SN.Vector4* ptr = values)
+        {
+            _gl.Uniform4(loc, (uint)values.Length, (float*)ptr);
+        }
+    }
+
     public void SetTexture(string name, int unit) => SetTexture(GetUniformLocation(name), unit);
 
     public void SetTexture(int loc, int unit)

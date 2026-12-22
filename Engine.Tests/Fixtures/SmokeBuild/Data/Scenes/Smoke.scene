@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "root": [
+    {
+      "name": "Directional Light",
+      "transform": {
+        "localPosition": [0, 3, 0],
+        "localRotationEuler": [50, -30, 0],
+        "localScale": [1, 1, 1]
+      },
+      "behaviors": [
+        {
+          "type": "Game_Engine.Core.Component.Light, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": { "Type": 0, "Intensity": 1, "Range": 100, "Enabled": true }
+        }
+      ]
+    },
+    {
+      "name": "Camera",
+      "transform": {
+        "localPosition": [0, 1, -10],
+        "localRotationEuler": [0, 0, 0],
+        "localScale": [1, 1, 1]
+      },
+      "behaviors": [
+        {
+          "type": "Game_Engine.Core.Component.Camera, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": { "Enabled": true }
+        }
+      ]
+    },
+    {
+      "name": "Falling Box",
+      "transform": {
+        "localPosition": [0, 5, 0],
+        "localRotationEuler": [0, 0, 0],
+        "localScale": [1, 1, 1]
+      },
+      "behaviors": [
+        {
+          "type": "Game_Engine.Core.Component.BoxCollider, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": { "Enabled": true }
+        },
+        {
+          "type": "Game_Engine.Core.Component.Rigidbody, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "properties": { "Enabled": true }
+        }
+      ]
+    }
+  ]
+}

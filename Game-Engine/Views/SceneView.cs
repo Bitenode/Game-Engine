@@ -626,8 +626,35 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         _frameLerpTimer.Start();
     }
 
+    bool _rmbHeld;
+
+    /// <summary>Q/W/E/R pick Hand/Move/Rotate/Scale unless the right mouse button is held (then they fly the camera).</summary>
+    bool HandleToolHotkey(Key k, KeyModifiers mods)
+    {
+        if (_rmbHeld || mods != KeyModifiers.None) return false;
+        ToolMode? tool = k switch
+        {
+            Key.Q => ToolMode.Hand,
+            Key.W => ToolMode.Move,
+            Key.E => ToolMode.Rotate,
+            Key.R => ToolMode.Scale,
+            _ => null
+        };
+        if (tool == null) return false;
+        Tool = tool.Value;
+        RequestNextFrameRendering();
+        return true;
+    }
+
+    void ReleaseFlyKeys()
+    {
+        _keysDown.Clear();
+        if (_flyTimer.IsEnabled) _flyTimer.Stop();
+    }
+
     bool HandleFlyKeyDown(Key k)
     {
+        if (!_rmbHeld) return false;
         if (k is Key.W or Key.A or Key.S or Key.D or Key.Q or Key.E or Key.R or Key.F
               or Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl)
         {
@@ -1538,63 +1565,87 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     #endregion
 
     #region Ctor & event hookup
+    void OnSelectionServiceChanged()
+    {
+        _selected = SelectionService.Current;
+        _multiSelected.Clear();
+        _multiSelected.AddRange(SelectionService.Selected);
+        RequestNextFrameRendering();
+    }
+
+    void OnSelectionFrameRequested(GameObject? go)
+    {
+        if (go == null) return;
+        _selected = go;
+        FrameSelected(go);
+    }
+
+    // Scene queries rebuild lazily at the next render, so bursts of Changed events cost one scan.
+    void OnSceneServiceChanged()
+    {
+        _sceneQueryDirty = true;
+        if (GameView.IsAnyViewPlaying)
+            return;
+        RequestNextFrameRendering();
+    }
+
+    // Full scene replacement (e.g. File > Load Scene) needs a heavier reset than Changed.
+    void OnSceneServiceReplaced()
+    {
+        // GL resources must be disposed inside the GL context, so flush on the next render pass.
+        if (_cache != null) _cache.FlushRequested = true;
+        _sceneQueryDirty = true;
+        _cachedSkybox = null;
+        _cachedLight = null;
+        _pendingPlanetAutoFrame = true;
+        _lastScenePlanetLodCamPos = new SN.Vector3(float.NaN, float.NaN, float.NaN);
+
+        // Clear selection to avoid stale references to old scene objects
+        SelectionService.Clear();
+        _selected = null;
+        _multiSelected.Clear();
+
+        Avalonia.Threading.Dispatcher.UIThread.Post(RequestNextFrameRendering,
+            Avalonia.Threading.DispatcherPriority.Render);
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (!GameView.IsAnyViewPlaying && PlanetTerrain.ActivePlanets.Count > 0)
+                TryAutoFrameActivePlanet(immediate: true);
+            // Keep Scene pumping until the first planet shell meshes land.
+            if (!GameView.IsAnyViewPlaying && SceneNeedsPlanetWarmupFrames())
+                RequestNextFrameRendering();
+        }, Avalonia.Threading.DispatcherPriority.Loaded);
+    }
+
     public SceneView()
     {
         Focusable = true;
         ClipToBounds = true;
         _selected = SelectionService.Current;
-        SelectionService.Changed += () =>
+        AttachedToVisualTree += (_, __) =>
         {
-            _selected = SelectionService.Current;
-            _multiSelected.Clear();
-            _multiSelected.AddRange(SelectionService.Selected);
-            RequestNextFrameRendering();
-        };
-        SelectionService.FrameRequested += go =>
-        {
-            if (go == null) return;
-            _selected = go;
-            FrameSelected(go);
-        };
-        SceneService.Changed += () =>
-        {
-            _sceneQueryDirty = true;
-            if (GameView.IsAnyViewPlaying)
-                return;
-            _cache?.InvalidateAll();
-            RequestNextFrameRendering();
-        };
-        SceneService.FrameRequested += () => RequestNextFrameRendering();
-
-        // Full scene replacement (e.g. File > Load Scene) needs a heavier reset
-        // than the incremental Changed handler above.
-        SceneService.SceneReplaced += () =>
-        {
-            // Request a full GPU cache flush on the next GL render pass
-            // (GL resources must be disposed inside the GL context).
-            if (_cache != null) _cache.FlushRequested = true;
+            SelectionService.Changed -= OnSelectionServiceChanged;
+            SelectionService.Changed += OnSelectionServiceChanged;
+            SelectionService.FrameRequested -= OnSelectionFrameRequested;
+            SelectionService.FrameRequested += OnSelectionFrameRequested;
+            SceneService.Changed -= OnSceneServiceChanged;
+            SceneService.Changed += OnSceneServiceChanged;
+            SceneService.FrameRequested -= RequestNextFrameRendering;
+            SceneService.FrameRequested += RequestNextFrameRendering;
+            SceneService.SceneReplaced -= OnSceneServiceReplaced;
+            SceneService.SceneReplaced += OnSceneServiceReplaced;
             _sceneQueryDirty = true;
             _cachedSkybox = null;
             _cachedLight = null;
-            _pendingPlanetAutoFrame = true;
-            _lastScenePlanetLodCamPos = new SN.Vector3(float.NaN, float.NaN, float.NaN);
-
-            // Clear selection to avoid stale references to old scene objects
-            SelectionService.Clear();
-            _selected = null;
-            _multiSelected.Clear();
-
-            // Request the next GL frame at Render priority after the scene is committed.
-            Avalonia.Threading.Dispatcher.UIThread.Post(RequestNextFrameRendering,
-                Avalonia.Threading.DispatcherPriority.Render);
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (!GameView.IsAnyViewPlaying && PlanetTerrain.ActivePlanets.Count > 0)
-                    TryAutoFrameActivePlanet(immediate: true);
-                // Keep Scene pumping until the first planet shell meshes land.
-                if (!GameView.IsAnyViewPlaying && SceneNeedsPlanetWarmupFrames())
-                    RequestNextFrameRendering();
-            }, Avalonia.Threading.DispatcherPriority.Loaded);
+            OnSelectionServiceChanged();
+        };
+        DetachedFromVisualTree += (_, __) =>
+        {
+            SelectionService.Changed -= OnSelectionServiceChanged;
+            SelectionService.FrameRequested -= OnSelectionFrameRequested;
+            SceneService.Changed -= OnSceneServiceChanged;
+            SceneService.FrameRequested -= RequestNextFrameRendering;
+            SceneService.SceneReplaced -= OnSceneServiceReplaced;
         };
 
         AffectsRender<SceneView>(GizmoLocalProperty);
@@ -2339,6 +2390,12 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
         // Now draw 2D overlays on top. Camera and light icons are in the GL pass.
         compSw.Restart();
+        if (_marquee)
+        {
+            var r = MarqueeRect;
+            ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(40, 80, 150, 255)),
+                new Pen(new SolidColorBrush(Color.FromArgb(200, 110, 170, 255)), 1), r);
+        }
         _lastOverlayMs = compSw.Elapsed.TotalMilliseconds;
     }
 
@@ -2347,9 +2404,6 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     // ── Multi-select support ──
     readonly List<GameObject> _multiSelected = new();
     public IReadOnlyList<GameObject> MultiSelected => _multiSelected;
-
-    // ── Clipboard for copy/paste ──
-    private static string? _clipboardJson;
 
     #region Input: orbit/pan & gizmo drag
     protected override void OnKeyDown(KeyEventArgs e)
@@ -2438,7 +2492,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 CopySelected(); e.Handled = true;
             }
             // Ctrl+V = Paste
-            else if (e.Key == Key.V && _clipboardJson != null)
+            else if (e.Key == Key.V && SceneEditOps.HasClipboard)
             {
                 PasteFromClipboard(); e.Handled = true;
             }
@@ -2446,6 +2500,13 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             else if (e.Key == Key.D && _selected != null)
             {
                 DuplicateSelected(); e.Handled = true;
+            }
+            else if (e.Key == Key.A && !e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+            {
+                SceneEditOps.SelectAll();
+                _selected = SelectionService.Current;
+                RequestNextFrameRendering();
+                e.Handled = true;
             }
         }
 
@@ -2481,7 +2542,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         {
             Input.FeedKeyDown(KeyMap.FromAvalonia(e.Key));
         }
-        else if (HandleFlyKeyDown(e.Key)) { e.Handled = true; return; }
+        else if (HandleFlyKeyDown(e.Key) || HandleToolHotkey(e.Key, e.KeyModifiers)) { e.Handled = true; return; }
 
         // C = toggle camera preview (only when NOT using Ctrl+C for copy)
         if (e.Key == Key.C && !e.KeyModifiers.HasFlag(KeyModifiers.Control))
@@ -2495,108 +2556,36 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
     // ── Copy/Paste/Duplicate/Delete helpers (multi-object aware) ──
 
-    private static List<string>? _clipboardJsonList;
+    List<GameObject> EditTargets()
+        => _multiSelected.Count > 0
+            ? new List<GameObject>(_multiSelected)
+            : (_selected != null ? new List<GameObject> { _selected } : new List<GameObject>());
 
     void CopySelected()
     {
-        var targets = _multiSelected.Count > 0 ? _multiSelected : (_selected != null ? new List<GameObject> { _selected } : new List<GameObject>());
-        if (targets.Count == 0) return;
-        try
-        {
-            _clipboardJsonList = new List<string>();
-            foreach (var go in targets)
-            {
-                _clipboardJsonList.Add(System.Text.Json.JsonSerializer.Serialize(go, SceneSerialization.JsonOptions));
-            }
-            // Keep backward-compat single clipboard for simple paste
-            _clipboardJson = _clipboardJsonList.Count > 0 ? _clipboardJsonList[0] : null;
-            Log.Info($"[SceneView] Copied {targets.Count} object(s)");
-        }
-        catch (Exception ex) { Log.Error($"[SceneView] Copy failed: {ex.Message}"); }
+        int n = SceneEditOps.Copy(EditTargets());
+        if (n > 0) Log.Info($"[SceneView] Copied {n} object(s)");
     }
 
     void PasteFromClipboard()
     {
-        var jsonList = _clipboardJsonList ?? (_clipboardJson != null ? new List<string> { _clipboardJson } : null);
-        if (jsonList == null || jsonList.Count == 0) return;
-        try
-        {
-            var pasted = new List<GameObject>();
-            foreach (var json in jsonList)
-            {
-                var go = System.Text.Json.JsonSerializer.Deserialize<GameObject>(json, SceneSerialization.JsonOptions);
-                if (go == null) continue;
-                go.Name += " (Copy)";
-                go.Transform.Position = new Vector3(
-                    go.Transform.Position.X + 1f,
-                    go.Transform.Position.Y,
-                    go.Transform.Position.Z + 1f);
-                SceneService.Add(go);
-                pasted.Add(go);
-            }
-            if (pasted.Count > 0)
-            {
-                SelectionService.SetMultiple(pasted);
-                _selected = pasted[^1];
-            }
-            SceneService.NotifyChanged();
-            Log.Info($"[SceneView] Pasted {pasted.Count} object(s)");
-        }
-        catch (Exception ex) { Log.Error($"[SceneView] Paste failed: {ex.Message}"); }
+        SceneEditOps.Paste();
+        _selected = SelectionService.Current;
+        RequestNextFrameRendering();
     }
 
     void DuplicateSelected()
     {
-        var targets = _multiSelected.Count > 0 ? _multiSelected : (_selected != null ? new List<GameObject> { _selected } : new List<GameObject>());
-        if (targets.Count == 0) return;
-        try
-        {
-            var duplicated = new List<GameObject>();
-            foreach (var src in targets)
-            {
-                var json = System.Text.Json.JsonSerializer.Serialize(src, SceneSerialization.JsonOptions);
-                var go = System.Text.Json.JsonSerializer.Deserialize<GameObject>(json, SceneSerialization.JsonOptions);
-                if (go == null) continue;
-                go.Name += " (Dup)";
-                go.Transform.Position = new Vector3(
-                    go.Transform.Position.X + 0.5f,
-                    go.Transform.Position.Y,
-                    go.Transform.Position.Z + 0.5f);
-
-                if (src.Parent != null)
-                    src.Parent.AddChild(go);
-                else
-                    SceneService.Add(go);
-
-                duplicated.Add(go);
-            }
-            if (duplicated.Count > 0)
-            {
-                SelectionService.SetMultiple(duplicated);
-                _selected = duplicated[^1];
-            }
-            SceneService.NotifyChanged();
-            Log.Info($"[SceneView] Duplicated {duplicated.Count} object(s)");
-        }
-        catch (Exception ex) { Log.Error($"[SceneView] Duplicate failed: {ex.Message}"); }
+        SceneEditOps.Duplicate(EditTargets());
+        _selected = SelectionService.Current;
+        RequestNextFrameRendering();
     }
 
     void DeleteSelected()
     {
-        var targets = _multiSelected.Count > 0
-            ? new List<GameObject>(_multiSelected)
-            : (_selected != null ? new List<GameObject> { _selected } : new List<GameObject>());
-        if (targets.Count == 0) return;
-
-        SelectionService.Clear();
+        SceneEditOps.Delete(EditTargets());
         _selected = null;
-
-        foreach (var go in targets)
-            SceneService.Destroy(go);
-
-        SceneService.NotifyChanged();
         RequestNextFrameRendering();
-        Log.Info($"[SceneView] Deleted {targets.Count} object(s)");
     }
 
     protected override void OnKeyUp(KeyEventArgs e)
@@ -2767,12 +2756,36 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             e.Handled = true;
             return;
         }
+        if (EditorAssetDrop.TryGetDroppedAssignablePath(e) != null)
+        {
+            var (v, p) = GetViewProj(Bounds.Size);
+            bool overObject = PickSceneObject(e.GetPosition(this), v, p, Bounds.Size) != null;
+            e.DragEffects = overObject ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
         e.DragEffects = DragDropEffects.None;
         e.Handled = true;
     }
 
     async void OnAssetDrop(object? s, DragEventArgs e)
     {
+        var dropScreen = e.GetPosition(this);
+        var dropPoint = GetDropPlacement(dropScreen);
+        var prevSel = SelectionService.Selected.ToList();
+
+        var assignPath = EditorAssetDrop.TryGetDroppedAssignablePath(e);
+        if (assignPath != null)
+        {
+            e.Handled = true;
+            var (v, p) = GetViewProj(Bounds.Size);
+            var target = PickSceneObject(dropScreen, v, p, Bounds.Size);
+            if (target != null)
+                EditorAssetDrop.ApplyToObject(assignPath, target);
+            RequestNextFrameRendering();
+            return;
+        }
+
         var modelPath = EditorModelDrop.TryGetDroppedModelPath(e);
         if (modelPath != null)
         {
@@ -2780,7 +2793,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             var go = await EditorModelDrop.ImportModelIntoSceneAsync(modelPath, parent: null);
             if (go != null)
             {
-                PlaceDroppedObjectAtOrbitTarget(go);
+                PlaceDroppedObject(go, dropPoint);
+                SceneEditOps.RecordCreate(go, $"Import {go.Name}", prevSel);
                 FrameSelected(go);
             }
             return;
@@ -2797,9 +2811,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 var instance = prefab?.Instantiate();
                 if (instance != null)
                 {
-                    PlaceDroppedObjectAtOrbitTarget(instance);
+                    PlaceDroppedObject(instance, dropPoint);
                     SelectionService.Set(instance);
-                    FrameSelected(instance);
+                    SceneEditOps.RecordCreate(instance, $"Instantiate {prefab!.Name}", prevSel);
                     Log.Success($"Instantiated prefab: {prefab!.Name}");
                 }
             }
@@ -2810,18 +2824,97 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         }
     }
 
-    void PlaceDroppedObjectAtOrbitTarget(GameObject go)
+    /// <summary>Surface point under the cursor (meshes, terrain, planets, then the y=0 ground plane); orbit target when nothing is hit.</summary>
+    SN.Vector3 GetDropPlacement(Point screen)
     {
         try
         {
-            go.Transform.Position = new CoreVec3(_target.X, _target.Y, _target.Z);
+            var size = Bounds.Size;
+            var (view, proj, _, _) = GetActiveViewProj(size);
+            Picking.BuildPickRay(screen, view, proj, size, out var ro, out var rd);
+            if (TryRaycastSceneSurface(ro, rd, out var hit))
+                return hit;
+            if (MathF.Abs(rd.Y) > 1e-4f)
+            {
+                float t = -ro.Y / rd.Y;
+                if (t > 0f && t < 2000f) return ro + rd * t;
+            }
         }
+        catch { /* fall back to orbit target */ }
+        return _target;
+    }
+
+    bool TryRaycastSceneSurface(SN.Vector3 ro, SN.Vector3 rd, out SN.Vector3 point)
+    {
+        float best = float.PositiveInfinity;
+        foreach (var root in SceneService.Root)
+            RaycastMeshesRecursive(root, ro, rd, ref best);
+
+        float rdLen = rd.Length();
+        if (rdLen > 1e-6f)
+        {
+            if (TryFindClosestTerrainHit(ro, rd, out _, out var tp))
+                best = MathF.Min(best, (tp - ro).Length() / rdLen);
+            if (TryFindClosestPlanetHit(ro, rd, out _, out var pp))
+                best = MathF.Min(best, (pp - ro).Length() / rdLen);
+        }
+
+        point = float.IsPositiveInfinity(best) ? default : ro + rd * best;
+        return !float.IsPositiveInfinity(best);
+    }
+
+    static void RaycastMeshesRecursive(GameObject go, SN.Vector3 ro, SN.Vector3 rd, ref float best)
+    {
+        if (!go.Enabled || go.IsRuntimeGenerated) return;
+        foreach (var b in go.Behaviors)
+        {
+            if (b is not MeshFilter { Mesh: { } mesh }) continue;
+            var tris = mesh.TriIndices;
+            var verts = mesh.Vertices;
+            if (tris == null || verts == null || tris.Length < 3 || tris.Length > 600_000) break;
+            if (!SN.Matrix4x4.Invert(go.Transform.LocalToWorldMatrix, out var inv)) break;
+            var lo = SN.Vector3.Transform(ro, inv);
+            var ld = SN.Vector3.TransformNormal(rd, inv);
+            for (int i = 0; i + 2 < tris.Length; i += 3)
+            {
+                int a = tris[i], c1 = tris[i + 1], c2 = tris[i + 2];
+                if ((uint)a >= verts.Length || (uint)c1 >= verts.Length || (uint)c2 >= verts.Length) continue;
+                float t = RayTriangle(lo, ld, verts[a], verts[c1], verts[c2]);
+                if (t > 1e-4f && t < best) best = t;
+            }
+            break;
+        }
+        foreach (var child in go.Children)
+            RaycastMeshesRecursive(child, ro, rd, ref best);
+    }
+
+    static float RayTriangle(SN.Vector3 o, SN.Vector3 d, SN.Vector3 v0, SN.Vector3 v1, SN.Vector3 v2)
+    {
+        var e1 = v1 - v0;
+        var e2 = v2 - v0;
+        var p = SN.Vector3.Cross(d, e2);
+        float det = SN.Vector3.Dot(e1, p);
+        if (MathF.Abs(det) < 1e-9f) return -1f;
+        float inv = 1f / det;
+        var s = o - v0;
+        float u = SN.Vector3.Dot(s, p) * inv;
+        if (u < 0f || u > 1f) return -1f;
+        var q = SN.Vector3.Cross(s, e1);
+        float v = SN.Vector3.Dot(d, q) * inv;
+        if (v < 0f || u + v > 1f) return -1f;
+        return SN.Vector3.Dot(e2, q) * inv;
+    }
+
+    static void PlaceDroppedObject(GameObject go, SN.Vector3 worldPoint)
+    {
+        try { go.Transform.WorldPosition = worldPoint; }
         catch { /* keep importer transform */ }
     }
 
     void OnPointerPressed(object? s, PointerPressedEventArgs e)
     {
         Focus(); _last = e.GetPosition(this);
+        _rmbHeld = e.GetCurrentPoint(this).Properties.IsRightButtonPressed;
         UpdateTerrainHover(_last);
         var props = e.GetCurrentPoint(this).Properties;
         if (TryBeginPlayModePlanetPaint(e, props))
@@ -2913,6 +3006,17 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             }
         }
 
+        if (p.IsLeftButtonPressed && !p.IsRightButtonPressed && !p.IsMiddleButtonPressed &&
+            Tool != ToolMode.Hand && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+        {
+            _marquee = true;
+            _marqueeAdditive = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+            _marqueeStart = _marqueeEnd = _last;
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
         bool altPan = p.IsLeftButtonPressed && e.KeyModifiers.HasFlag(KeyModifiers.Alt);
         bool leftOrbit = Tool == ToolMode.Hand &&
                          p.IsLeftButtonPressed &&
@@ -2933,6 +3037,50 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             e.Pointer.Capture(this);
             e.Handled = true;
         }
+    }
+
+    bool _marquee, _marqueeAdditive;
+    Point _marqueeStart, _marqueeEnd;
+
+    Rect MarqueeRect => new Rect(_marqueeStart, _marqueeEnd).Normalize();
+
+    void FinishMarquee()
+    {
+        var rect = MarqueeRect;
+        var current = SelectionService.Selected.ToList();
+        if (rect.Width < 4 && rect.Height < 4)
+        {
+            if (!_marqueeAdditive && current.Count > 0) SelectionService.Clear();
+            _selected = SelectionService.Current;
+            return;
+        }
+        var (view, proj) = GetViewProj(Bounds.Size);
+        var hits = CollectInRect(rect, view, proj, Bounds.Size);
+        var result = _marqueeAdditive ? current : new List<GameObject>();
+        foreach (var go in hits)
+            if (!result.Contains(go)) result.Add(go);
+        if (result.Count == 0) SelectionService.Clear();
+        else if (result.Count == 1) SelectionService.Set(result[0]);
+        else SelectionService.SetMultiple(result);
+        _selected = SelectionService.Current;
+    }
+
+    /// <summary>Selectable objects whose world origin projects inside <paramref name="rect"/>.</summary>
+    List<GameObject> CollectInRect(Rect rect, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, Size sz)
+    {
+        var list = new List<GameObject>();
+        var v = view; var pr = proj;
+        void Walk(GameObject go, SN.Matrix4x4 parentWorld)
+        {
+            if (go.HideInHierarchy || go.IsRuntimeGenerated) return;
+            var world = TransformUtil.WorldFromTransform(go.Transform) * parentWorld;
+            var pos = new SN.Vector3(world.M41, world.M42, world.M43);
+            if (Core.Projection.ProjectWorldToScreen(pos, v, pr, sz, out var sp, out _) && rect.Contains(sp))
+                list.Add(go);
+            foreach (var c in go.Children) Walk(c, world);
+        }
+        foreach (var r in SceneService.Root) Walk(r, SN.Matrix4x4.Identity);
+        return list;
     }
 
     /// <summary>
@@ -3106,6 +3254,13 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             bool ctrlSnap = e.KeyModifiers.HasFlag(KeyModifiers.Control);
             UpdateAxisDrag(pos, view2, proj2, Bounds.Size, axisOnly, ctrlSnap); e.Handled = true; return;
         }
+        if (_marquee)
+        {
+            _marqueeEnd = pos; _last = pos;
+            RequestNextFrameRendering();
+            e.Handled = true;
+            return;
+        }
         var d = pos - _last; _last = pos;
         if (_panning && Is2D && !_lookThroughCamera)
         {
@@ -3135,6 +3290,11 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
     void OnPointerReleased(object? s, PointerReleasedEventArgs e)
     {
+        if (!e.GetCurrentPoint(this).Properties.IsRightButtonPressed && _rmbHeld)
+        {
+            _rmbHeld = false;
+            ReleaseFlyKeys();
+        }
         if (EndTilePaint(e))
             return;
         if (_playModePlanetPaint)
@@ -3171,6 +3331,15 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             }
             _paintTarget = null;
             if (e.Pointer.Captured == this) e.Pointer.Capture(null); e.Handled = true; return;
+        }
+        if (_marquee)
+        {
+            _marquee = false;
+            FinishMarquee();
+            if (e.Pointer.Captured == this) e.Pointer.Capture(null);
+            RequestNextFrameRendering();
+            e.Handled = true;
+            return;
         }
         _orbiting = _panning = false;
         if (_isDragging)

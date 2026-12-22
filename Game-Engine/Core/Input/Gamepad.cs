@@ -61,6 +61,9 @@ namespace Game_Engine.Core.Input
 
         public static int ConnectedCount { get; private set; }
 
+        /// <summary>Number of connected pads (same as <see cref="ConnectedCount"/>).</summary>
+        public static int Count => ConnectedCount;
+
         static readonly GamepadState[] s_pads = new GamepadState[MaxPads];
         static bool s_leftTriggerHeld, s_rightTriggerHeld;
         static bool s_xinputUnavailable;
@@ -70,6 +73,11 @@ namespace Game_Engine.Core.Input
             if ((uint)index >= MaxPads) return default;
             return s_pads[index];
         }
+
+        /// <summary>Snapshot of pad <paramref name="index"/> (0–3) for per-player input. Disconnected slots return default.</summary>
+        public static GamepadState Get(int index) => GetState(index);
+
+        public static bool IsConnected(int index) => (uint)index < MaxPads && s_pads[index].Connected;
 
         /// <summary>Merged analog from the first connected pad (0 if none).</summary>
         public static float GetAxisRaw(GamepadAxis axis)
@@ -182,23 +190,26 @@ namespace Game_Engine.Core.Input
             return Math.Clamp(v, -1f, 1f);
         }
 
-        public static bool ButtonBit(ushort bits, GamepadButton button) => button switch
+        public static bool ButtonBit(ushort bits, GamepadButton button) => (bits & ButtonMask(button)) != 0;
+
+        /// <summary>XInput bit for a digital button (0 for triggers and <see cref="GamepadButton.None"/>).</summary>
+        public static ushort ButtonMask(GamepadButton button) => button switch
         {
-            GamepadButton.DPadUp => (bits & 0x0001) != 0,
-            GamepadButton.DPadDown => (bits & 0x0002) != 0,
-            GamepadButton.DPadLeft => (bits & 0x0004) != 0,
-            GamepadButton.DPadRight => (bits & 0x0008) != 0,
-            GamepadButton.Start => (bits & 0x0010) != 0,
-            GamepadButton.Back => (bits & 0x0020) != 0,
-            GamepadButton.LeftStick => (bits & 0x0040) != 0,
-            GamepadButton.RightStick => (bits & 0x0080) != 0,
-            GamepadButton.LeftShoulder => (bits & 0x0100) != 0,
-            GamepadButton.RightShoulder => (bits & 0x0200) != 0,
-            GamepadButton.A => (bits & 0x1000) != 0,
-            GamepadButton.B => (bits & 0x2000) != 0,
-            GamepadButton.X => (bits & 0x4000) != 0,
-            GamepadButton.Y => (bits & 0x8000) != 0,
-            _ => false
+            GamepadButton.DPadUp => 0x0001,
+            GamepadButton.DPadDown => 0x0002,
+            GamepadButton.DPadLeft => 0x0004,
+            GamepadButton.DPadRight => 0x0008,
+            GamepadButton.Start => 0x0010,
+            GamepadButton.Back => 0x0020,
+            GamepadButton.LeftStick => 0x0040,
+            GamepadButton.RightStick => 0x0080,
+            GamepadButton.LeftShoulder => 0x0100,
+            GamepadButton.RightShoulder => 0x0200,
+            GamepadButton.A => 0x1000,
+            GamepadButton.B => 0x2000,
+            GamepadButton.X => 0x4000,
+            GamepadButton.Y => 0x8000,
+            _ => 0
         };
     }
 

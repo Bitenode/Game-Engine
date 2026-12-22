@@ -62,9 +62,13 @@ public sealed class DockManager
         reg.Home = region;
     }
 
-    public void Float(Control content)
+    public void Float(Control content) => Float(content, null, null);
+
+    /// <summary>Float <paramref name="content"/>, optionally at a saved screen position / size.</summary>
+    public void Float(Control content, Avalonia.PixelPoint? position, Avalonia.Size? size)
     {
         if (!_map.TryGetValue(content, out var reg)) return;
+        if (reg.FloatWindow != null) return;
 
         if (reg.Tab.Parent is TabControl oldHost)
             oldHost.Items.Remove(reg.Tab);
@@ -73,8 +77,53 @@ public sealed class DockManager
 
         // On user close: REMOVE the panel, do NOT re-dock.
         var win = new ToolWindow(reg.Header, reg.Content, () => Close(content));
+        if (CanClosePanel is { } canClose)
+            win.CanUserClose = () => canClose(content);
+        if (size is { Width: > 50, Height: > 50 } s)
+        {
+            win.Width = s.Width;
+            win.Height = s.Height;
+        }
+        if (position is { } p)
+        {
+            win.WindowStartupLocation = WindowStartupLocation.Manual;
+            win.Position = p;
+        }
         reg.FloatWindow = win;
         win.Show();
+    }
+
+    /// <summary>Every registered panel, docked or floating.</summary>
+    public IEnumerable<Control> AllContents => _map.Keys;
+
+    /// <summary>Floating panels with the region they re-dock to.</summary>
+    public IEnumerable<(Control Content, DockRegion Home, string Header, Window Window)> FloatingPanels
+    {
+        get
+        {
+            foreach (var reg in _map.Values)
+                if (reg.FloatWindow is { } w)
+                    yield return (reg.Content, reg.Home, reg.Header, w);
+        }
+    }
+
+    /// <summary>Put every floating panel back into its home region.</summary>
+    public void DockAllFloating()
+    {
+        var list = new List<(Control, DockRegion)>();
+        foreach (var f in FloatingPanels) list.Add((f.Content, f.Home));
+        foreach (var (c, home) in list) DockTo(c, home);
+    }
+
+    /// <summary>Asked before a user closes a panel (tab menu or floating window X).</summary>
+    public System.Func<Control, System.Threading.Tasks.Task<bool>>? CanClosePanel { get; set; }
+
+    /// <summary>Close after <see cref="CanClosePanel"/> agrees. Returns false when the user cancelled.</summary>
+    public async System.Threading.Tasks.Task<bool> TryCloseAsync(Control content)
+    {
+        if (CanClosePanel != null && !await CanClosePanel(content)) return false;
+        Close(content);
+        return true;
     }
 
     public void Close(Control content)

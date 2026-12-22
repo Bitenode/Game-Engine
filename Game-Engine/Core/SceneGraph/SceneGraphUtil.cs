@@ -9,24 +9,10 @@ namespace Game_Engine.Core;
 
 public static class SceneGraphUtil
 {
-    public static SN.Matrix4x4 AccumulateWorld(GameObject go)
-    {
-        var w = SN.Matrix4x4.Identity;
-        for (var n = go; n != null; n = n.Parent)
-            w = w * TransformUtil.WorldFromTransform(n.Transform);
-        return w;
-    }
+    /// <summary>World matrix of <paramref name="go"/> (cached on its <see cref="Transform"/>).</summary>
+    public static SN.Matrix4x4 AccumulateWorld(GameObject? go) => go?.Transform.LocalToWorldMatrix ?? SN.Matrix4x4.Identity;
 
-    public static void SetPositionWorld(GameObject go, SN.Vector3 pWorld)
-    {
-        SN.Matrix4x4 parentW = SN.Matrix4x4.Identity;
-        for (var p = go.Parent; p != null; p = p.Parent)
-            parentW = parentW * TransformUtil.WorldFromTransform(p.Transform);
-
-        SN.Matrix4x4.Invert(parentW, out var inv);
-        var pLocal = SN.Vector3.Transform(pWorld, inv);
-        go.Transform.Position = new CoreVec3(pLocal.X, pLocal.Y, pLocal.Z);
-    }
+    public static void SetPositionWorld(GameObject go, SN.Vector3 pWorld) => go.Transform.WorldPosition = pWorld;
 
     /// World-space AABB for a subtree. If no mesh, falls back to the object origin.
     public static (SN.Vector3 min, SN.Vector3 max) ComputeWorldAABB(GameObject root)

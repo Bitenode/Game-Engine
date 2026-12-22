@@ -21,6 +21,7 @@ namespace Game_Engine
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "GameEngine", "Logs");
                 FileLogger.Start(logsDir, "editor");
+                FileLogger.FatalCrash += _ => SceneRecovery.TryWriteEmergency("crash");
             }
             catch { }
 
@@ -47,8 +48,9 @@ namespace Game_Engine
                 {
                     return ModelImporter.LoadModelMeshParts(absPath);
                 }
-                catch
+                catch (Exception ex)
                 {
+                    WarnModelImportFailed(absPath, ex);
                     return new List<Mesh>();
                 }
             };
@@ -60,8 +62,9 @@ namespace Game_Engine
                     var list = ModelImporter.LoadModelMeshParts(absPath);
                     return list.Count > 0 ? list[0] : null;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    WarnModelImportFailed(absPath, ex);
                     return null;
                 }
             };
@@ -80,6 +83,17 @@ namespace Game_Engine
                     return null;
                 }
             };
+        }
+
+        static readonly HashSet<string> s_failedModelImports = new(StringComparer.OrdinalIgnoreCase);
+
+        static void WarnModelImportFailed(string absPath, Exception ex)
+        {
+            lock (s_failedModelImports)
+            {
+                if (!s_failedModelImports.Add(absPath ?? "")) return;
+            }
+            Log.Warning($"[Import] Model '{absPath}' could not be loaded for the scene; its mesh stays empty. {ex.GetType().Name}: {ex.Message}");
         }
 
         /// <summary>Depth-first: every <see cref="MeshFilter.Mesh"/> in stable order (matches b09ed5c).</summary>

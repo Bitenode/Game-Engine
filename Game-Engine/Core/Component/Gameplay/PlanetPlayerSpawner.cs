@@ -341,9 +341,7 @@ namespace Game_Engine.Core.Component
                 if (!namedPlayer && !hasCamera) continue;
 
                 FlattenCapsuleCenter(go);
-                var motor = go.AddBehavior<RigidbodyPlayer>();
-                motor.__Awake();
-                motor.__Start();
+                go.AddBehavior<RigidbodyPlayer>();
 
                 float far = 8000f;
                 var nearest = Rigidbody.FindNearestPlanet(
@@ -392,14 +390,7 @@ namespace Game_Engine.Core.Component
         {
             var tool = player.Behaviors.OfType<PlanetTool>().FirstOrDefault();
             if (tool == null)
-            {
                 tool = player.AddBehavior<PlanetTool>();
-                if (SceneService.PlayMode)
-                {
-                    tool.__Awake();
-                    tool.__Start();
-                }
-            }
             if (planet != null)
                 tool.BindPlanet(planet);
         }

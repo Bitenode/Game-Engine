@@ -93,6 +93,18 @@ public static class MeshImportCache
         if (string.IsNullOrWhiteSpace(absModelPath) || !File.Exists(absModelPath))
             return false;
 
+        // Shipped builds carry meshes cooked at build time; prefer those over the machine-local cache.
+        if (CookedAssets.TryGetMeshFile(absModelPath, importFlags, out var cookedPath))
+        {
+            if (TryReadFile(cookedPath, out meshes, out var cookedError))
+            {
+                Debug.WriteLine($"[MeshImportCache] COOKED '{Path.GetFileName(absModelPath)}' ({meshes.Count} part(s))");
+                return true;
+            }
+            Log.Warning($"[MeshImportCache] Cooked mesh for '{Path.GetFileName(absModelPath)}' is unusable ({cookedError}); importing the source.");
+            meshes = new List<Mesh>();
+        }
+
         string cachePath;
         try
         {
@@ -105,6 +117,22 @@ public static class MeshImportCache
             return false;
         }
 
+        if (TryReadFile(cachePath, out meshes, out var error))
+        {
+            Debug.WriteLine($"[MeshImportCache] HIT '{Path.GetFileName(absModelPath)}' ({meshes.Count} part(s))");
+            return true;
+        }
+        Debug.WriteLine($"[MeshImportCache] Corrupt/stale cache for '{Path.GetFileName(absModelPath)}': {error}; regenerating.");
+        TryDeleteCorrupt(cachePath);
+        meshes = new List<Mesh>();
+        return false;
+    }
+
+    /// <summary>Read a <c>.gemc</c> file. Never throws; <paramref name="error"/> says why a file was rejected.</summary>
+    public static bool TryReadFile(string cachePath, out List<Mesh> meshes, out string? error)
+    {
+        meshes = new List<Mesh>();
+        error = null;
         try
         {
             byte[] data = File.ReadAllBytes(cachePath);
@@ -142,16 +170,43 @@ public static class MeshImportCache
                 throw new InvalidDataException("Unexpected trailing bytes in mesh cache.");
 
             meshes = result;
-            Debug.WriteLine($"[MeshImportCache] HIT '{Path.GetFileName(absModelPath)}' ({result.Count} part(s))");
             return true;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[MeshImportCache] Corrupt/stale cache for '{Path.GetFileName(absModelPath)}': {ex.Message}; regenerating.");
-            TryDeleteCorrupt(cachePath);
+            error = ex.Message;
             meshes = new List<Mesh>();
             return false;
         }
+    }
+
+    /// <summary>Serialize mesh parts in the cache format, or null when they cannot be cached (several skeletons).</summary>
+    public static byte[]? Serialize(IReadOnlyList<Mesh> meshes)
+    {
+        if (meshes == null || meshes.Count == 0) return null;
+        Skeleton? sharedSkeleton = null;
+        for (int i = 0; i < meshes.Count; i++)
+        {
+            var sk = meshes[i]?.Skeleton;
+            if (sk == null) continue;
+            if (sharedSkeleton == null) sharedSkeleton = sk;
+            else if (!ReferenceEquals(sharedSkeleton, sk)) return null;
+        }
+
+        using var ms = new MemoryStream(64 * 1024);
+        using (var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+        {
+            bw.Write(Magic);
+            bw.Write(FormatVersion);
+            bw.Write((byte)(sharedSkeleton != null ? 1 : 0));
+            if (sharedSkeleton != null)
+                WriteSkeleton(bw, sharedSkeleton);
+            bw.Write(meshes.Count);
+            for (int i = 0; i < meshes.Count; i++)
+                WriteMesh(bw, meshes[i], sharedSkeleton);
+            bw.Flush();
+        }
+        return ms.ToArray();
     }
 
     /// <summary>
@@ -165,40 +220,13 @@ public static class MeshImportCache
 
         try
         {
-            // Collect optional shared skeleton (all skinned meshes from one ModelImporter run share one Skeleton).
-            Skeleton? sharedSkeleton = null;
-            for (int i = 0; i < meshes.Count; i++)
-            {
-                var sk = meshes[i]?.Skeleton;
-                if (sk != null)
-                {
-                    if (sharedSkeleton == null)
-                        sharedSkeleton = sk;
-                    else if (!ReferenceEquals(sharedSkeleton, sk))
-                        return; // Unexpected multi-skeleton model: skip caching rather than risk mismatch.
-                }
-            }
-
-            using var ms = new MemoryStream(64 * 1024);
-            using (var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
-            {
-                bw.Write(Magic);
-                bw.Write(FormatVersion);
-                bw.Write((byte)(sharedSkeleton != null ? 1 : 0));
-
-                if (sharedSkeleton != null)
-                    WriteSkeleton(bw, sharedSkeleton);
-
-                bw.Write(meshes.Count);
-                for (int i = 0; i < meshes.Count; i++)
-                    WriteMesh(bw, meshes[i], sharedSkeleton);
-
-                bw.Flush();
-            }
+            // All skinned meshes from one ModelImporter run share one Skeleton; anything else is not cached.
+            var bytes = Serialize(meshes);
+            if (bytes == null) return;
 
             string cachePath = GetCacheFilePath(absModelPath, importFlags);
-            AtomicFile.WriteAllBytesAtomic(cachePath, ms.ToArray(), keepBackup: false);
-            Debug.WriteLine($"[MeshImportCache] SAVED '{Path.GetFileName(absModelPath)}' ({meshes.Count} part(s), {ms.Length / 1024.0:F1} KB)");
+            AtomicFile.WriteAllBytesAtomic(cachePath, bytes, keepBackup: false);
+            Debug.WriteLine($"[MeshImportCache] SAVED '{Path.GetFileName(absModelPath)}' ({meshes.Count} part(s), {bytes.Length / 1024.0:F1} KB)");
         }
         catch (Exception ex)
         {

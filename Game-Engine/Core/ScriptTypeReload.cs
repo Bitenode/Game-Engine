@@ -27,6 +27,8 @@ public static class ScriptTypeReload
             s_playerScripts.Add(asm);
     }
 
+    public static IReadOnlyList<Assembly> PlayerScriptAssemblies => s_playerScripts;
+
     public static Type? FindPlayerScriptType(string fullName)
     {
         foreach (var asm in s_playerScripts)
@@ -120,6 +122,7 @@ public static class ScriptTypeReload
     /// </summary>
     public static void EnsureLatestLoaded()
     {
+        if (ProjectTrust.IsRestricted) return;
         var path = NewestEditorScriptsPath();
         if (string.IsNullOrWhiteSpace(path)) return;
         var want = Path.GetFileNameWithoutExtension(path);
@@ -220,6 +223,7 @@ public static class ScriptTypeReload
                 if (TryMigrate(go, ref b, forceNewInstance)) n++;
             }
         }
+        n += SceneSerialization.RebindMissingBehaviors(roots);
         if (n > 0)
             Log.Info($"Script types remapped ({n}) — using the latest EditorScripts.");
         return n;

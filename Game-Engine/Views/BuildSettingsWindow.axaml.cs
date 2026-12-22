@@ -304,6 +304,14 @@ namespace Game_Engine.Views
 
                 if (root.TryGetProperty("dedicatedServer", out var dedicated))
                     DedicatedServerCheck.IsChecked = dedicated.GetBoolean();
+                if (root.TryGetProperty("icon", out var icon) && icon.ValueKind == JsonValueKind.String)
+                    IconPathBox.Text = icon.GetString() ?? "";
+                if (root.TryGetProperty("cookAssets", out var cook) && cook.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    CookAssetsCheck.IsChecked = cook.GetBoolean();
+                if (root.TryGetProperty("failOnErrors", out var failOn) && failOn.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    FailOnErrorsCheck.IsChecked = failOn.GetBoolean();
+                if (root.TryGetProperty("signCertificate", out var cert) && cert.ValueKind == JsonValueKind.String)
+                    SignCertBox.Text = cert.GetString() ?? "";
 
                 // ── Xbox Game Config / Live ──
                 if (root.TryGetProperty("gdkScid", out var scid))
@@ -405,7 +413,11 @@ namespace Game_Engine.Views
                     gcLogo44           = info.GcLogo44,
                     gcDeviceFamily     = info.GcDeviceFamily,
                     gcRemoteMachine    = info.GcRemoteMachine,
-                    dedicatedServer    = DedicatedServerCheck.IsChecked == true,
+                    dedicatedServer    = info.DedicatedServer,
+                    icon               = info.IconPath,
+                    cookAssets         = info.CookAssets,
+                    failOnErrors       = info.FailOnErrors,
+                    signCertificate    = info.SignCertificate,
                     builtUtc           = DateTime.UtcNow
                 }, new JsonSerializerOptions { WriteIndented = true });
 
@@ -737,11 +749,44 @@ namespace Game_Engine.Views
                     GcLogo150          = GcLogo150Box.Text ?? "",
                     GcLogo44           = GcLogo44Box.Text ?? "",
                     GcDeviceFamily     = (GcDeviceFamilyBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "PC",
-                    GcRemoteMachine    = GcRemoteMachineBox.Text ?? ""
+                    GcRemoteMachine    = GcRemoteMachineBox.Text ?? "",
+                    IconPath           = IconPathBox.Text ?? "",
+                    SignCertificate    = SignCertBox.Text ?? "",
+                    CookAssets         = CookAssetsCheck.IsChecked == true,
+                    FailOnErrors       = FailOnErrorsCheck.IsChecked == true,
+                    DedicatedServer    = DedicatedServerCheck.IsChecked == true
                 };
 
                 var progress = new Progress<(int Percent, string Message)>(p =>
                     ReportBuildProgress(p.Percent, p.Message));
+
+                // ── Validate before anything is written ──
+                ReportBuildProgress(2, "Validating project...");
+                var (issues, collected) = await Task.Run(() =>
+                {
+                    var c = Directory.Exists(proj.AssetsPath) ? BuildAssetCollector.Collect(proj, scenePaths) : null;
+                    return (ProjectValidator.ValidateForBuild(proj, scenePaths, c), c);
+                });
+                buildInfo.Collected = collected;
+                int errorCount = issues.Count(i => i.Severity == ProjectValidator.Severity.Error);
+                int warningCount = issues.Count - errorCount;
+                foreach (var issue in issues)
+                {
+                    if (issue.Severity == ProjectValidator.Severity.Error) Log.Error("[Build] " + issue);
+                    else Log.Warning("[Build] " + issue);
+                }
+                if (issues.Count > 0)
+                    Log.Info($"[Build] Validation: {errorCount} error(s), {warningCount} warning(s).");
+                if (errorCount > 0 && buildInfo.FailOnErrors)
+                {
+                    BuildProgress.Value = 0;
+                    BuildProgressPercent.Text = "0%";
+                    StatusText.Text = $"Build stopped: {errorCount} validation error(s), {warningCount} warning(s). See the Console.";
+                    await ShowValidationSummaryAsync(issues, stopped: true);
+                    return;
+                }
+                if (issues.Count > 0)
+                    _ = ShowValidationSummaryAsync(issues, stopped: false);
 
                 string? exePath = null;
                 await Task.Run(() => exePath = PerformBuild(proj, outDir, scenePaths, buildInfo, progress));
@@ -835,12 +880,56 @@ namespace Game_Engine.Views
                 BuildProgress.Value = 0;
                 BuildProgressPercent.Text = "0%";
                 StatusText.Text = $"Build failed: {ex.Message}";
-                Log.Warning($"[Build] Build failed: {ex.Message}");
+                Log.Error($"[Build] Build failed: {ex.Message}");
             }
+            finally
+            {
+                BtnBuild.IsEnabled = true;
+                BtnBuildAndRun.IsEnabled = true;
+            }
+        }
 
-            // Unlock UI
-            BtnBuild.IsEnabled = true;
-            BtnBuildAndRun.IsEnabled = true;
+        /// <summary>Validation result list. Modal when the build was stopped, a plain window otherwise.</summary>
+        private async Task ShowValidationSummaryAsync(List<ProjectValidator.Issue> issues, bool stopped)
+        {
+            int errors = issues.Count(i => i.Severity == ProjectValidator.Severity.Error);
+            int warnings = issues.Count - errors;
+            var header = stopped
+                ? $"The build was stopped: {errors} error(s), {warnings} warning(s). Fix the errors, or untick \"Fail build on validation errors\" to build anyway."
+                : $"Build validation: {errors} error(s), {warnings} warning(s). The build continued.";
+            var list = new StackPanel { Spacing = 4 };
+            foreach (var issue in issues.OrderByDescending(i => i.Severity))
+            {
+                list.Children.Add(new TextBlock
+                {
+                    Text = issue.ToString(),
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    Foreground = issue.Severity == ProjectValidator.Severity.Error
+                        ? Avalonia.Media.Brushes.OrangeRed
+                        : Avalonia.Media.Brushes.Goldenrod
+                });
+            }
+            var close = new Button { Content = "Close", MinWidth = 90, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
+            var dlg = new Window
+            {
+                Title = stopped ? "Build Stopped" : "Build Validation",
+                Width = 640,
+                Height = 420,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Content = new DockPanel
+                {
+                    Margin = new Avalonia.Thickness(14),
+                    Children =
+                    {
+                        new TextBlock { Text = header, TextWrapping = Avalonia.Media.TextWrapping.Wrap, Margin = new Avalonia.Thickness(0, 0, 0, 10), [DockPanel.DockProperty] = Dock.Top },
+                        new Border { [DockPanel.DockProperty] = Dock.Bottom, Child = close, Margin = new Avalonia.Thickness(0, 10, 0, 0) },
+                        new ScrollViewer { Content = list }
+                    }
+                }
+            };
+            close.Click += (_, __) => dlg.Close();
+            if (stopped) await dlg.ShowDialog(this);
+            else dlg.Show(this);
         }
 
         /// <summary>Update the determinate progress bar and status line (UI thread).</summary>
@@ -876,6 +965,9 @@ namespace Game_Engine.Views
         private struct BuildInfo
         {
             public string ProductName, Company, Version;
+            public string IconPath, SignCertificate;
+            public bool CookAssets, FailOnErrors, DedicatedServer;
+            public BuildAssetCollector.Result? Collected;
             public string Platform, Architecture, Configuration, Compression;
             public int Width, Height;
             public bool Fullscreen;
@@ -916,7 +1008,9 @@ namespace Game_Engine.Views
                 "Xbox"           => "net9.0-windows10.0.19041.0",
                 "Xbox GDK"       => "net9.0-windows10.0.19041.0",
                 "Android"        => "net9.0-android35.0",
-                _                => "net9.0"
+                "macOS"          => "net9.0",
+                "Linux"          => "net9.0",
+                _                => "net9.0-windows"   // Windows (unpackaged): NAudio output needs a Windows TFM
             };
 
         /// <summary>
@@ -1013,51 +1107,337 @@ namespace Game_Engine.Views
             var tfm = GetTargetFramework(info.Platform);
             var dataDir = Path.Combine(publishDir, "Data");
             Directory.CreateDirectory(dataDir);
+            BuildContentStager.CleanStaleOutputs(dataDir);
 
             // ── Step 1: Compile user scripts ──
             Report(progress, 5, "Compiling user scripts...");
-            Log.Info("[Build] Step 1/5: Compiling user scripts...");
+            Log.Info("[Build] Step 1/6: Compiling user scripts...");
             CompilePlayerScripts(dataDir, info.Configuration == "Release");
 
             // ── Step 2: dotnet publish Engine.Player (often the longest step) ──
             Report(progress, 15, $"Publishing Engine.Player ({tfm}, {rid})...");
-            Log.Info($"[Build] Step 2/5: Publishing Engine.Player ({tfm}, {rid}, {info.Configuration})...");
+            Log.Info($"[Build] Step 2/6: Publishing Engine.Player ({tfm}, {rid}, {info.Configuration})...");
             var playerCsproj = FindPlayerCsproj();
             RunDotnetPublish(playerCsproj,
-                $"publish \"{playerCsproj}\" -c {info.Configuration} -f {tfm} -r {rid} --self-contained --force -o \"{publishDir}\"");
+                $"publish \"{playerCsproj}\" -c {info.Configuration} -f {tfm} -r {rid} --self-contained --force -o \"{publishDir}\""
+                + PublishMetadataArgs(proj, info, rid));
+
+            // Scripts were compiled against the editor assembly; make sure they also bind against the player's.
+            VerifyScriptsAgainstPlayer(Path.Combine(publishDir, "Engine.Player.dll"), authoritative: true);
 
             // ── Step 3: Package only assets referenced by scenes in this build ──
-            Report(progress, 65, "Collecting assets used by build scenes...");
-            Log.Info("[Build] Step 3/5: Packaging scene-referenced assets into Assets.dll...");
-            if (Directory.Exists(proj.AssetsPath))
-            {
-                var referenced = BuildAssetCollector.CollectForScenes(proj, scenePaths);
-                var dllPath = Path.Combine(dataDir, "Assets.dll");
-                if (File.Exists(dllPath)) File.Delete(dllPath);
-                if (referenced.Count == 0)
-                {
-                    Log.Info("[Build] No external asset files referenced by build scenes — skipping Assets.dll.");
-                }
-                else
-                {
-                    CreateAssetPak(proj.AssetsPath, dllPath, referenced, info.Compression, progress, 65, 82);
-                    Log.Info($"[Build] Assets.dll created ({new FileInfo(dllPath).Length / 1024.0 / 1024.0:F1} MB) from {referenced.Count} scene-referenced file(s).");
-                }
-            }
+            Report(progress, 60, "Collecting assets used by build scenes...");
+            Log.Info("[Build] Step 3/6: Copying scene-referenced assets to Data/Assets...");
+            var collected = info.Collected;
+            if (collected == null && Directory.Exists(proj.AssetsPath))
+                collected = BuildAssetCollector.Collect(proj, scenePaths);
+            if (collected != null)
+                LogAssetReport(collected, Path.Combine(outDir, "BuildAssetsReport.txt"));
+            StageDesktopAssets(proj, dataDir, collected, info, progress);
 
-            Report(progress, 80, "Copying scenes and input bindings...");
-            Log.Info("[Build] Step 4/5: Copying scenes...");
-            CopyBuildScenes(dataDir, scenePaths);
+            Report(progress, 80, "Staging scenes and input bindings...");
+            Log.Info("[Build] Step 4/6: Staging scenes...");
+            BuildContentStager.StageScenes(scenePaths, dataDir, collected?.PathRemap ?? new Dictionary<string, string>());
             CopyInputBindings(proj, dataDir);
 
-            Report(progress, 90, "Writing build manifest...");
-            Log.Info("[Build] Step 5/5: Writing build manifest...");
+            if (info.CookAssets && collected != null)
+            {
+                Report(progress, 84, "Cooking meshes...");
+                Log.Info("[Build] Step 5/6: Cooking meshes...");
+                CookMeshes(proj, dataDir, collected, progress);
+            }
+
+            Report(progress, 92, "Writing build manifest...");
+            Log.Info("[Build] Step 6/6: Writing build manifest...");
             var sceneOrder = WriteDataManifest(dataDir, scenePaths, info);
             SaveBuildSettings(info, sceneOrder);
 
-            string exeName = rid.StartsWith("win") ? "Engine.Player.exe" : "Engine.Player";
-            var exePath = Path.Combine(publishDir, exeName);
-            return File.Exists(exePath) ? exePath : null;
+            var exePath = FinalizeExecutable(publishDir, rid, info);
+            return exePath != null && File.Exists(exePath) ? exePath : null;
+        }
+
+        /// <summary>Product metadata, version and icon for the published player (MSBuild global properties).</summary>
+        private static string PublishMetadataArgs(Project proj, BuildInfo info, string rid)
+        {
+            static string Esc(string v) => v.Replace("\"", "").Replace(";", "%3B").Replace(",", "%2C").Trim();
+            var sb = new System.Text.StringBuilder();
+            var informational = string.IsNullOrWhiteSpace(info.Version) ? "1.0.0" : info.Version.Trim();
+            var numeric = NumericVersion(informational);
+            sb.Append($" -p:Version={numeric} -p:AssemblyVersion={numeric}.0 -p:FileVersion={numeric}.0");
+            sb.Append($" \"-p:InformationalVersion={Esc(informational)}\"");
+            if (!string.IsNullOrWhiteSpace(info.ProductName))
+                sb.Append($" \"-p:Product={Esc(info.ProductName)}\" \"-p:AssemblyTitle={Esc(info.ProductName)}\"");
+            if (!string.IsNullOrWhiteSpace(info.Company))
+                sb.Append($" \"-p:Company={Esc(info.Company)}\"");
+            var icon = ResolveIcon(proj, info.IconPath);
+            if (icon != null && rid.StartsWith("win", StringComparison.OrdinalIgnoreCase))
+                sb.Append($" \"-p:ApplicationIcon={icon}\"");
+            return sb.ToString();
+        }
+
+        /// <summary>First three numeric components of a version string ("1.2-beta" → "1.2.0").</summary>
+        internal static string NumericVersion(string version)
+        {
+            var parts = new List<int>();
+            foreach (var piece in version.Split('.'))
+            {
+                var digits = new string(piece.TakeWhile(char.IsDigit).ToArray());
+                if (digits.Length == 0 || !int.TryParse(digits, out var n)) break;
+                parts.Add(Math.Clamp(n, 0, 65534));
+                if (parts.Count == 3) break;
+            }
+            while (parts.Count < 3) parts.Add(0);
+            if (parts.All(p => p == 0)) parts[0] = 1;
+            return string.Join(".", parts);
+        }
+
+        private static string? ResolveIcon(Project proj, string? iconPath)
+        {
+            if (string.IsNullOrWhiteSpace(iconPath)) return null;
+            var full = Path.IsPathRooted(iconPath) ? iconPath : Path.Combine(proj.RootPath, iconPath);
+            if (!File.Exists(full) || !full.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+            {
+                _copyWarnings++;
+                Log.Warning($"[Build] Icon '{iconPath}' is not an existing .ico file; the default icon is used.");
+                return null;
+            }
+            return Path.GetFullPath(full);
+        }
+
+        /// <summary>
+        /// Rename the published Engine.Player executable to the product name and sign it when a certificate
+        /// is configured. Returns the executable path.
+        /// </summary>
+        private static string? FinalizeExecutable(string publishDir, string rid, BuildInfo info)
+        {
+            bool windows = rid.StartsWith("win", StringComparison.OrdinalIgnoreCase);
+            string ext = windows ? ".exe" : "";
+            var original = Path.Combine(publishDir, "Engine.Player" + ext);
+            if (!File.Exists(original))
+            {
+                // A previous build already renamed it and publish produced nothing new: keep whatever is there.
+                return null;
+            }
+            var name = GameIdentity.SanitizeExecutableName(info.ProductName, "Engine.Player");
+            var target = Path.Combine(publishDir, name + ext);
+            if (!string.Equals(target, original, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    if (File.Exists(target)) { MakeWritable(target); File.Delete(target); }
+                    File.Move(original, target);
+                    Log.Info($"[Build] Executable: {Path.GetFileName(target)}");
+                }
+                catch (Exception ex)
+                {
+                    _copyWarnings++;
+                    Log.Warning($"[Build] Could not rename the executable to '{Path.GetFileName(target)}': {ex.Message}");
+                    target = original;
+                }
+            }
+            if (windows && !string.IsNullOrWhiteSpace(info.SignCertificate))
+                TrySign(target, info.SignCertificate.Trim());
+            return target;
+        }
+
+        /// <summary>signtool sign (SHA-256, RFC 3161 timestamp). Failures are build warnings, not errors.</summary>
+        private static void TrySign(string file, string certificate)
+        {
+            var signtool = FindSignTool();
+            if (signtool == null)
+            {
+                _copyWarnings++;
+                Log.Warning("[Build] Code signing skipped: signtool.exe was not found (install the Windows SDK).");
+                return;
+            }
+            string certArgs;
+            if (File.Exists(certificate))
+            {
+                var pwd = Environment.GetEnvironmentVariable("GE_SIGN_PASSWORD");
+                certArgs = $"/f \"{certificate}\"" + (string.IsNullOrEmpty(pwd) ? "" : $" /p \"{pwd}\"");
+            }
+            else
+            {
+                certArgs = $"/sha1 {certificate.Replace(" ", "")}";
+            }
+            var psi = new ProcessStartInfo
+            {
+                FileName = signtool,
+                Arguments = $"sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 {certArgs} \"{file}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            try
+            {
+                using var proc = Process.Start(psi)!;
+                var output = proc.StandardOutput.ReadToEnd() + proc.StandardError.ReadToEnd();
+                proc.WaitForExit();
+                if (proc.ExitCode == 0) Log.Info($"[Build] Signed {Path.GetFileName(file)}.");
+                else
+                {
+                    _copyWarnings++;
+                    Log.Warning($"[Build] Code signing failed (exit {proc.ExitCode}): {output.Trim()}");
+                }
+            }
+            catch (Exception ex)
+            {
+                _copyWarnings++;
+                Log.Warning("[Build] Code signing failed: " + ex.Message);
+            }
+        }
+
+        private static string? FindSignTool()
+        {
+            foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+            {
+                try
+                {
+                    var p = Path.Combine(dir.Trim(), "signtool.exe");
+                    if (File.Exists(p)) return p;
+                }
+                catch { }
+            }
+            var kits = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Windows Kits", "10", "bin");
+            if (!Directory.Exists(kits)) return null;
+            return Directory.EnumerateDirectories(kits)
+                .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
+                .Select(d => Path.Combine(d, "x64", "signtool.exe"))
+                .FirstOrDefault(File.Exists);
+        }
+
+        /// <summary>Compile-check the player scripts against the player's engine assembly (see <see cref="ScriptCompiler.VerifyAgainstPlayerAssembly"/>).</summary>
+        /// <param name="authoritative">
+        /// True when <paramref name="playerAssembly"/> was just published by this build (failures stop the build).
+        /// A locally built player may be older than the engine sources, so its failures are only warnings.
+        /// </param>
+        private static void VerifyScriptsAgainstPlayer(string? playerAssembly, bool authoritative = false)
+        {
+            var roots = ScriptCompiler.GetProjectScriptRoots().ToList();
+            if (roots.Count == 0) return;
+            if (string.IsNullOrEmpty(playerAssembly) || !File.Exists(playerAssembly))
+            {
+                Log.Info("[Build] Player API check skipped: no Engine.Player.dll to check against for this target.");
+                return;
+            }
+            var check = ScriptCompiler.VerifyAgainstPlayerAssembly(roots, playerAssembly);
+            if (check.Success)
+            {
+                Log.Info("[Build] Player API check passed.");
+                return;
+            }
+            var message = "Scripts use editor-only engine API that does not exist in the game player. "
+                          + "Move that code into an editor extension or wrap it in #if !PLAYER:\n" + check.ErrorText;
+            if (authoritative) throw new Exception(message);
+            _copyWarnings++;
+            Log.Warning($"[Build] {message}\n(Checked against {playerAssembly}; rebuild Engine.Player if it is out of date.)");
+        }
+
+        /// <summary>Engine.Player.dll from a local build of the player project, for targets that do not publish it.</summary>
+        private static string? FindBuiltPlayerAssembly()
+        {
+            try
+            {
+                var csproj = FindPlayerCsproj();
+                var bin = Path.Combine(Path.GetDirectoryName(csproj)!, "bin");
+                if (!Directory.Exists(bin)) return null;
+                return Directory.EnumerateFiles(bin, "Engine.Player.dll", SearchOption.AllDirectories)
+                    .Where(p => p.Replace('\\', '/').Contains("/net9.0/", StringComparison.OrdinalIgnoreCase) || p.Contains("net9.0" + Path.DirectorySeparatorChar))
+                    .OrderByDescending(File.GetLastWriteTimeUtc)
+                    .FirstOrDefault();
+            }
+            catch { return null; }
+        }
+
+        /// <summary>Assets.dll from the collected files, files from outside the project and (optionally) cooked textures.</summary>
+        private void PackAssets(Project proj, string dataDir, BuildAssetCollector.Result? collected, BuildInfo info,
+            IProgress<(int Percent, string Message)>? progress, bool cookTextures, int progressMin = 60, int progressMax = 80)
+        {
+            var dllPath = Path.Combine(dataDir, "Assets.dll");
+            if (File.Exists(dllPath)) { MakeWritable(dllPath); File.Delete(dllPath); }
+            if (collected == null) return;
+
+            var entries = BuildContentStager.PakEntries(collected, proj.AssetsPath);
+            if (cookTextures)
+            {
+                Report(progress, progressMin, "Compressing textures...");
+                var existing = new HashSet<string>(entries.Select(e => e.Entry), StringComparer.OrdinalIgnoreCase);
+                var cacheRoot = Path.Combine(proj.RootPath, "Library", "Cooked", "Textures");
+                var cooked = BuildContentStager.CookTextures(collected, proj.AssetsPath, cacheRoot, existing,
+                    m => Report(progress, progressMin, m));
+                entries.AddRange(cooked);
+                if (cooked.Count > 0)
+                    Log.Info($"[Build] {cooked.Count} compressed texture(s) added to Assets.dll.");
+            }
+
+            if (entries.Count == 0)
+            {
+                Log.Info("[Build] No asset files referenced by build scenes — skipping Assets.dll.");
+                return;
+            }
+            CreateAssetPak(dllPath, entries, info.Compression, progress, progressMin, progressMax);
+            Log.Info($"[Build] Assets.dll created ({new FileInfo(dllPath).Length / 1024.0 / 1024.0:F1} MB) from {entries.Count} file(s)"
+                     + (collected.External.Count > 0 ? $", {collected.External.Count} from outside the project." : "."));
+        }
+
+        private static void LogAssetReport(BuildAssetCollector.Result collected, string reportPath)
+        {
+            try
+            {
+                var groups = BuildAssetCollector.WriteReport(collected, reportPath);
+                Log.Info($"[Build] Asset report (why each file ships): {reportPath}");
+                foreach (var g in groups.Take(8))
+                    Log.Info($"[Build]   {FormatBytes(g.Bytes),10}  {g.Files,5} file(s)  {g.Reason}");
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Build] Could not write the asset report: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Desktop builds ship assets as loose files under <c>Data/Assets</c>, so the player starts without
+        /// unpacking anything. With cooking on, material images that have a compressed <c>.dds</c> ship only the <c>.dds</c>.
+        /// </summary>
+        private void StageDesktopAssets(Project proj, string dataDir, BuildAssetCollector.Result? collected, BuildInfo info,
+            IProgress<(int Percent, string Message)>? progress)
+        {
+            var pakPath = Path.Combine(dataDir, "Assets.dll");
+            if (File.Exists(pakPath)) { MakeWritable(pakPath); File.Delete(pakPath); }
+            if (collected == null) return;
+
+            var entries = BuildContentStager.PakEntries(collected, proj.AssetsPath);
+            if (info.CookAssets)
+            {
+                Report(progress, 60, "Compressing textures...");
+                var existing = new HashSet<string>(entries.Select(e => e.Entry), StringComparer.OrdinalIgnoreCase);
+                var cacheRoot = Path.Combine(proj.RootPath, "Library", "Cooked", "Textures");
+                var cooked = BuildContentStager.CookTextures(collected, proj.AssetsPath, cacheRoot, existing,
+                    m => Report(progress, 60, m));
+                entries = BuildContentStager.DropSourcesReplacedByDds(entries, cooked, collected, out int dropped);
+                if (cooked.Count > 0)
+                    Log.Info($"[Build] {cooked.Count} compressed texture(s) staged; {dropped} source image(s) replaced by their .dds.");
+            }
+
+            var lastReportUtc = DateTime.MinValue;
+            long copied = BuildContentStager.StageLooseAssets(entries, dataDir, (i, count, done, total) =>
+            {
+                var now = DateTime.UtcNow;
+                if (i != count && (now - lastReportUtc).TotalMilliseconds < 250) return;
+                lastReportUtc = now;
+                int pct = 62 + (int)(16.0 * done / Math.Max(1, total));
+                Report(progress, Math.Min(78, pct), $"Copying assets ({i}/{count}, {FormatBytes(done)} / {FormatBytes(total)})...");
+            });
+            Log.Info($"[Build] Data/Assets staged: {entries.Count} file(s), {FormatBytes(copied)} copied (unchanged files skipped)"
+                     + (collected.External.Count > 0 ? $", {collected.External.Count} from outside the project." : "."));
+        }
+
+        private static void CookMeshes(Project proj, string dataDir, BuildAssetCollector.Result collected, IProgress<(int Percent, string Message)>? progress)
+        {
+            var summary = BuildContentStager.CookMeshes(collected.Files, proj.RootPath, dataDir, m => Report(progress, 86, m));
+            if (summary.Meshes > 0 || summary.MeshesFailed > 0)
+                Log.Info($"[Build] Cooked {summary.Meshes} mesh(es)" + (summary.MeshesFailed > 0 ? $", {summary.MeshesFailed} left for the player to import." : "."));
         }
 
         /// <summary>
@@ -1077,14 +1457,18 @@ namespace Game_Engine.Views
             var dataDir = Path.Combine(outDir, "Data");
             Directory.CreateDirectory(dataDir);
 
+            BuildContentStager.CleanStaleOutputs(dataDir);
             Report(progress, 5, "Compiling user scripts (Xbox UWP)...");
             CompilePlayerScripts(dataDir, info.Configuration == "Release");
+            VerifyScriptsAgainstPlayer(FindBuiltPlayerAssembly());
 
             // Assets named by the scenes, by the project's scripts and by the data files those load,
             // plus the scenes themselves with absolute paths rewritten for the package.
             Report(progress, 20, "Staging assets and scenes (Xbox UWP)...");
             var staged = XboxContentStager.Stage(proj, scenePaths, dataDir,
-                message => Report(progress, 35, message));
+                message => Report(progress, 35, message), info.Collected);
+            if (info.CookAssets && info.Collected != null)
+                CookMeshes(proj, dataDir, info.Collected, progress);
             Log.Info($"[Build] Xbox content: {staged.ProjectFiles} project file(s), {staged.ExternalFiles} external, "
                      + $"{staged.TexturesBaked} texture(s) compressed, {staged.StaleFilesRemoved} stale file(s) removed.");
             _copyWarnings += staged.Unresolved.Count + staged.Undecodable.Count;
@@ -1180,21 +1564,22 @@ namespace Game_Engine.Views
             var dataDir = Path.Combine(outDir, "Data");
             Directory.CreateDirectory(dataDir);
 
+            BuildContentStager.CleanStaleOutputs(dataDir);
+
             Report(progress, 5, "Compiling user scripts (Xbox GDK)...");
             CompilePlayerScripts(dataDir, info.Configuration == "Release");
+            VerifyScriptsAgainstPlayer(FindBuiltPlayerAssembly());
 
             Report(progress, 15, "Collecting scene-referenced assets (Xbox GDK)...");
-            if (Directory.Exists(proj.AssetsPath))
-            {
-                var referenced = BuildAssetCollector.CollectForScenes(proj, scenePaths);
-                var dllPath = Path.Combine(dataDir, "Assets.dll");
-                if (File.Exists(dllPath)) File.Delete(dllPath);
-                if (referenced.Count > 0)
-                    CreateAssetPak(proj.AssetsPath, dllPath, referenced, info.Compression, progress, 15, 35);
-            }
+            var collected = info.Collected;
+            if (collected == null && Directory.Exists(proj.AssetsPath))
+                collected = BuildAssetCollector.Collect(proj, scenePaths);
+            PackAssets(proj, dataDir, collected, info, progress, cookTextures: info.CookAssets, 15, 35);
 
-            CopyBuildScenes(dataDir, scenePaths);
+            BuildContentStager.StageScenes(scenePaths, dataDir, collected?.PathRemap ?? new Dictionary<string, string>());
             CopyInputBindings(proj, dataDir);
+            if (info.CookAssets && collected != null)
+                CookMeshes(proj, dataDir, collected, progress);
             var sceneOrder = WriteDataManifest(dataDir, scenePaths, info);
             SaveBuildSettings(info, sceneOrder);
 
@@ -1242,27 +1627,20 @@ namespace Game_Engine.Views
                 Report(progress, 5, "Compiling user scripts (Android)...");
                 Log.Info("[Build] Step 1/5: Compiling user scripts (Android)...");
                 CompilePlayerScripts(dataDir, info.Configuration == "Release");
+                VerifyScriptsAgainstPlayer(FindBuiltPlayerAssembly());
 
                 Report(progress, 20, "Collecting assets used by build scenes (Android)...");
                 Log.Info("[Build] Step 2/5: Packaging scene-referenced assets and scenes (Android)...");
-                if (Directory.Exists(proj.AssetsPath))
-                {
-                    var referenced = BuildAssetCollector.CollectForScenes(proj, scenePaths);
-                    var dllPath = Path.Combine(dataDir, "Assets.dll");
-                    if (File.Exists(dllPath)) File.Delete(dllPath);
-                    if (referenced.Count == 0)
-                    {
-                        Log.Info("[Build] No external asset files referenced by build scenes — skipping Assets.dll.");
-                    }
-                    else
-                    {
-                        CreateAssetPak(proj.AssetsPath, dllPath, referenced, info.Compression, progress, 20, 40);
-                        Log.Info($"[Build] Assets.dll created ({new FileInfo(dllPath).Length / 1024.0 / 1024.0:F1} MB) from {referenced.Count} scene-referenced file(s).");
-                    }
-                }
+                var collected = info.Collected;
+                if (collected == null && Directory.Exists(proj.AssetsPath))
+                    collected = BuildAssetCollector.Collect(proj, scenePaths);
+                // Desktop BC formats are not what mobile GPUs sample: Android keeps the source images.
+                PackAssets(proj, dataDir, collected, info, progress, cookTextures: false, 20, 40);
 
-                CopyBuildScenes(dataDir, scenePaths);
+                BuildContentStager.StageScenes(scenePaths, dataDir, collected?.PathRemap ?? new Dictionary<string, string>());
                 CopyInputBindings(proj, dataDir);
+                if (info.CookAssets && collected != null)
+                    CookMeshes(proj, dataDir, collected, progress);
 
                 Report(progress, 35, "Writing build manifest and Data.zip...");
                 var sceneOrder = WriteDataManifest(dataDir, scenePaths, info);
@@ -1316,30 +1694,6 @@ namespace Game_Engine.Views
                 Log.Info("[Build] No user scripts found — skipping script compilation.");
         }
 
-        private void CopyBuildScenes(string dataDir, List<string> scenePaths)
-        {
-            var scenesOutDir = Path.Combine(dataDir, "Scenes");
-            Directory.CreateDirectory(scenesOutDir);
-            for (int i = 0; i < scenePaths.Count; i++)
-            {
-                var src = scenePaths[i];
-                if (!File.Exists(src)) continue;
-                var dest = Path.Combine(scenesOutDir, Path.GetFileName(src));
-                try
-                {
-                    MakeWritable(dest);
-                    using var srcStream = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    using var dstStream = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None);
-                    srcStream.CopyTo(dstStream);
-                }
-                catch (Exception ex)
-                {
-                    _copyWarnings++;
-                    Log.Warning($"[Build] Could not copy scene '{Path.GetFileName(src)}': {ex.Message}");
-                }
-            }
-        }
-
         static void CopyInputBindings(Project proj, string dataDir)
         {
             var srcDir = Path.Combine(proj.RootPath, "ProjectSettings");
@@ -1361,7 +1715,7 @@ namespace Game_Engine.Views
                 Log.Info("[Build] Copied rendering.json");
             }
 
-            foreach (var extra in new[] { "physics.layers.json", "audio.mixer.json" })
+            foreach (var extra in new[] { "physics.layers.json", "physics.json", "audio.mixer.json" })
             {
                 var src = Path.Combine(srcDir, extra);
                 if (!File.Exists(src)) continue;
@@ -1391,7 +1745,9 @@ namespace Game_Engine.Views
                     fullscreen = info.Fullscreen
                 },
                 compression = info.Compression,
-                builtUtc    = DateTime.UtcNow
+                builtUtc    = DateTime.UtcNow,
+                // Written last: the player refuses to load GameScripts.dll / Assets.dll that do not match.
+                hashes      = BuildContentStager.ComputeHashes(dataDir)
             }, new JsonSerializerOptions { WriteIndented = true });
 
             File.WriteAllText(Path.Combine(dataDir, "build.json"), manifest);
@@ -1446,40 +1802,34 @@ namespace Game_Engine.Views
         private static int _copyWarnings;
 
         /// <summary>
-        /// Create a ZIP archive (Assets.dll) from the given asset files only
-        /// (typically scene-referenced). Paths are stored relative to the Assets root.
+        /// Create a ZIP archive (Assets.dll) from (source file, entry path under Assets) pairs.
+        /// Entries are written in order, so a cooked <c>.dds</c> appended after its image is never older than it.
         /// </summary>
         private void CreateAssetPak(
-            string assetsDir,
             string pakPath,
-            IReadOnlyList<string> filesToPack,
+            IReadOnlyList<(string Source, string Entry)> entries,
             string compression,
             IProgress<(int Percent, string Message)>? progress,
             int progressMin,
             int progressMax)
         {
-            var basePath = Path.GetFullPath(assetsDir);
-            var files = filesToPack
-                .Where(File.Exists)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var files = entries.Where(e => File.Exists(e.Source)).ToList();
             long totalBytes = 0;
-            foreach (var file in files)
+            foreach (var (file, _) in files)
             {
                 try { totalBytes += new FileInfo(file).Length; }
                 catch { /* skip size probe failures */ }
             }
 
             var defaultLevel = ResolveZipCompression(compression);
-            Log.Info($"[Build] Packaging {files.Count} scene-referenced asset file(s) ({FormatBytes(totalBytes)}) with {defaultLevel}...");
+            Log.Info($"[Build] Packaging {files.Count} asset file(s) ({FormatBytes(totalBytes)}) with {defaultLevel}...");
 
             using var archive = ZipFile.Open(pakPath, ZipArchiveMode.Create);
             long doneBytes = 0;
             var lastReportUtc = DateTime.MinValue;
             for (int i = 0; i < files.Count; i++)
             {
-                var file = files[i];
-                var entryName = Path.GetRelativePath(basePath, file).Replace('\\', '/');
+                var (file, entryName) = files[i];
                 long fileLen = 0;
                 try { fileLen = new FileInfo(file).Length; } catch { }
 

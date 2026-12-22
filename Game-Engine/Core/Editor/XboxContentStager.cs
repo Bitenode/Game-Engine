@@ -31,9 +31,10 @@ public static class XboxContentStager
         Project proj,
         IReadOnlyList<string> scenePaths,
         string dataDir,
-        Action<string>? status = null)
+        Action<string>? status = null,
+        BuildAssetCollector.Result? collected = null)
     {
-        var collected = BuildAssetCollector.Collect(proj, scenePaths);
+        collected ??= BuildAssetCollector.Collect(proj, scenePaths);
         var assetsRoot = Path.GetFullPath(proj.AssetsPath);
         var looseRoot = Path.Combine(dataDir, "Assets");
         Directory.CreateDirectory(looseRoot);
@@ -109,63 +110,10 @@ public static class XboxContentStager
 
         int removed = Prune(looseRoot, staged, materialTextures);
         RetargetPhotoshopReferences(looseRoot);
-        StageScenes(scenePaths, dataDir, collected.PathRemap);
+        BuildContentStager.StageScenes(scenePaths, dataDir, collected.PathRemap);
 
         return new Summary(collected.Files.Count, collected.External.Count, collected.PathRemap.Count,
             baked, removed, collected.Unresolved, undecodable);
-    }
-
-    /// <summary>Copies the build scenes, replacing absolute asset paths with the ones the build ships.</summary>
-    static void StageScenes(IReadOnlyList<string> scenePaths, string dataDir, IReadOnlyDictionary<string, string> remap)
-    {
-        var outDir = Path.Combine(dataDir, "Scenes");
-        Directory.CreateDirectory(outDir);
-        var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        Regex? rx = null;
-        if (remap.Count > 0)
-        {
-            // Longest first, so a path that is a prefix of another cannot win.
-            var alternatives = remap.Keys.OrderByDescending(k => k.Length).Select(Regex.Escape);
-            rx = new Regex("\"(" + string.Join("|", alternatives) + ")\"", RegexOptions.CultureInvariant);
-        }
-
-        foreach (var src in scenePaths)
-        {
-            if (!File.Exists(src)) continue;
-            var dest = Path.Combine(outDir, Path.GetFileName(src));
-            kept.Add(Path.GetFullPath(dest));
-            MakeWritable(dest);
-
-            if (rx == null)
-            {
-                using var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var output = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None);
-                input.CopyTo(output);
-                continue;
-            }
-
-            string text;
-            using (var input = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (var reader = new StreamReader(input, Encoding.UTF8))
-                text = reader.ReadToEnd();
-            int replaced = 0;
-            text = rx.Replace(text, m =>
-            {
-                replaced++;
-                return "\"" + remap[m.Groups[1].Value] + "\"";
-            });
-            File.WriteAllText(dest, text, new UTF8Encoding(false));
-            if (replaced > 0)
-                Log.Info($"[Build] {Path.GetFileName(src)}: {replaced} absolute path(s) rewritten for the Xbox package.");
-        }
-
-        // A scene removed from the build list must not stay in the package.
-        foreach (var old in Directory.EnumerateFiles(outDir, "*.scene"))
-        {
-            if (kept.Contains(Path.GetFullPath(old))) continue;
-            try { MakeWritable(old); File.Delete(old); } catch { /* best-effort */ }
-        }
     }
 
     /// <summary>Deletes files left over from earlier builds. Returns how many were removed.</summary>
@@ -288,24 +236,7 @@ public static class XboxContentStager
         return !File.Exists(dds) || File.GetLastWriteTimeUtc(dds) < File.GetLastWriteTimeUtc(stagedPath);
     }
 
-    static bool Bake(string stagedPath)
-    {
-        try
-        {
-            var tex = Texture2D.FromFileUncached(stagedPath);
-            // The renderer only asks for a compressed copy above this size (ShouldCompressMaterialSlot).
-            if (tex.Width <= 512 && tex.Height <= 512) return false;
-            bool alpha = TextureBcCompression.HasMeaningfulAlpha(tex.Rgba, tex.Width, tex.Height);
-            // bptc: false. BC7 needs feature level 11; an Xbox One UWP title gets 10.1.
-            var format = TextureBcCompression.ChooseFormat(MaterialTexture.TexUsage.Albedo, alpha, bptc: false);
-            return TextureBcCompression.TryEnsureSidecarDds(stagedPath, tex.Rgba, tex.Width, tex.Height, format, ignoreRuntimeCaps: true);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning($"[Build] Xbox texture compression skipped for {Path.GetFileName(stagedPath)}: {ex.Message}");
-            return false;
-        }
-    }
+    static bool Bake(string stagedPath) => BuildContentStager.BakeTexture(stagedPath, ignoreRuntimeCaps: true);
 
     /// <summary>
     /// Overwrite a staged file even when an earlier copy was marked read-only. Asset packs often ship

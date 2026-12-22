@@ -16,6 +16,12 @@ namespace Game_Engine.Core.Component
     /// <summary>How each particle quad is drawn. Rain and snow stay streaks. Fire uses a flame.</summary>
     public enum ParticleLook { Billboard, Streak, Flame }
 
+    /// <summary>Particle blending. Auto keeps the legacy choice (Flame additive, everything else alpha).</summary>
+    public enum ParticleBlendMode { Auto, Alpha, Additive, Premultiplied }
+
+    /// <summary>Particle collision: a world plane, or physics raycasts against colliders.</summary>
+    public enum ParticleCollisionMode { None, Plane, World }
+
     /// <summary>
     /// GPU-friendly particle emitter component.
     /// Spawns billboard particles with configurable emission, lifetime, physics, and color.
@@ -65,6 +71,48 @@ namespace Game_Engine.Core.Component
         // ── Color (start → end gradient) ──
         [Persist] public SN.Vector4 StartColor { get; set; } = new SN.Vector4(1f, 0.8f, 0.2f, 1f);
         [Persist] public SN.Vector4 EndColor { get; set; } = new SN.Vector4(0.3f, 0.1f, 0.0f, 0f);
+
+        // ── Over lifetime: keys at t = 0, 1/3, 2/3, 1 (piecewise linear) ──
+        /// <summary>Blend from StartSize (0) to EndSize (1) over the particle's life. Default is a straight ramp.</summary>
+        [Persist] public SN.Vector4 SizeOverLifetime { get; set; } = ParticleCurve.Linear;
+        /// <summary>Blend from StartColor.rgb (0) to EndColor.rgb (1).</summary>
+        [Persist] public SN.Vector4 ColorOverLifetime { get; set; } = ParticleCurve.Linear;
+        /// <summary>Blend from StartColor.a (0) to EndColor.a (1).</summary>
+        [Persist] public SN.Vector4 AlphaOverLifetime { get; set; } = ParticleCurve.Linear;
+        /// <summary>Velocity multiplier applied while integrating position.</summary>
+        [Persist] public SN.Vector4 SpeedOverLifetime { get; set; } = ParticleCurve.One;
+
+        // ── Rendering ──
+        [Persist] public ParticleBlendMode BlendMode { get; set; } = ParticleBlendMode.Auto;
+        /// <summary>Particle sprite. Empty = first albedo texture of the MeshRenderer material, else procedural shape.</summary>
+        [Persist]
+        [AssetPath(AssetPathKind.Image, DialogTitle = "Import Particle Texture")]
+        public string TexturePath { get; set; } = "";
+        /// <summary>Draw farthest particles first (alpha / premultiplied blending only).</summary>
+        [Persist] public bool SortByDistance { get; set; } = true;
+        /// <summary>Tint by the main light, ambient and the nearest point lights.</summary>
+        [Persist] public bool Lit { get; set; }
+        /// <summary>Full-view precipitation overlay (no scene depth test). Objects named BiomeWeatherPrecipitation* count too.</summary>
+        [Persist] public bool IsWeather { get; set; }
+
+        // ── Bursts ──
+        /// <summary>Particles per burst (0 = no bursts).</summary>
+        [Persist] public int BurstCount { get; set; }
+        [Persist] public float BurstInterval { get; set; } = 1f;
+        /// <summary>Number of bursts after Play (0 = repeat while playing).</summary>
+        [Persist] public int BurstCycles { get; set; } = 1;
+        [Persist] public float BurstDelay { get; set; }
+
+        // ── Collision ──
+        [Persist] public ParticleCollisionMode Collision { get; set; } = ParticleCollisionMode.None;
+        /// <summary>Plane mode: world plane dot(normal, p) = offset.</summary>
+        [Persist] public SN.Vector3 CollisionPlaneNormal { get; set; } = SN.Vector3.UnitY;
+        [Persist] public float CollisionPlaneOffset { get; set; }
+        /// <summary>Restitution of the normal velocity (0 = stick, 1 = perfect bounce).</summary>
+        [Persist, Range(0f, 1f)] public float Bounce { get; set; } = 0.3f;
+        /// <summary>Tangential velocity kept on contact.</summary>
+        [Persist, Range(0f, 1f)] public float CollisionFriction { get; set; } = 0.9f;
+        [Persist] public bool KillOnCollision { get; set; }
 
         // ── State ──
         [Persist] public bool PlayOnAwake { get; set; } = true;
@@ -120,9 +168,66 @@ namespace Game_Engine.Core.Component
         SN.Vector3 _planetCachePos = new(float.NaN);
         int _planetCacheFrame = int.MinValue;
 
+        float _burstClock;
+        float _nextBurstTime;
+        int _burstsDone;
+        SN.Vector3? _emitOrigin;
+
+        SN.Vector3[] _sortPos = Array.Empty<SN.Vector3>();
+        float[] _sortKeys = Array.Empty<float>();
+        int[] _sortOrder = Array.Empty<int>();
+
         /// <summary>Whether particles are currently being emitted and simulated.</summary>
         public bool IsPlaying => _playing;
         public int ActiveParticleCount => AliveCount;
+
+        /// <summary>Weather precipitation overlay: <see cref="IsWeather"/> or the legacy BiomeWeatherPrecipitation* name.</summary>
+        public bool IsWeatherEmitter =>
+            IsWeather || gameObject?.Name?.StartsWith("BiomeWeatherPrecipitation", StringComparison.Ordinal) == true;
+
+        /// <summary>Blend mode after resolving <see cref="ParticleBlendMode.Auto"/>.</summary>
+        public ParticleBlendMode EffectiveBlendMode =>
+            BlendMode != ParticleBlendMode.Auto ? BlendMode
+            : Look == ParticleLook.Flame ? ParticleBlendMode.Additive : ParticleBlendMode.Alpha;
+
+        /// <summary>Texture from <see cref="TexturePath"/> (cached), or null.</summary>
+        public Texture2D? ResolveTexture() => string.IsNullOrWhiteSpace(TexturePath) ? null : TexturePathCache.Get(TexturePath);
+
+        /// <summary>Size and color at normalized age <paramref name="t"/> (0 = spawn, 1 = death).</summary>
+        public void EvaluateOverLifetime(float t, out float size, out SN.Vector4 color)
+        {
+            size = StartSize + (EndSize - StartSize) * ParticleCurve.Evaluate(SizeOverLifetime, t);
+            float ct = ParticleCurve.Evaluate(ColorOverLifetime, t);
+            float at = ParticleCurve.Evaluate(AlphaOverLifetime, t);
+            color = new SN.Vector4(
+                StartColor.X + (EndColor.X - StartColor.X) * ct,
+                StartColor.Y + (EndColor.Y - StartColor.Y) * ct,
+                StartColor.Z + (EndColor.Z - StartColor.Z) * ct,
+                StartColor.W + (EndColor.W - StartColor.W) * at);
+        }
+
+        /// <summary>Spawn <paramref name="count"/> particles now (optionally at <paramref name="worldPosition"/>), even when not playing.</summary>
+        public int Emit(int count, SN.Vector3? worldPosition = null)
+        {
+            if (count <= 0) return 0;
+            EnsureParticleArray();
+            _emitOrigin = worldPosition;
+            int spawned = 0;
+            try
+            {
+                for (; spawned < count && AliveCount < Particles.Length; spawned++)
+                    SpawnParticle(ref Particles[AliveCount++]);
+            }
+            finally { _emitOrigin = null; }
+            return spawned;
+        }
+
+        void ResetBursts()
+        {
+            _burstClock = 0f;
+            _nextBurstTime = Math.Max(0f, BurstDelay);
+            _burstsDone = 0;
+        }
 
         public override void OnEnable()
         {
@@ -145,10 +250,17 @@ namespace Game_Engine.Core.Component
 
         public override void Start()
         {
-            if (PlayOnAwake) _playing = true;
+            if (PlayOnAwake) Play();
         }
 
         void EnsureRuntimeReady()
+        {
+            EnsureParticleArray();
+            if (PlayOnAwake)
+                Play();
+        }
+
+        void EnsureParticleArray()
         {
             if (MaxParticles <= 0) MaxParticles = 1;
             if (Particles == null || Particles.Length != MaxParticles)
@@ -160,11 +272,13 @@ namespace Game_Engine.Core.Component
                 Particles = next;
                 AliveCount = keep;
             }
-            if (PlayOnAwake)
-                _playing = true;
         }
 
-        public void Play() => _playing = true;
+        public void Play()
+        {
+            if (!_playing) ResetBursts();
+            _playing = true;
+        }
         public void Stop() { _playing = false; }
         public void Clear()
         {
@@ -292,6 +406,8 @@ namespace Game_Engine.Core.Component
                 }
             }
 
+            bool speedCurve = SpeedOverLifetime != ParticleCurve.One;
+            var collision = Collision;
             int i = 0;
             while (i < AliveCount)
             {
@@ -308,9 +424,21 @@ namespace Game_Engine.Core.Component
 
                 p.Velocity += gravityDir * (planetGravity * GravityMultiplier * dt);
                 p.Velocity *= (1f - Drag * planetAirDrag * dt);
-                p.Position += p.Velocity * dt;
+                float speedMul = 1f;
+                if (speedCurve)
+                {
+                    float age = p.MaxLife > 1e-6f ? 1f - p.Life / p.MaxLife : 1f;
+                    speedMul = ParticleCurve.Evaluate(SpeedOverLifetime, age);
+                }
+                var prevPos = p.Position;
+                p.Position += p.Velocity * (dt * speedMul);
 
                 if (StopOnPlanetSurfaceHit && HasHitPlanetSurface(p.Position, nearestSurfacePlanet, nearestSurfaceCenter))
+                {
+                    RemoveAliveAt(i);
+                    continue;
+                }
+                if (collision != ParticleCollisionMode.None && Collide(ref p, prevPos, collision) && KillOnCollision)
                 {
                     RemoveAliveAt(i);
                     continue;
@@ -327,9 +455,58 @@ namespace Game_Engine.Core.Component
                 for (int s = 0; s < toSpawn && AliveCount < Particles.Length; s++)
                     SpawnParticle(ref Particles[AliveCount++]);
 
-                if (!Loop && _emitAccum <= 0f && AliveCount == 0)
+                if (BurstCount > 0)
+                {
+                    _burstClock += dt;
+                    float interval = MathF.Max(0.01f, BurstInterval);
+                    while (_burstClock >= _nextBurstTime && (BurstCycles <= 0 || _burstsDone < BurstCycles))
+                    {
+                        Emit(BurstCount);
+                        _burstsDone++;
+                        _nextBurstTime += interval;
+                    }
+                }
+
+                bool burstsPending = BurstCount > 0 && (BurstCycles <= 0 || _burstsDone < BurstCycles);
+                if (!Loop && _emitAccum <= 0f && AliveCount == 0 && !burstsPending)
                     _playing = false;
             }
+        }
+
+        /// <summary>Collide one particle that moved from <paramref name="prevPos"/>; true on contact.</summary>
+        bool Collide(ref Particle p, SN.Vector3 prevPos, ParticleCollisionMode mode)
+        {
+            if (mode == ParticleCollisionMode.Plane)
+            {
+                var velBefore = p.Velocity;
+                if (!ParticleCollision.ResolvePlane(ref p.Position, ref p.Velocity, CollisionPlaneNormal, CollisionPlaneOffset, Bounce))
+                    return false;
+                ApplyFriction(ref p.Velocity, CollisionPlaneNormal, velBefore);
+                return true;
+            }
+
+            var delta = p.Position - prevPos;
+            float dist = delta.Length();
+            if (dist < 1e-5f) return false;
+            var dir = delta / dist;
+            if (!global::Game_Engine.Core.Physics.Physics.Raycast(prevPos, dir, out var hit, dist + 0.01f,
+                    global::Game_Engine.Core.Physics.Physics.DefaultRaycastLayers))
+                return false;
+            var n = hit.Normal.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(hit.Normal) : -dir;
+            var before = p.Velocity;
+            p.Velocity = ParticleCollision.Reflect(p.Velocity, n, Bounce);
+            ApplyFriction(ref p.Velocity, n, before);
+            p.Position = hit.Point + n * 0.01f;
+            return true;
+        }
+
+        void ApplyFriction(ref SN.Vector3 vel, SN.Vector3 normal, SN.Vector3 velBefore)
+        {
+            if (normal.LengthSquared() < 1e-12f) return;
+            var n = SN.Vector3.Normalize(normal);
+            var tangentialBefore = velBefore - n * SN.Vector3.Dot(velBefore, n);
+            var tangentialAfter = vel - n * SN.Vector3.Dot(vel, n);
+            vel += tangentialBefore * Math.Clamp(CollisionFriction, 0f, 1f) - tangentialAfter;
         }
 
         void RemoveAliveAt(int index)
@@ -390,14 +567,14 @@ namespace Game_Engine.Core.Component
 
         private void SpawnParticle(ref Particle p)
         {
-            SN.Vector3 pos = GetWorldPosition();
+            SN.Vector3 pos = _emitOrigin ?? GetWorldPosition();
             SN.Vector3 dir = SafeNormalize(EmissionDirection, SN.Vector3.UnitY);
 
-            if (_unprojSpawn)
+            if (_unprojSpawn && _emitOrigin == null)
             {
                 pos = SpawnFromViewProjection();
             }
-            else if (_frustumSpawn)
+            else if (_frustumSpawn && _emitOrigin == null)
             {
                 pos = SpawnInCameraFrustum();
             }
@@ -695,9 +872,8 @@ namespace Game_Engine.Core.Component
                     continue;
                 }
 
-                float t = 1f - (p.Life / p.MaxLife); // 0 at spawn, 1 at death
-                float size = StartSize + (EndSize - StartSize) * t;
-                var color = SN.Vector4.Lerp(StartColor, EndColor, t);
+                float t = p.MaxLife > 1e-6f ? Math.Clamp(1f - (p.Life / p.MaxLife), 0f, 1f) : 1f; // 0 at spawn, 1 at death
+                EvaluateOverLifetime(t, out float size, out var color);
 
                 positions[count] = new SN.Vector4(p.Position, size);
                 colors[count] = color;
@@ -716,7 +892,8 @@ namespace Game_Engine.Core.Component
         /// Pack all active particles into an interleaved GPU instance float buffer (12 floats / 48 bytes per particle):
         ///   [pos.x, pos.y, pos.z, size, col.r, col.g, col.b, col.a, rotationRad, normalizedAge, flipbookCols, flipbookRows]
         /// </summary>
-        internal int FillInstancedData(float[] dst, int maxInstances)
+        /// <remarks>With <paramref name="sortFromCamera"/>, instances are written farthest-first from that point.</remarks>
+        internal int FillInstancedData(float[] dst, int maxInstances, SN.Vector3? sortFromCamera = null)
         {
             int n = Math.Min(AliveCount, Particles.Length);
             if (n <= 0 || maxInstances <= 0) return 0;
@@ -727,16 +904,28 @@ namespace Game_Engine.Core.Component
 
             float cols = Math.Max(1, FlipbookColumns);
             float rows = Math.Max(1, FlipbookRows);
-            float sizeDelta = EndSize - StartSize;
-            var startCol = StartColor;
-            var endCol = EndColor;
+
+            int[]? order = null;
+            if (sortFromCamera.HasValue && n > 1)
+            {
+                if (_sortOrder.Length < n)
+                {
+                    int cap = Math.Max(n, _sortOrder.Length * 3 / 2);
+                    _sortPos = new SN.Vector3[cap];
+                    _sortKeys = new float[cap];
+                    _sortOrder = new int[cap];
+                }
+                for (int i = 0; i < n; i++)
+                    _sortPos[i] = Particles[i].Position;
+                ParticleSort.BackToFront(_sortPos.AsSpan(0, n), sortFromCamera.Value, _sortOrder, _sortKeys);
+                order = _sortOrder;
+            }
 
             for (int i = 0; i < limit; i++)
             {
-                ref var p = ref Particles[i];
+                ref var p = ref Particles[order != null ? order[i] : i];
                 float t = p.MaxLife > 1e-6f ? Math.Clamp(1f - (p.Life / p.MaxLife), 0f, 1f) : 1f;
-                float size = StartSize + sizeDelta * t;
-                var color = SN.Vector4.Lerp(startCol, endCol, t);
+                EvaluateOverLifetime(t, out float size, out var color);
 
                 int o = i * 12;
                 dst[o + 0] = p.Position.X;

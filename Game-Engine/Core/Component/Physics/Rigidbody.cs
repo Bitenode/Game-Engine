@@ -42,8 +42,18 @@ namespace Game_Engine.Core.Component
         /// </summary>
         [Persist] public CollisionDetectionMode CollisionDetection { get; set; } = CollisionDetectionMode.Discrete;
 
+        /// <summary>Multiplier on <see cref="Physics.Gravity"/> (or planet gravity) for this body. 0 = weightless.</summary>
+        [Persist] public float GravityScale { get; set; } = 1f;
+
+        /// <summary>
+        /// <see cref="RigidbodyInterpolation.Interpolate"/> renders the body between its last two physics poses
+        /// (using <see cref="Time.fixedInterpolationFactor"/>) so motion is smooth when the frame rate differs from the fixed rate.
+        /// </summary>
+        [Persist] public RigidbodyInterpolation Interpolation { get; set; } = RigidbodyInterpolation.None;
+
         // ── Runtime state ──
         public SN.Vector3 Velocity { get; set; } = SN.Vector3.Zero;
+        /// <summary>World-space angular velocity in radians per second.</summary>
         public SN.Vector3 AngularVelocity { get; set; } = SN.Vector3.Zero;
         public bool IsGrounded { get; private set; }
         public bool IsSleeping { get; private set; }
@@ -59,9 +69,22 @@ namespace Game_Engine.Core.Component
 
         private SN.Vector3 _forceAccum = SN.Vector3.Zero;
         private SN.Vector3 _impulseAccum = SN.Vector3.Zero;
+        private SN.Vector3 _torqueAccum = SN.Vector3.Zero;
         private float _sleepTimer;
-        private const float SleepThreshold = 0.01f;
-        private const float SleepDelay = 2f;
+
+        // Cached sibling components, refreshed when the GameObject's behavior list changes.
+        Collider? _collider;
+        CapsuleCollider? _capsule;
+        BoxCollider? _box;
+        SphereCollider? _sphere;
+        int _componentVersion = -1;
+        GameObject? _componentOwner;
+
+        // Interpolation: physics pose before / after the last step, and what was last written for rendering.
+        SN.Vector3 _prevPos, _currPos, _shownPos;
+        SN.Quaternion _prevRot = SN.Quaternion.Identity, _currRot = SN.Quaternion.Identity, _shownRot = SN.Quaternion.Identity;
+        bool _hasPose, _showingInterpolated;
+        SN.Vector3 _sleepPos;
 
         // ── Trigger tracking ──
         private readonly HashSet<Collider> _currentTriggers = new();
@@ -143,18 +166,189 @@ namespace Game_Engine.Core.Component
         /// <summary>Apply a force (continuous, multiplied by dt in FixedUpdate).</summary>
         public void AddForce(SN.Vector3 force) => _forceAccum += force;
 
-        /// <summary>Apply an instant impulse (not multiplied by dt).</summary>
+        /// <summary>Unity-style force modes: Force (N), Acceleration (m/s²), Impulse (N·s, divided by mass), VelocityChange (m/s).</summary>
+        public void AddForce(SN.Vector3 force, ForceMode mode)
+        {
+            switch (mode)
+            {
+                case ForceMode.Acceleration: _forceAccum += force * EffectiveMass; break;
+                case ForceMode.Impulse: _impulseAccum += force * InverseMassRaw; break;
+                case ForceMode.VelocityChange: _impulseAccum += force; break;
+                default: _forceAccum += force; break;
+            }
+        }
+
+        /// <summary>Instant velocity change (not multiplied by dt, not divided by mass — use <see cref="ForceMode.Impulse"/> for a mass-aware impulse).</summary>
         public void AddImpulse(SN.Vector3 impulse) => _impulseAccum += impulse;
 
-        /// <summary>Apply force at a position (generates torque).</summary>
+        /// <summary>Continuous torque (N·m, world space), applied through the inertia tensor.</summary>
+        public void AddTorque(SN.Vector3 torque) => _torqueAccum += torque;
+
+        /// <summary>Force at a world point: linear force plus the torque <c>(point - center) × force</c>.</summary>
         public void AddForceAtPosition(SN.Vector3 force, SN.Vector3 worldPoint)
         {
             _forceAccum += force;
-            if (!FreezeRotation)
+            _torqueAccum += SN.Vector3.Cross(worldPoint - Transform.WorldPosition, force);
+        }
+
+        /// <summary>Instant impulse (N·s) at a world point: changes velocity by impulse/mass and spin through the inertia tensor.</summary>
+        public void AddImpulseAtPosition(SN.Vector3 impulse, SN.Vector3 worldPoint)
+        {
+            if (IsKinematic) return;
+            Velocity += impulse * InverseMassRaw;
+            AngularVelocity += ApplyInverseInertia(SN.Vector3.Cross(worldPoint - Transform.WorldPosition, impulse));
+            WakeUp();
+        }
+
+        /// <summary>Velocity of the body at a world point (linear + angular × r).</summary>
+        public SN.Vector3 GetPointVelocity(SN.Vector3 worldPoint)
+            => Velocity + SN.Vector3.Cross(AngularVelocity, worldPoint - Transform.WorldPosition);
+
+        /// <summary>Teleport-free move for kinematic bodies (also updates the interpolation pose).</summary>
+        public void MovePosition(SN.Vector3 worldPosition)
+        {
+            Transform.WorldPosition = worldPosition;
+            _currPos = _shownPos = worldPosition;
+            _showingInterpolated = false;
+        }
+
+        public void MoveRotation(SN.Quaternion worldRotation)
+        {
+            Transform.WorldRotation = worldRotation;
+            _currRot = _shownRot = worldRotation;
+            _showingInterpolated = false;
+        }
+
+        // ── Mass properties ──
+
+        float EffectiveMass => Mass > 0.001f ? Mass : 0.001f;
+        float InverseMassRaw => 1f / EffectiveMass;
+
+        /// <summary>0 for kinematic bodies (infinite mass in contacts and joints).</summary>
+        public float InverseMass => IsKinematic ? 0f : InverseMassRaw;
+
+        /// <summary>Diagonal inertia tensor in the body's local frame, from the first collider's shape and world scale.</summary>
+        public SN.Vector3 InertiaTensor
+        {
+            get
             {
-                var pos = new SN.Vector3((float)Transform.Position.X, (float)Transform.Position.Y, (float)Transform.Position.Z);
-                var r = worldPoint - pos;
-                AngularVelocity += SN.Vector3.Cross(r, force) / Mass;
+                RefreshComponents();
+                float m = EffectiveMass;
+                if (_box != null)
+                {
+                    var s = SN.Vector3.Abs(new SN.Vector3((float)_box.Size.X, (float)_box.Size.Y, (float)_box.Size.Z) * Transform.LossyScale);
+                    var s2 = s * s;
+                    return new SN.Vector3(s2.Y + s2.Z, s2.X + s2.Z, s2.X + s2.Y) * (m / 12f);
+                }
+                if (_sphere != null)
+                {
+                    _sphere.GetWorldSphere(out _, out float r);
+                    return new SN.Vector3(0.4f * m * r * r);
+                }
+                if (_capsule != null)
+                {
+                    float r = MathF.Max(0.01f, _capsule.Radius);
+                    float h = MathF.Max(2f * r, _capsule.Height);
+                    float side = m * (3f * r * r + h * h) / 12f;
+                    return new SN.Vector3(side, 0.5f * m * r * r, side);
+                }
+                return new SN.Vector3(0.4f * m * 0.25f);
+            }
+        }
+
+        /// <summary>World-space I⁻¹·v (zero when rotation is frozen or the body is kinematic).</summary>
+        internal SN.Vector3 ApplyInverseInertia(SN.Vector3 worldVector)
+        {
+            if (FreezeRotation || IsKinematic) return SN.Vector3.Zero;
+            var inertia = InertiaTensor;
+            var rot = Transform.WorldRotation;
+            var local = SN.Vector3.Transform(worldVector, SN.Quaternion.Inverse(rot));
+            local = new SN.Vector3(
+                inertia.X > 1e-8f ? local.X / inertia.X : 0f,
+                inertia.Y > 1e-8f ? local.Y / inertia.Y : 0f,
+                inertia.Z > 1e-8f ? local.Z / inertia.Z : 0f);
+            return SN.Vector3.Transform(local, rot);
+        }
+
+        /// <summary>Velocity change this body will receive from gravity and accumulated forces in its next FixedUpdate (joint solver prediction).</summary>
+        internal SN.Vector3 PendingVelocityDelta(float dt)
+        {
+            if (IsKinematic) return SN.Vector3.Zero;
+            var dv = _forceAccum * InverseMassRaw * dt + _impulseAccum;
+            if (UseGravity && PlanetTerrain.ActivePlanets.Count == 0)
+                dv += Physics.Physics.Gravity * GravityScale * dt;
+            return dv;
+        }
+
+        void RefreshComponents()
+        {
+            var go = gameObject;
+            if (go == null) { _collider = null; _capsule = null; _box = null; _sphere = null; return; }
+            if (ReferenceEquals(go, _componentOwner) && go.BehaviorVersion == _componentVersion) return;
+            _componentOwner = go;
+            _componentVersion = go.BehaviorVersion;
+            _collider = null; _capsule = null; _box = null; _sphere = null;
+            var list = go.Behaviors;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var b = list[i];
+                if (b is Collider c && _collider == null) _collider = c;
+                if (b is CapsuleCollider cap && _capsule == null) _capsule = cap;
+                else if (b is BoxCollider box && _box == null) _box = box;
+                else if (b is SphereCollider sph && _sphere == null) _sphere = sph;
+            }
+            _playerMotorResolved = false;
+        }
+
+        Collider? CachedCollider { get { RefreshComponents(); return _collider; } }
+
+        // ── Interpolation ──
+
+        /// <summary>Put interpolated bodies back on their simulated pose before fixed steps run (keeps script teleports).</summary>
+        internal static void RestoreSimulatedPoses()
+        {
+            for (int i = 0; i < _all.Count; i++)
+            {
+                var rb = _all[i];
+                if (!rb._showingInterpolated || rb.AbsorbScriptMove()) continue;
+                rb._showingInterpolated = false;
+                var t = rb.Transform;
+                t.WorldPosition = rb._currPos;
+                if (!rb.FreezeRotation) t.WorldRotation = rb._currRot;
+            }
+        }
+
+        /// <summary>If a script moved the transform since the interpolated pose was shown, adopt it as the simulated pose.</summary>
+        bool AbsorbScriptMove()
+        {
+            var t = Transform;
+            var p = t.WorldPosition;
+            var r = t.WorldRotation;
+            bool moved = SN.Vector3.DistanceSquared(p, _shownPos) > 1e-10f
+                || MathF.Abs(SN.Quaternion.Dot(r, _shownRot)) < 0.999999f;
+            if (!moved) return false;
+            _currPos = _prevPos = p;
+            _currRot = _prevRot = r;
+            _showingInterpolated = false;
+            return true;
+        }
+
+        /// <summary>Render interpolated bodies at lerp(previous, current, <paramref name="alpha"/>).</summary>
+        internal static void InterpolatePoses(float alpha)
+        {
+            for (int i = 0; i < _all.Count; i++)
+            {
+                var rb = _all[i];
+                if (rb.Interpolation == RigidbodyInterpolation.None || !rb._hasPose || rb.IsKinematic) continue;
+                if (rb._showingInterpolated && rb.AbsorbScriptMove()) continue;
+                var t = rb.Transform;
+                var p = SN.Vector3.Lerp(rb._prevPos, rb._currPos, alpha);
+                var r = SN.Quaternion.Slerp(rb._prevRot, rb._currRot, alpha);
+                t.WorldPosition = p;
+                if (!rb.FreezeRotation) t.WorldRotation = r;
+                rb._shownPos = t.WorldPosition;
+                rb._shownRot = t.WorldRotation;
+                rb._showingInterpolated = true;
             }
         }
 
@@ -162,6 +356,7 @@ namespace Game_Engine.Core.Component
         {
             if (IsKinematic)
             {
+                _hasPose = false;
                 if (_contactsPrevious.Count > 0) EndContactStep();
                 return;
             }
@@ -169,28 +364,37 @@ namespace Game_Engine.Core.Component
             float dt = (float)Time.fixedDeltaTime;
             if (dt <= 0f) return;
 
+            RefreshComponents();
             if (PlayerMotor != null)
                 IsSleeping = false;
 
             // Refresh shared physics cache (only rebuilds once per tick)
             PhysicsCache.RefreshFrame();
 
-            // Wake up if forces applied
-            if (_forceAccum.LengthSquared() > 0.001f || _impulseAccum.LengthSquared() > 0.001f)
+            // Wake up if forces applied, velocity was set, or a script moved the body.
+            if (_forceAccum.LengthSquared() > 0.001f || _impulseAccum.LengthSquared() > 0.001f
+                || _torqueAccum.LengthSquared() > 0.001f
+                || (IsSleeping && (Velocity != SN.Vector3.Zero || AngularVelocity != SN.Vector3.Zero
+                    || SN.Vector3.DistanceSquared(Transform.WorldPosition, _sleepPos) > 1e-8f)))
             {
                 IsSleeping = false;
                 _sleepTimer = 0f;
             }
 
+            var startPos = Transform.WorldPosition;
+            var startRot = Transform.WorldRotation;
             if (IsSleeping)
             {
+                _prevPos = _currPos = startPos;
+                _prevRot = _currRot = startRot;
+                _hasPose = true;
                 // Even sleeping bodies should check triggers
                 CheckTriggersOnly();
                 return;
             }
 
             // ── Underwater detection ──
-            var pos0 = new SN.Vector3((float)Transform.Position.X, (float)Transform.Position.Y, (float)Transform.Position.Z);
+            var pos0 = startPos;
             UnderwaterState? underwaterState;
             if (PlayerMotor != null && IsGrounded && PlayerMotor.IsPlanetSwimming != true)
             {
@@ -235,6 +439,8 @@ namespace Game_Engine.Core.Component
                     }
                     _forceAccum = SN.Vector3.Zero;
                     _impulseAccum = SN.Vector3.Zero;
+                    _torqueAccum = SN.Vector3.Zero;
+                    _hasPose = false;
                     CheckTriggersOnly();
                     EndContactStep();
                     return;
@@ -275,9 +481,11 @@ namespace Game_Engine.Core.Component
 
             if (UseGravity)
             {
-                float gravityScale = IsUnderwater ? 0.15f : 1f;
-                var gravDir = onPlanet ? -LocalUp : new SN.Vector3(0, -1, 0);
-                Velocity += gravDir * (planetGravity * gravityScale) * dt;
+                float gravityScale = (IsUnderwater ? 0.15f : 1f) * GravityScale;
+                if (onPlanet)
+                    Velocity += -LocalUp * (planetGravity * gravityScale) * dt;
+                else
+                    Velocity += Physics.Physics.Gravity * gravityScale * dt;
             }
 
             // Buoyancy: upward force when underwater, stronger the deeper you go
@@ -299,17 +507,22 @@ namespace Game_Engine.Core.Component
             if (Mass > 0.001f)
                 Velocity += (_forceAccum / Mass) * dt;
             Velocity += _impulseAccum;
+            if (_torqueAccum != SN.Vector3.Zero)
+                AngularVelocity += ApplyInverseInertia(_torqueAccum) * dt;
             _forceAccum = SN.Vector3.Zero;
             _impulseAccum = SN.Vector3.Zero;
+            _torqueAccum = SN.Vector3.Zero;
 
             // Drag (greatly increased underwater)
             float dragMultiplier = (underwaterState?.Drag ?? 1f) * planetAirDrag;
             Velocity *= (1f - Drag * dragMultiplier * dt);
-            if (!FreezeRotation)
-                AngularVelocity *= (1f - AngularDrag * dt);
+            if (FreezeRotation)
+                AngularVelocity = SN.Vector3.Zero;
+            else
+                AngularVelocity *= MathF.Max(0f, 1f - AngularDrag * dt);
 
             // Integrate position
-            var pos = new SN.Vector3((float)Transform.Position.X, (float)Transform.Position.Y, (float)Transform.Position.Z);
+            var pos = startPos;
             var newPos = pos + Velocity * dt;
 
             // Apply position constraints
@@ -410,7 +623,7 @@ namespace Game_Engine.Core.Component
                         new SN.Vector3(newPos.X, terrainY, newPos.Z), terrainNormal, preVelocity, terrain: true);
                 }
             }
-            else
+            else if (PhysicsSettings.FallbackGroundPlane)
             {
                 // Fallback: Y=0 ground plane if no terrain or planet
                 float halfHeight = GetColliderHalfHeight();
@@ -434,8 +647,8 @@ namespace Game_Engine.Core.Component
                 }
             }
 
-            // ── AABB collision with non-mesh colliders (BoxCollider, CapsuleCollider) ──
-            var myCollider = GetComponent<Collider>();
+            // ── Collision with non-mesh colliders: oriented boxes (SAT), spheres and capsules exactly, other shapes by AABB ──
+            var myCollider = CachedCollider;
             if (myCollider != null)
             {
                 var myAABB = myCollider.GetWorldAABB();
@@ -443,7 +656,6 @@ namespace Game_Engine.Core.Component
                 float radius = GetColliderRadius();
                 float sphereR = MathF.Max(radius, 0.25f);
 
-                // Test against non-mesh colliders
                 for (int i = 0; i < PhysicsCache.NonMeshColliders.Count; i++)
                 {
                     var other = PhysicsCache.NonMeshColliders[i];
@@ -453,65 +665,36 @@ namespace Game_Engine.Core.Component
                     if (IsOwnedCollider(other.gameObject)) continue;
                     if (!PhysicsLayerMask.PassesCollision(CollisionLayerMask, gameObject!.Layer, other.gameObject.Layer)) continue;
 
-                    // Trunks are capsules tilted with the planet. Their world AABB is a large box,
-                    // so a tree beside you would shove you from metres away. Test the capsule itself.
-                    if (other is CapsuleCollider trunkCap && myCollider is CapsuleCollider bodyCap)
-                    {
-                        bodyCap.GetWorldCapsule(out var ba, out var bb, out var br);
-                        trunkCap.GetWorldCapsule(out var ta, out var tb, out var tr);
-                        ba += delta;
-                        bb += delta;
-                        if (ColliderQueries.TrySeparateCapsules(ba, bb, br, ta, tb, tr, out var push))
-                        {
-                            newPos += push;
-                            delta = newPos - pos;
-                            float pushLen = push.Length();
-                            if (pushLen > 1e-6f)
-                            {
-                                var normal = push / pushLen;
-                                float vDotN = SN.Vector3.Dot(Velocity, normal);
-                                if (vDotN < 0f)
-                                    Velocity -= (1f + Bounciness) * vDotN * normal;
-                                if (normal.Y > 0.5f)
-                                {
-                                    IsGrounded = true;
-                                    GroundNormal = normal;
-                                }
-                                RecordContact(other, other, other.gameObject, newPos - normal * br, normal, preVelocity, terrain: false);
-                            }
-                        }
+                    if (!ContactSolver.TryComputePush(myCollider, delta, myAABB, other, out var push, out var contactPoint))
                         continue;
-                    }
+                    // Exactly touching faces give a zero push and no usable normal.
+                    float pushLen = push.Length();
+                    if (pushLen < 1e-6f) continue;
+                    var normal = push / pushLen;
 
-                    var otherAABB = other.GetWorldAABB();
-                    var testMin = myAABB.Min + delta;
-                    var testMax = myAABB.Max + delta;
-
-                    if (Overlaps(testMin, testMax, otherAABB.Min, otherAABB.Max))
+                    var otherRb = FindBody(other.gameObject);
+                    bool otherDynamic = otherRb != null && !ReferenceEquals(otherRb, this) && !otherRb.IsKinematic && otherRb.IsActiveAndEnabled;
+                    if (otherDynamic)
                     {
-                        // Simple collision response: push out along smallest overlap axis
-                        var overlap = ComputeOverlap(testMin, testMax, otherAABB.Min, otherAABB.Max);
-                        // Exactly touching faces give a zero push and no usable normal.
-                        if (overlap.LengthSquared() < 1e-12f) continue;
-                        newPos += overlap;
-                        delta = newPos - pos;
-
-                        // Reflect velocity along collision normal
-                        var normal = SN.Vector3.Normalize(overlap);
-                        float vDotN = SN.Vector3.Dot(Velocity, normal);
-                        if (vDotN < 0f)
-                            Velocity -= (1f + Bounciness) * vDotN * normal;
-
-                        // If pushed up, could be grounded on this collider
-                        if (normal.Y > 0.5f)
-                        {
-                            IsGrounded = true;
-                            GroundNormal = normal;
-                        }
-
-                        var contactPoint = SN.Vector3.Clamp(newPos, otherAABB.Min, otherAABB.Max);
-                        RecordContact(other, other, other.gameObject, contactPoint, normal, preVelocity, terrain: false);
+                        // Split the separation by inverse mass so the lighter body moves more.
+                        float wa = InverseMassRaw, wb = otherRb!.InverseMassRaw;
+                        float share = wa / (wa + wb);
+                        otherRb.Transform.WorldPosition = otherRb.Transform.WorldPosition - push * (1f - share);
+                        push *= share;
+                        otherRb.WakeUp();
                     }
+                    newPos += push;
+                    delta = newPos - pos;
+
+                    ResolveContactVelocity(normal, otherDynamic ? otherRb : null, otherRb != null && otherRb.IsKinematic ? otherRb.Velocity : SN.Vector3.Zero);
+
+                    // If pushed up, could be grounded on this collider
+                    if (normal.Y > 0.5f)
+                    {
+                        IsGrounded = true;
+                        GroundNormal = normal;
+                    }
+                    RecordContact(other, other, other.gameObject, contactPoint, normal, preVelocity, terrain: false);
                 }
 
                 // Nearby triangles only — walking every building/terrain triangle was 80ms+/step.
@@ -631,27 +814,37 @@ namespace Game_Engine.Core.Component
             foreach (var t in _currentTriggers) _previousTriggers.Add(t);
 
             // Apply new position
-            Transform.Position = new Vector3((float)newPos.X, (float)newPos.Y, (float)newPos.Z);
+            if (SN.Vector3.DistanceSquared(newPos, pos) > 0f)
+                Transform.WorldPosition = newPos;
 
             EndContactStep();
 
-            // Apply rotation
-            if (!FreezeRotation && AngularVelocity.LengthSquared() > 0.0001f)
+            // Apply rotation: integrate the world angular velocity on the orientation quaternion.
+            var finalRot = startRot;
+            if (!FreezeRotation && AngularVelocity.LengthSquared() > 1e-10f)
             {
-                var rot = Transform.Rotation;
-                var deg = AngularVelocity * (180f / MathF.PI) * dt;
-                Transform.Rotation = new Vector3((float)(rot.X + deg.X), (float)(rot.Y + deg.Y), (float)(rot.Z + deg.Z));
+                finalRot = IntegrateRotation(startRot, AngularVelocity, dt);
+                Transform.WorldRotation = finalRot;
             }
 
+            _prevPos = startPos;
+            _prevRot = startRot;
+            _currPos = newPos;
+            _currRot = finalRot;
+            _hasPose = true;
+
             // Sleep detection
-            if (Velocity.LengthSquared() < SleepThreshold && AngularVelocity.LengthSquared() < SleepThreshold)
+            float linSleep = PhysicsSettings.SleepLinearThreshold;
+            float angSleep = PhysicsSettings.SleepAngularThreshold * (MathF.PI / 180f);
+            if (PlayerMotor == null && Velocity.LengthSquared() < linSleep * linSleep && AngularVelocity.LengthSquared() < angSleep * angSleep)
             {
                 _sleepTimer += dt;
-                if (_sleepTimer >= SleepDelay)
+                if (_sleepTimer >= PhysicsSettings.SleepTime)
                 {
                     IsSleeping = true;
                     Velocity = SN.Vector3.Zero;
                     AngularVelocity = SN.Vector3.Zero;
+                    _sleepPos = newPos;
                 }
             }
             else
@@ -660,13 +853,61 @@ namespace Game_Engine.Core.Component
             }
         }
 
+        /// <summary>q' = normalize(q + ½·dt·(ω,0)·q) — world-space angular velocity in rad/s.</summary>
+        internal static SN.Quaternion IntegrateRotation(SN.Quaternion q, SN.Vector3 omega, float dt)
+        {
+            var w = new SN.Quaternion(omega.X, omega.Y, omega.Z, 0f);
+            var dq = SN.Quaternion.Concatenate(q, w);
+            var r = new SN.Quaternion(
+                q.X + 0.5f * dt * dq.X,
+                q.Y + 0.5f * dt * dq.Y,
+                q.Z + 0.5f * dt * dq.Z,
+                q.W + 0.5f * dt * dq.W);
+            return SN.Quaternion.Normalize(r);
+        }
+
+        /// <summary>
+        /// Contact impulse along <paramref name="normal"/> (pointing toward this body): restitution above a small impact speed,
+        /// Coulomb friction, and momentum exchange by mass when the other side is a simulated body.
+        /// </summary>
+        void ResolveContactVelocity(SN.Vector3 normal, Rigidbody? otherDynamic, SN.Vector3 kinematicVelocity)
+        {
+            var otherVel = otherDynamic?.Velocity ?? kinematicVelocity;
+            var rel = Velocity - otherVel;
+            float vn = SN.Vector3.Dot(rel, normal);
+            if (vn >= 0f) return;
+
+            const float RestitutionThreshold = 0.5f;
+            float e = otherDynamic != null ? MathF.Max(Bounciness, otherDynamic.Bounciness) : Bounciness;
+            if (-vn < RestitutionThreshold) e = 0f;
+
+            float invA = InverseMassRaw;
+            float invB = otherDynamic?.InverseMassRaw ?? 0f;
+            float j = -(1f + e) * vn / (invA + invB);
+            Velocity += normal * (j * invA);
+            if (otherDynamic != null)
+                otherDynamic.Velocity -= normal * (j * invB);
+
+            // Character motors set their own horizontal speed; contact friction would fight them.
+            if (PlayerMotor != null) return;
+            var vt = rel - normal * vn;
+            float vtLen = vt.Length();
+            if (vtLen < 1e-5f) return;
+            float mu = otherDynamic != null ? MathF.Sqrt(MathF.Max(0f, Friction * otherDynamic.Friction)) : MathF.Max(0f, Friction);
+            float jt = MathF.Min(vtLen / (invA + invB), mu * j);
+            var t = vt / vtLen;
+            Velocity -= t * (jt * invA);
+            if (otherDynamic != null)
+                otherDynamic.Velocity += t * (jt * invB);
+        }
+
         /// <summary>
         /// Even sleeping bodies check trigger overlaps so that enter/exit events
         /// fire when another object moves into/out of them.
         /// </summary>
         private void CheckTriggersOnly()
         {
-            var myCollider = GetComponent<Collider>();
+            var myCollider = CachedCollider;
             if (myCollider == null) return;
 
             _currentTriggers.Clear();
@@ -817,7 +1058,7 @@ namespace Game_Engine.Core.Component
             var otherGo = c.gameObject;
             if (otherGo != null && !ReferenceEquals(otherGo, gameObject) && !IsOwnedCollider(otherGo))
             {
-                var mirrored = new Collision(GetComponent<Collider>(), gameObject, this, c.point, -c.normal, -c.relativeVelocity, isTerrain: false);
+                var mirrored = new Collision(CachedCollider, gameObject, this, c.point, -c.normal, -c.relativeVelocity, isTerrain: false);
                 TriggerDispatcher.DispatchCollision(otherGo, mirrored, phase, requireActive);
             }
         }
@@ -829,7 +1070,7 @@ namespace Game_Engine.Core.Component
         /// </summary>
         void SweepContinuous(SN.Vector3 pos, ref SN.Vector3 newPos)
         {
-            var myCollider = GetComponent<Collider>();
+            var myCollider = CachedCollider;
             if (myCollider == null || gameObject == null) return;
             var disp = newPos - pos;
             float len = disp.Length();
@@ -1006,24 +1247,24 @@ namespace Game_Engine.Core.Component
         /// <summary>Get the half-height from the object's collider (bottom to center).</summary>
         private float GetColliderHalfHeight()
         {
-            var capsule = GetComponent<CapsuleCollider>();
-            if (capsule != null) return capsule.Height * 0.5f;
-
-            var box = GetComponent<BoxCollider>();
-            if (box != null) return (float)(box.Size.Y * 0.5);
-
+            RefreshComponents();
+            if (_capsule != null) return _capsule.Height * 0.5f;
+            if (_box != null) return (float)(_box.Size.Y * 0.5) * MathF.Abs(Transform.LossyScale.Y);
+            if (_sphere != null) { _sphere.GetWorldSphere(out _, out float r); return r; }
             return 0f; // point object
         }
 
         /// <summary>Get the effective radius of the object's collider.</summary>
         private float GetColliderRadius()
         {
-            var capsule = GetComponent<CapsuleCollider>();
-            if (capsule != null) return capsule.Radius;
-
-            var box = GetComponent<BoxCollider>();
-            if (box != null) return MathF.Max((float)box.Size.X, (float)box.Size.Z) * 0.5f;
-
+            RefreshComponents();
+            if (_capsule != null) return _capsule.Radius;
+            if (_box != null)
+            {
+                var s = Transform.LossyScale;
+                return MathF.Max((float)_box.Size.X * MathF.Abs(s.X), (float)_box.Size.Z * MathF.Abs(s.Z)) * 0.5f;
+            }
+            if (_sphere != null) { _sphere.GetWorldSphere(out _, out float r); return r; }
             return 0.25f;
         }
 

@@ -75,8 +75,11 @@ namespace Game_Engine.Views
         bool _awakened, _started, _collidersWarm, _needsWarm;
         bool _registeredAsPlaying;
 
-        const double FIXED_DT = 1.0 / 60.0;
-        double _fixedAccum = 0.0;
+        readonly FixedStepper _fixedStepper = new()
+        {
+            BeforeStep = () => Profiler.Begin("Physics"),
+            AfterStep = () => Profiler.End(),
+        };
 
         SN.Vector2 _lastMouse;
         bool _hasLastMouse;
@@ -178,29 +181,21 @@ namespace Game_Engine.Views
                 }
             };
 
-            SceneService.Changed += () =>
+            AttachedToVisualTree += (_, __) =>
             {
-                if (State == GamePanel.GameState.Playing)
-                    return;
-                RebuildSceneCaches();
-                _needsWarm = true;
-                _res?.Cache?.InvalidateAll();
-                RequestNextFrameRendering();
+                SceneService.Changed -= OnSceneServiceChanged;
+                SceneService.Changed += OnSceneServiceChanged;
+                SceneService.FrameRequested -= OnSceneFrameRequested;
+                SceneService.FrameRequested += OnSceneFrameRequested;
+                SceneService.SceneReplaced -= OnSceneServiceReplaced;
+                SceneService.SceneReplaced += OnSceneServiceReplaced;
+                _sceneCachesDirty = true;
             };
-            SceneService.FrameRequested += () =>
+            DetachedFromVisualTree += (_, __) =>
             {
-                if (State == GamePanel.GameState.Stopped)
-                    return;
-                RequestNextFrameRendering();
-            };
-
-            // Full scene replacement: request a full GPU cache flush on the next render pass
-            SceneService.SceneReplaced += () =>
-            {
-                if (_res?.Cache != null) _res.Cache.FlushRequested = true;
-                SceneRenderer.ResetBiomeTexDebug();
-                Avalonia.Threading.Dispatcher.UIThread.Post(RequestNextFrameRendering,
-                    Avalonia.Threading.DispatcherPriority.Render);
+                SceneService.Changed -= OnSceneServiceChanged;
+                SceneService.FrameRequested -= OnSceneFrameRequested;
+                SceneService.SceneReplaced -= OnSceneServiceReplaced;
             };
 
             StateProperty.Changed.AddClassHandler<GameView>((s, e) => s.OnStateChanged());
@@ -343,6 +338,8 @@ namespace Game_Engine.Views
             res.RefreshIfDirty();
             if (res.Standard == null || res.Sky == null || res.FsQuad == null || res.Cache == null)
                 return;
+            if (_sceneCachesDirty)
+                RebuildSceneCaches();
 
             if (!SceneRenderer.TryBeginViewRender())
             {
@@ -986,8 +983,38 @@ namespace Game_Engine.Views
         #endregion
 
         #region Scene caches & helpers
+        bool _sceneCachesDirty;
+
+        // Edits fire Changed many times per frame; the camera/light/sky scan runs once at the next render.
+        void OnSceneServiceChanged()
+        {
+            if (State == GamePanel.GameState.Playing)
+                return;
+            _sceneCachesDirty = true;
+            _needsWarm = true;
+            RequestNextFrameRendering();
+        }
+
+        void OnSceneFrameRequested()
+        {
+            if (State == GamePanel.GameState.Stopped)
+                return;
+            RequestNextFrameRendering();
+        }
+
+        // Full scene replacement: request a full GPU cache flush on the next render pass
+        void OnSceneServiceReplaced()
+        {
+            if (_res?.Cache != null) _res.Cache.FlushRequested = true;
+            _sceneCachesDirty = true;
+            SceneRenderer.ResetBiomeTexDebug();
+            Avalonia.Threading.Dispatcher.UIThread.Post(RequestNextFrameRendering,
+                Avalonia.Threading.DispatcherPriority.Render);
+        }
+
         void RebuildSceneCaches()
         {
+            _sceneCachesDirty = false;
             _sky = SceneQuery.FindBehaviors<Skybox>().FirstOrDefault();
             _light = PlayViewUtil.ResolveForwardLight();
             _cams.Clear();
@@ -1225,10 +1252,22 @@ namespace Game_Engine.Views
             e.Handled = true;
         }
 
+        /// <summary>Touch-screen pointers go to <see cref="Input.FeedTouch"/>; Input emulates the mouse from the first finger.</summary>
+        bool TryFeedPlayTouch(PointerEventArgs e, Core.Input.TouchPhase phase)
+        {
+            if (e.Pointer.Type != PointerType.Touch) return false;
+            var pos = e.GetPosition(this);
+            float s = PlayUiScale();
+            Input.FeedViewportSize(Math.Max(1f, (float)Bounds.Width * s), Math.Max(1f, (float)Bounds.Height * s));
+            Input.FeedTouch(e.Pointer.Id, (float)pos.X * s, (float)pos.Y * s, phase);
+            return true;
+        }
+
         void OnPointerPressed(object? s, PointerPressedEventArgs e)
         {
             if (State != GamePanel.GameState.Playing) return;
             Focus();
+            if (TryFeedPlayTouch(e, Core.Input.TouchPhase.Began)) return;
             var pt = e.GetCurrentPoint(this);
             var pos = e.GetPosition(this);
             FeedPlayUiPointer((float)pos.X, (float)pos.Y);
@@ -1250,6 +1289,7 @@ namespace Game_Engine.Views
         void OnPointerReleased(object? s, PointerReleasedEventArgs e)
         {
             if (State != GamePanel.GameState.Playing) return;
+            if (TryFeedPlayTouch(e, Core.Input.TouchPhase.Ended)) return;
             var pt = e.GetCurrentPoint(this);
             if (!pt.Properties.IsLeftButtonPressed) Input.FeedMouseButtonUp(Core.Input.MouseButton.Left);
             if (!pt.Properties.IsMiddleButtonPressed) Input.FeedMouseButtonUp(Core.Input.MouseButton.Middle);
@@ -1265,6 +1305,7 @@ namespace Game_Engine.Views
         void OnPointerMoved(object? s, PointerEventArgs e)
         {
             if (State != GamePanel.GameState.Playing) return;
+            if (TryFeedPlayTouch(e, Core.Input.TouchPhase.Moved)) return;
             var p = e.GetPosition(this);
             var cur = new SN.Vector2((float)p.X, (float)p.Y);
             if (_hasLastMouse)
@@ -1312,6 +1353,7 @@ namespace Game_Engine.Views
             {
                 case GamePanel.GameState.Playing:
                     SceneService.PlayMode = true;
+                    AudioManager.SetHostPaused(false);
                     ScriptTypeReload.EnsureLatestLoaded();
                     bool freshPlay = !_awakened || ScriptTypeReload.NeedsFreshPlay;
                     if (freshPlay)
@@ -1326,9 +1368,14 @@ namespace Game_Engine.Views
                     if (freshPlay)
                     {
                         // Resuming from Pause keeps clocks, timeScale and running coroutines.
+                        Core.Physics.PhysicsSettings.ApplyForPlay();
                         Core.Time.Reset();
+                        _fixedStepper.Reset();
                         CoroutineScheduler.Clear();
+                        RuntimeLifecycle.Begin();
                     }
+                    else if (!RuntimeLifecycle.IsPlaying)
+                        RuntimeLifecycle.Begin();
                     NavMesh.EnsureBaked();
                     PlanetPlayerSpawner.EnsurePlayModeControllers();
                     EnsureAwakeStart();
@@ -1339,18 +1386,20 @@ namespace Game_Engine.Views
                     SceneRenderer.ResetBiomeTexDebug();
                     _updateWatch.Restart(); _fixedWatch.Restart();
                     Input.ClearAll();
-                    _updateTimer.Start(); _fixedTimer.Start();
+                    _updateTimer.Start();
                     _fpsTick.Restart(); _fpsWindow.Restart();
                     RebuildSceneCaches();
                     break;
                 case GamePanel.GameState.Paused:
                     SceneService.PlayMode = false;
+                    AudioManager.SetHostPaused(true);
                     UnbindPlayKeyboard();
                     UnbindPlayPointer();
                     _fixedTimer.Stop(); _updateTimer.Stop(); break;
                 case GamePanel.GameState.Stopped:
                 {
                     SceneService.PlayMode = false;
+                    RuntimeLifecycle.End();
                     UnbindPlayKeyboard();
                     UnbindPlayPointer();
                     // Capture selection before LoadFromFile: SceneService.SceneReplaced (e.g. SceneView)
@@ -1360,6 +1409,7 @@ namespace Game_Engine.Views
                     _fixedTimer.Stop(); _updateTimer.Stop();
                     _updateWatch.Reset(); _fixedWatch.Reset();
                     Game_Engine.Core.AudioBackend.StopAll();   // kill all audio immediately
+                    AudioManager.SetHostPaused(false);
                     CoroutineScheduler.Clear();
 
                     // Only tear down + reload when we have a play snapshot (Enter Play created one).
@@ -1643,9 +1693,13 @@ namespace Game_Engine.Views
 
             Profiler.BeginFrame();
 
-            var dt = _updateWatch.IsRunning ? _updateWatch.Elapsed.TotalSeconds : 0.0;
+            var rawDt = _updateWatch.IsRunning ? _updateWatch.Elapsed.TotalSeconds : 0.0;
             _updateWatch.Restart();
-            if (dt > 0.05) dt = 0.05;
+            RuntimeLifecycle.Tick();
+            _fixedStepper.Advance(rawDt);
+            RuntimeLifecycle.FlushPendingStarts();
+
+            var dt = Math.Min(rawDt, Core.Time.maximumDeltaTime);
             Core.Time.BeginUpdate(dt);
             Input.NewFrame((float)dt);
             Input.PollHardwareHeldKeys();
@@ -1690,17 +1744,17 @@ namespace Game_Engine.Views
             if (State != GamePanel.GameState.Paused) return;
             if (_needsWarm) { WarmAllColliders(); _needsWarm = false; }
 
+            double stepDt = Core.Time.FixedStep;
             Profiler.Begin("Physics");
-            Core.Time.BeginFixedUpdate(FIXED_DT);
-            Core.Physics.PhysicsCache.Tick();
-            Physics2D.Step((float)FIXED_DT);
-            SceneService.TickActiveBehaviors(Profiler.ScriptPhase.FixedUpdate);
-            CoroutineScheduler.TickFixed();
+            Rigidbody.RestoreSimulatedPoses();
+            FixedStepper.Step(stepDt);
+            Rigidbody.InterpolatePoses(1f);
             Profiler.End();
+            RuntimeLifecycle.FlushPendingStarts();
 
             Profiler.BeginFrame();
-            Core.Time.BeginUpdate(FIXED_DT);
-            Input.NewFrame((float)FIXED_DT);
+            Core.Time.BeginUpdate(stepDt);
+            Input.NewFrame((float)stepDt);
 
             float uiScale = PlayUiScale();
             float uiW = Math.Max(1f, (float)Bounds.Width * uiScale);
@@ -1727,35 +1781,8 @@ namespace Game_Engine.Views
             RequestNextFrameRendering();
         }
 
-        void TickFixedUpdate()
-        {
-            if (State != GamePanel.GameState.Playing) return;
-            if (_needsWarm) { WarmAllColliders(); _needsWarm = false; }
-            double dt = _fixedWatch.IsRunning ? _fixedWatch.Elapsed.TotalSeconds : FIXED_DT;
-            _fixedWatch.Restart();
-            if (dt > 0.1) dt = 0.1;
-            _fixedAccum += dt;
-            if (_fixedAccum > 0.25) _fixedAccum = 0.25;
-            if (Core.Time.IsFrozen)
-            {
-                _fixedAccum = 0;
-                return;
-            }
-            int physicsSteps = 0;
-            const int maxPhysicsSteps = 3;
-            while (_fixedAccum >= FIXED_DT && physicsSteps < maxPhysicsSteps)
-            {
-                Profiler.Begin("Physics");
-                Core.Time.BeginFixedUpdate(FIXED_DT);
-                Core.Physics.PhysicsCache.Tick();
-                Physics2D.Step((float)FIXED_DT);
-                SceneService.TickActiveBehaviors(Profiler.ScriptPhase.FixedUpdate);
-                CoroutineScheduler.TickFixed();
-                Profiler.End();
-                _fixedAccum -= FIXED_DT;
-                physicsSteps++;
-            }
-        }
+        /// <summary>Fixed steps run from <see cref="TickUpdate"/> through the shared <see cref="FixedStepper"/>; the timer is never started.</summary>
+        void TickFixedUpdate() { }
 
         void CallOnDestroyAll() => SceneService.ForEachActiveBehavior(b => b.__OnDestroy());
         #endregion

@@ -21,6 +21,9 @@ namespace Game_Engine.Core.Component
         // Runtime cache (not persisted)
         public List<Material> ResolvedMaterials = new List<Material>();
 
+        /// <summary>Set by <see cref="Decal"/>: the scene pass skips this quad when the projected decal pass can draw it instead.</summary>
+        internal bool DrawnByDecalPass;
+
         [Persist] public Material? Material { get; set; } = new Material();
 
         static Material? s_sharedDefaultUnlit;

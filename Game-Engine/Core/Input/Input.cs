@@ -24,6 +24,8 @@ namespace Game_Engine.Core.Input
         public bool InvertAnalog;
         public List<GamepadButton> PositiveButtons = new List<GamepadButton>();
         public List<GamepadButton> NegativeButtons = new List<GamepadButton>();
+        public string Map = Input.DefaultActionMap;
+        public readonly float[] PlayerValues = new float[Gamepad.MaxPads];
 
         public AxisBinding(string name) { Name = name; }
     }
@@ -34,6 +36,7 @@ namespace Game_Engine.Core.Input
         public List<KeyCode> Keys = new List<KeyCode>();
         public List<MouseButton> MouseButtons = new List<MouseButton>();
         public List<GamepadButton> GamepadButtons = new List<GamepadButton>();
+        public string Map = Input.DefaultActionMap;
         public ActionBinding(string name) { Name = name; }
     }
 
@@ -43,7 +46,7 @@ namespace Game_Engine.Core.Input
     /// - Feed keys/mouse from UI callbacks (FeedKeyDown/Up, FeedMouse*).
     /// - Query from anywhere: GetAction, GetActionDown, GetAxis, MouseDelta, etc.
     /// </summary>
-    public static class Input
+    public static partial class Input
     {
         // ------------ Public knobs ------------
         public static float MouseSensitivity = 0.12f;  // scales Mouse X/Y axes
@@ -181,8 +184,11 @@ namespace Game_Engine.Core.Input
             MouseSensitivity = 0.12f;
             GamepadDeadzone = 0.20f;
             GamepadLookSensitivity = 2.5f;
+            sDisabledMaps.Clear();
             RegisterBuiltInBindings();
         }
+
+        internal static int FrameId => sFrameId;
 
         // ------------ Frame lifecycle ------------
         public static void NewFrame(float deltaTime)
@@ -204,6 +210,9 @@ namespace Game_Engine.Core.Input
 
             // UIInputField (and menus) set this false while typing; restore each frame.
             WorldInputEnabled = true;
+
+            ApplyPendingTouches(deltaTime);
+            InputRebinder.Update();
         }
 
         
@@ -226,7 +235,14 @@ namespace Game_Engine.Core.Input
             WorldInputEnabled = true;
             PointerLock = false;
             DiscardFieldEdits();
-            foreach (var kv in sAxes) kv.Value.Value = 0f;
+            foreach (var kv in sAxes)
+            {
+                kv.Value.Value = 0f;
+                Array.Clear(kv.Value.PlayerValues);
+            }
+            ClearTouches();
+            ClearPlayerPads();
+            sDisabledMaps.Clear();
         }
 
         // ------------ Feed from UI ------------
@@ -514,6 +530,7 @@ namespace Game_Engine.Core.Input
             SyncGamepadButton(GamepadButton.DPadRight, Gamepad.ButtonBit(bits, GamepadButton.DPadRight));
             SyncGamepadButton(GamepadButton.LeftTrigger, Gamepad.DigitalTriggerHeld(left: true));
             SyncGamepadButton(GamepadButton.RightTrigger, Gamepad.DigitalTriggerHeld(left: false));
+            SyncPlayerPads();
         }
 
         static void SyncGamepadButton(GamepadButton button, bool down)
@@ -712,24 +729,22 @@ namespace Game_Engine.Core.Input
         // ------------ Queries: actions ------------
         public static bool GetAction(string name)
         {
-            ActionBinding b;
-            if (!sActions.TryGetValue(name, out b)) return false;
+            if (!TryGetLiveAction(name, out var b, out var keys, out var mouse, out var pad)) return false;
 
-            for (int i = 0; i < b.Keys.Count; i++) if (sHeldKeys.Contains(b.Keys[i])) return true;
-            for (int i = 0; i < b.MouseButtons.Count; i++) if (sHeldMouse.Contains(b.MouseButtons[i])) return true;
-            for (int i = 0; i < b.GamepadButtons.Count; i++) if (sHeldGamepad.Contains(b.GamepadButtons[i])) return true;
+            for (int i = 0; i < keys.Count; i++) if (sHeldKeys.Contains(keys[i])) return true;
+            for (int i = 0; i < mouse.Count; i++) if (sHeldMouse.Contains(mouse[i])) return true;
+            for (int i = 0; i < pad.Count; i++) if (sHeldGamepad.Contains(pad[i])) return true;
             return false;
         }
 
         public static bool GetActionDown(string name)
         {
-            ActionBinding b;
-            if (!sActions.TryGetValue(name, out b)) return false;
+            if (!TryGetLiveAction(name, out var b, out var keys, out var mouse, out var pad)) return false;
 
             bool hit = false;
-            for (int i = 0; i < b.Keys.Count; i++) if (sDownKeys.Contains(b.Keys[i])) hit = true;
-            for (int i = 0; i < b.MouseButtons.Count; i++) if (sDownMouse.Contains(b.MouseButtons[i])) hit = true;
-            for (int i = 0; i < b.GamepadButtons.Count; i++) if (sDownGamepad.Contains(b.GamepadButtons[i])) hit = true;
+            for (int i = 0; i < keys.Count; i++) if (sDownKeys.Contains(keys[i])) hit = true;
+            for (int i = 0; i < mouse.Count; i++) if (sDownMouse.Contains(mouse[i])) hit = true;
+            for (int i = 0; i < pad.Count; i++) if (sDownGamepad.Contains(pad[i])) hit = true;
 
            // if (hit) Debug.WriteLine($"[Input] GetActionDown \"{name}\" TRUE (frame={sFrameId})");
             return hit;
@@ -737,13 +752,30 @@ namespace Game_Engine.Core.Input
 
         public static bool GetActionUp(string name)
         {
-            ActionBinding b;
-            if (!sActions.TryGetValue(name, out b)) return false;
+            if (!TryGetLiveAction(name, out var b, out var keys, out var mouse, out var pad)) return false;
 
-            for (int i = 0; i < b.Keys.Count; i++) if (sUpKeys.Contains(b.Keys[i])) return true;
-            for (int i = 0; i < b.MouseButtons.Count; i++) if (sUpMouse.Contains(b.MouseButtons[i])) return true;
-            for (int i = 0; i < b.GamepadButtons.Count; i++) if (sUpGamepad.Contains(b.GamepadButtons[i])) return true;
+            for (int i = 0; i < keys.Count; i++) if (sUpKeys.Contains(keys[i])) return true;
+            for (int i = 0; i < mouse.Count; i++) if (sUpMouse.Contains(mouse[i])) return true;
+            for (int i = 0; i < pad.Count; i++) if (sUpGamepad.Contains(pad[i])) return true;
             return false;
+        }
+
+        /// <summary>
+        /// Resolve an action whose map is enabled, with any runtime rebinding override applied.
+        /// False while <see cref="InputRebinder"/> is capturing a control.
+        /// </summary>
+        static bool TryGetLiveAction(string name, out ActionBinding b,
+            out List<KeyCode> keys, out List<MouseButton> mouse, out List<GamepadButton> pad)
+        {
+            keys = null; mouse = null; pad = null;
+            if (name == null || !sActions.TryGetValue(name, out b)) { b = null; return false; }
+            if (!IsMapLive(b.Map) || InputRebinder.BlocksActions) return false;
+            ActionOverride o = null;
+            if (sActionOverrides.Count > 0) sActionOverrides.TryGetValue(name, out o);
+            keys = o?.Keys ?? b.Keys;
+            mouse = o?.MouseButtons ?? b.MouseButtons;
+            pad = o?.GamepadButtons ?? b.GamepadButtons;
+            return true;
         }
 
         // ------------ Queries: axes ------------
@@ -751,6 +783,7 @@ namespace Game_Engine.Core.Input
         {
             AxisBinding a;
             if (!sAxes.TryGetValue(name, out a)) return 0f;
+            if (!IsMapLive(a.Map)) return 0f;
 
             // Mouse axes: raw delta plus optional right-stick look
             if (a.IsMouseX) return WorldInputEnabled ? sMouseDX * MouseSensitivity + ReadAnalog(a) * GamepadLookSensitivity : 0f;
@@ -764,6 +797,7 @@ namespace Game_Engine.Core.Input
         {
             AxisBinding a;
             if (!sAxes.TryGetValue(name, out a)) return 0f;
+            if (!IsMapLive(a.Map)) return 0f;
 
             if (a.IsMouseX) return WorldInputEnabled ? sMouseDX + ReadAnalog(a) : 0f;
             if (a.IsMouseY) return WorldInputEnabled ? sMouseDY + ReadAnalog(a) : 0f;
@@ -787,43 +821,48 @@ namespace Game_Engine.Core.Input
 
                 float analog = ReadAnalog(a);
                 float target = ComputeAxisTarget(a); // -1…1
+                SmoothAxis(ref a.Value, a, analog, target, dt);
+            }
+        }
 
-                // Analog already is the target — don't ease it like a key (feels sluggish).
-                if (Math.Abs(analog) > 0.01f)
-                {
-                    a.Value = target;
-                    continue;
-                }
+        static void SmoothAxis(ref float value, AxisBinding a, float analog, float target, float dt)
+        {
+            // Analog already is the target — don't ease it like a key (feels sluggish).
+            if (Math.Abs(analog) > 0.01f)
+            {
+                value = target;
+                return;
+            }
 
-                if (a.Snap && Math.Sign(a.Value) != Math.Sign(target) && target != 0)
-                    a.Value = 0f;
+            if (a.Snap && Math.Sign(value) != Math.Sign(target) && target != 0)
+                value = 0f;
 
-                if (Math.Abs(target) < 0.001f)
-                {
-                    // decay toward 0
-                    float gstep = a.Gravity * dt;
-                    if (a.Value > 0f) a.Value = Math.Max(0f, a.Value - gstep);
-                    else if (a.Value < 0f) a.Value = Math.Min(0f, a.Value + gstep);
-                }
-                else
-                {
-                    // accelerate toward target (analog sticks already are the target)
-                    float s = a.Sensitivity * dt;
-                    if (a.Value < target) a.Value = Math.Min(target, a.Value + s);
-                    else if (a.Value > target) a.Value = Math.Max(target, a.Value - s);
-                    if (a.Value > 1f) a.Value = 1f;
-                    if (a.Value < -1f) a.Value = -1f;
-                }
+            if (Math.Abs(target) < 0.001f)
+            {
+                // decay toward 0
+                float gstep = a.Gravity * dt;
+                if (value > 0f) value = Math.Max(0f, value - gstep);
+                else if (value < 0f) value = Math.Min(0f, value + gstep);
+            }
+            else
+            {
+                // accelerate toward target (analog sticks already are the target)
+                float s = a.Sensitivity * dt;
+                if (value < target) value = Math.Min(target, value + s);
+                else if (value > target) value = Math.Max(target, value - s);
+                if (value > 1f) value = 1f;
+                if (value < -1f) value = -1f;
             }
         }
 
         static float ComputeAxisTarget(AxisBinding a)
         {
+            ResolveAxisLists(a, out var posKeys, out var negKeys, out var posPad, out var negPad);
             int pos = 0, neg = 0;
-            for (int i = 0; i < a.Positive.Count; i++) if (sHeldKeys.Contains(a.Positive[i])) pos = 1;
-            for (int i = 0; i < a.Negative.Count; i++) if (sHeldKeys.Contains(a.Negative[i])) neg = 1;
-            for (int i = 0; i < a.PositiveButtons.Count; i++) if (sHeldGamepad.Contains(a.PositiveButtons[i])) pos = 1;
-            for (int i = 0; i < a.NegativeButtons.Count; i++) if (sHeldGamepad.Contains(a.NegativeButtons[i])) neg = 1;
+            for (int i = 0; i < posKeys.Count; i++) if (sHeldKeys.Contains(posKeys[i])) pos = 1;
+            for (int i = 0; i < negKeys.Count; i++) if (sHeldKeys.Contains(negKeys[i])) neg = 1;
+            for (int i = 0; i < posPad.Count; i++) if (sHeldGamepad.Contains(posPad[i])) pos = 1;
+            for (int i = 0; i < negPad.Count; i++) if (sHeldGamepad.Contains(negPad[i])) neg = 1;
             float digital = pos - neg;
             float analog = ReadAnalog(a);
             float v = digital + analog;
@@ -898,6 +937,8 @@ namespace Game_Engine.Core.Input
             public bool InvertAnalog;
             public List<GamepadButton> PositiveButtons = new List<GamepadButton>();
             public List<GamepadButton> NegativeButtons = new List<GamepadButton>();
+            /// <summary>Action map the axis belongs to (null or empty = keep the current map).</summary>
+            public string Map;
         }
 
         public sealed class ActionBindingInfo
@@ -906,6 +947,8 @@ namespace Game_Engine.Core.Input
             public List<KeyCode> Keys = new List<KeyCode>();
             public List<MouseButton> MouseButtons = new List<MouseButton>();
             public List<GamepadButton> GamepadButtons = new List<GamepadButton>();
+            /// <summary>Action map the action belongs to (null or empty = keep the current map).</summary>
+            public string Map;
         }
 
         // ----- Read current bindings (snapshots) -----
@@ -935,6 +978,7 @@ namespace Game_Engine.Core.Input
             info.InvertAnalog = a.InvertAnalog;
             info.PositiveButtons.AddRange(a.PositiveButtons);
             info.NegativeButtons.AddRange(a.NegativeButtons);
+            info.Map = a.Map;
             return info;
         }
 
@@ -955,6 +999,7 @@ namespace Game_Engine.Core.Input
             info.Keys.AddRange(b.Keys);
             info.MouseButtons.AddRange(b.MouseButtons);
             info.GamepadButtons.AddRange(b.GamepadButtons);
+            info.Map = b.Map;
             return info;
         }
 
@@ -969,12 +1014,14 @@ namespace Game_Engine.Core.Input
             if (info == null || string.IsNullOrWhiteSpace(info.Name)) return;
             SetAxis(info.Name, info.Positive, info.Negative, info.Sensitivity, info.Gravity, info.Snap,
                     info.AnalogAxis, info.InvertAnalog, info.PositiveButtons, info.NegativeButtons);
+            if (!string.IsNullOrWhiteSpace(info.Map)) SetAxisMap(info.Name, info.Map);
         }
 
         public static void ApplyActionInfo(ActionBindingInfo info)
         {
             if (info == null || string.IsNullOrWhiteSpace(info.Name)) return;
             SetAction(info.Name, info.Keys, info.MouseButtons, info.GamepadButtons);
+            if (!string.IsNullOrWhiteSpace(info.Map)) SetActionMap(info.Name, info.Map);
         }
 
         // ---------- Persistence (save/load to project) ----------
@@ -993,6 +1040,8 @@ namespace Game_Engine.Core.Input
             public bool InvertAnalog { get; set; }
             public List<GamepadButton> PositiveButtons { get; set; }
             public List<GamepadButton> NegativeButtons { get; set; }
+            /// <summary>Missing in older files; those load into <see cref="DefaultActionMap"/>.</summary>
+            public string Map { get; set; }
         }
 
         class ActionDTO
@@ -1001,6 +1050,7 @@ namespace Game_Engine.Core.Input
             public List<KeyCode> Keys { get; set; }
             public List<MouseButton> MouseButtons { get; set; }
             public List<GamepadButton> GamepadButtons { get; set; }
+            public string Map { get; set; }
         }
 
         public const int CurrentBindingsFormatVersion = 1;
@@ -1064,7 +1114,8 @@ namespace Game_Engine.Core.Input
                     AnalogAxis = a.AnalogAxis,
                     InvertAnalog = a.InvertAnalog,
                     PositiveButtons = new List<GamepadButton>(a.PositiveButtons),
-                    NegativeButtons = new List<GamepadButton>(a.NegativeButtons)
+                    NegativeButtons = new List<GamepadButton>(a.NegativeButtons),
+                    Map = a.Map
                 });
             }
 
@@ -1076,7 +1127,8 @@ namespace Game_Engine.Core.Input
                     Name = b.Name,
                     Keys = new List<KeyCode>(b.Keys),
                     MouseButtons = new List<MouseButton>(b.MouseButtons),
-                    GamepadButtons = new List<GamepadButton>(b.GamepadButtons)
+                    GamepadButtons = new List<GamepadButton>(b.GamepadButtons),
+                    Map = b.Map
                 });
             }
 
@@ -1141,6 +1193,7 @@ namespace Game_Engine.Core.Input
                     {
                         live.IsMouseX = a.IsMouseX;
                         live.IsMouseY = a.IsMouseY;
+                        live.Map = string.IsNullOrWhiteSpace(a.Map) ? DefaultActionMap : a.Map;
                     }
                 }
 
@@ -1150,6 +1203,7 @@ namespace Game_Engine.Core.Input
                     var b = bf.Actions[j];
                     SetAction(b.Name, b.Keys ?? new List<KeyCode>(), b.MouseButtons ?? new List<MouseButton>(),
                               b.GamepadButtons ?? new List<GamepadButton>());
+                    SetActionMap(b.Name, string.IsNullOrWhiteSpace(b.Map) ? DefaultActionMap : b.Map);
                 }
 
             if (!BindingsIncludeGamepad(bf))

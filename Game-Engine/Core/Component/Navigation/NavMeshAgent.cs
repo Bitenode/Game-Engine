@@ -1,7 +1,8 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using SN = System.Numerics;
 
 namespace Game_Engine.Core.Component
@@ -87,6 +88,9 @@ namespace Game_Engine.Core.Component
         /// <summary>Current waypoint index along the path.</summary>
         public int PathIndex => _pathIndex;
 
+        /// <summary>True while the agent is moving along an <see cref="OffMeshLink"/> segment of its path.</summary>
+        public bool IsOnOffMeshLink => HasPath && _path != null && _pathIndex > 0 && _linkSegments.Contains(_pathIndex - 1);
+
         // ═══════════════════════════════════════════════════════════
         //  Events
         // ═══════════════════════════════════════════════════════════
@@ -101,11 +105,17 @@ namespace Game_Engine.Core.Component
         //  Private state
         // ═══════════════════════════════════════════════════════════
 
+        const float NavChangeRepathDelay = 0.2f;
+
         private List<SN.Vector3>? _path;
+        private readonly List<int> _linkSegments = new();
         private int   _pathIndex;
         private float _currentSpeed;
         private float _repathTimer;
         private float _stuckTimer;
+        private float _sinceNavChange;
+        private int   _pathCarvingVersion;
+        private int   _pathDataVersion;
         private SN.Vector3 _lastPos;
         private bool  _destinationReachedFired;
 
@@ -120,11 +130,14 @@ namespace Game_Engine.Core.Component
             _destinationReachedFired = false;
             _repathTimer = 0f;
             _stuckTimer = 0f;
+            _sinceNavChange = 0f;
 
             PathPending = true;
             try
             {
-                _path = NavMesh.FindPath(GetWorldPos(), destination);
+                _path = NavMesh.FindPathInternal(GetWorldPos(), destination, _linkSegments);
+                _pathCarvingVersion = NavMesh.CarvingVersion;
+                _pathDataVersion = NavMesh.DataVersion;
             }
             finally
             {
@@ -154,8 +167,7 @@ namespace Game_Engine.Core.Component
         public bool MoveTo(GameObject target)
         {
             if (target == null) return false;
-            var p = target.Transform.Position;
-            return SetDestination(new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z));
+            return SetDestination(target.Transform.WorldPosition);
         }
 
         /// <summary>Warp the agent to a position (snaps to NavMesh if possible).</summary>
@@ -163,7 +175,7 @@ namespace Game_Engine.Core.Component
         {
             if (NavMesh.SamplePosition(position, out var snapped))
                 position = snapped;
-            Transform.Position = new Vector3(position.X, position.Y, position.Z);
+            Transform.WorldPosition = position;
             ClearPath();
         }
 
@@ -175,6 +187,7 @@ namespace Game_Engine.Core.Component
         public void ClearPath()
         {
             _path = null;
+            _linkSegments.Clear();
             HasPath = false;
             _pathIndex = 0;
             Velocity = SN.Vector3.Zero;
@@ -202,6 +215,18 @@ namespace Game_Engine.Core.Component
 
             float dt = Time.deltaTime;
             if (dt <= 0f) return;
+
+            // ── Repath when obstacles moved or the mesh was re-baked ──
+            if (AutoRepath)
+            {
+                _sinceNavChange += dt;
+                NavMesh.UpdateCarving();
+                if ((NavMesh.CarvingVersion != _pathCarvingVersion || NavMesh.DataVersion != _pathDataVersion)
+                    && _sinceNavChange >= NavChangeRepathDelay && !IsOnOffMeshLink)
+                {
+                    if (!SetDestination(Destination)) return;
+                }
+            }
 
             var pos = GetWorldPos();
 
@@ -261,11 +286,11 @@ namespace Game_Engine.Core.Component
                 // ── Obstacle avoidance ──
                 newPos = ApplyAvoidance(newPos, dir, dt);
 
-                // ── Snap to NavMesh height ──
-                if (SnapToNavMesh && NavMesh.SampleHeight(newPos, out float navY))
+                // ── Snap to NavMesh height (not while crossing an off-mesh link) ──
+                if (SnapToNavMesh && !IsOnOffMeshLink && NavMesh.SampleHeight(newPos, out float navY))
                     newPos.Y = navY;
 
-                Transform.Position = new Vector3(newPos.X, newPos.Y, newPos.Z);
+                Transform.WorldPosition = newPos;
 
                 // ── Rotate to face movement direction ──
                 if (AngularSpeed > 0f && (dir.X * dir.X + dir.Z * dir.Z) > 0.0001f)
@@ -334,8 +359,7 @@ namespace Game_Engine.Core.Component
         //  Helpers
         // ═══════════════════════════════════════════════════════════
 
-        private SN.Vector3 GetWorldPos()
-            => new((float)Transform.Position.X, (float)Transform.Position.Y, (float)Transform.Position.Z);
+        private SN.Vector3 GetWorldPos() => Transform.WorldPosition;
 
         /// <summary>Total remaining distance from current position through all remaining waypoints.</summary>
         private float ComputeRemainingDistance(SN.Vector3? from = null)
@@ -382,18 +406,20 @@ namespace Game_Engine.Core.Component
     /// <para>
     /// <b>Usage:</b><br/>
     /// <c>NavMesh.Bake();</c> — Bake from all scene terrain and mesh colliders.<br/>
-    /// <c>NavMesh.FindPath(a, b);</c> — A* pathfinding with optional smoothing.<br/>
+    /// <c>await NavMesh.BakeAsync();</c> — Same bake; heavy processing runs on a worker task.<br/>
+    /// <c>NavMesh.FindPath(a, b);</c> — A* over cached adjacency + funnel string-pulling.<br/>
     /// <c>NavMesh.SamplePosition(p, out hit);</c> — Find closest point on NavMesh.<br/>
     /// <c>NavMesh.SampleHeight(p, out y);</c> — Get NavMesh surface height at XZ.<br/>
     /// <c>NavMesh.Raycast(o, d, max, out hit);</c> — Raycast against the mesh.
     /// </para>
     /// </summary>
-    public static class NavMesh
+    public static partial class NavMesh
     {
-        // ── Data ──
-        private static SN.Vector3[]? _vertices;
-        private static int[]? _triangles;
-        private static bool _baked;
+        // ── Data (immutable snapshot, replaced atomically) ──
+        private static volatile NavMeshData? _data;
+        private static readonly object _swapLock = new();
+        private static int _bakeGeneration;
+        private static int _asyncBakes;
 
         // ── Agent registry ──
         private static readonly List<NavMeshAgent> _agents = new(16);
@@ -406,30 +432,50 @@ namespace Game_Engine.Core.Component
 
         internal static void UnregisterAgent(NavMeshAgent a) => _agents.Remove(a);
 
+        internal static NavMeshData? Data => _data;
+
         /// <summary>Whether a navigation mesh has been baked.</summary>
-        public static bool IsBaked => _baked;
+        public static bool IsBaked => _data != null;
+
+        /// <summary>True while a <see cref="BakeAsync"/> is processing on a worker task.</summary>
+        public static bool IsBaking => Volatile.Read(ref _asyncBakes) > 0;
+
+        /// <summary>Incremented each time baked data is replaced or cleared.</summary>
+        public static int DataVersion { get; private set; }
 
         /// <summary>Baked vertices (for debug visualization).</summary>
-        public static SN.Vector3[]? Vertices => _vertices;
+        public static SN.Vector3[]? Vertices => _data?.Vertices;
 
         /// <summary>Baked triangle indices (for debug visualization).</summary>
-        public static int[]? Triangles => _triangles;
+        public static int[]? Triangles => _data?.Triangles;
+
+        /// <summary>Vertices closer than this (world units) are merged at bake time so separate meshes connect.</summary>
+        public static float WeldEpsilon { get; set; } = 0.01f;
 
         // ─────────────────────────────────────────────────────────
         //  Bake
         // ─────────────────────────────────────────────────────────
 
-        /// <summary>
-        /// Bake the navigation mesh from scene geometry (terrain + static mesh colliders).
-        /// Call once after the scene is loaded or geometry changes.
-        /// </summary>
         public static float LastAgentHeight { get; private set; } = 2f;
         public static float LastAgentRadius { get; private set; } = 0.5f;
 
         /// <summary>Bake using the first enabled NavMeshAgent's height/radius when present.</summary>
         public static void BakeFromScene(float maxSlope = 45f)
         {
-            float h = 2f, r = 0.5f;
+            GetSceneAgentSize(out float h, out float r);
+            Bake(h, r, maxSlope);
+        }
+
+        /// <summary>Async variant of <see cref="BakeFromScene"/>.</summary>
+        public static Task<bool> BakeFromSceneAsync(float maxSlope = 45f, CancellationToken cancellationToken = default)
+        {
+            GetSceneAgentSize(out float h, out float r);
+            return BakeAsync(h, r, maxSlope, cancellationToken);
+        }
+
+        static void GetSceneAgentSize(out float h, out float r)
+        {
+            h = 2f; r = 0.5f;
             foreach (var a in _agents)
             {
                 if (a == null || !a.IsActiveAndEnabled) continue;
@@ -437,87 +483,130 @@ namespace Game_Engine.Core.Component
                 r = a.Radius;
                 break;
             }
-            Bake(h, r, maxSlope);
         }
 
         /// <summary>Bake if no mesh exists yet (Play enter).</summary>
         public static void EnsureBaked()
         {
-            if (!_baked) BakeFromScene();
+            if (_data == null) BakeFromScene();
         }
 
+        /// <summary>
+        /// Bake the navigation mesh from scene geometry (terrain + mesh colliders / mesh filters).
+        /// Walkable triangles need <paramref name="agentHeight"/> of ceiling clearance (physics raycasts) and are
+        /// eroded by roughly <paramref name="agentRadius"/> from open edges and steep geometry.
+        /// Call once after the scene is loaded or geometry changes.
+        /// </summary>
         public static void Bake(float agentHeight = 2f, float agentRadius = 0.5f, float maxSlope = 45f)
         {
-            var verts = new List<SN.Vector3>();
-            var tris = new List<int>();
-            LastAgentHeight = agentHeight;
-            LastAgentRadius = agentRadius;
-
-            foreach (var root in SceneService.Root)
-                CollectGeometry(root, SN.Matrix4x4.Identity, verts, tris, maxSlope, agentRadius);
-
-            if (verts.Count == 0 || tris.Count < 3)
+            int generation = Interlocked.Increment(ref _bakeGeneration);
+            var input = NavMeshBuilder.Gather(agentHeight, agentRadius, maxSlope);
+            if (input.RawTriangleCount == 0)
             {
-                Log.Warning("[NavMesh] No walkable geometry found for baking.");
-                _vertices = null;
-                _triangles = null;
-                _baked = false;
+                ApplyEmpty(generation, agentHeight, agentRadius);
                 return;
             }
-
-            _vertices = verts.ToArray();
-            _triangles = tris.ToArray();
-            _baked = true;
-
-            Log.Success($"[NavMesh] Baked: {verts.Count} vertices, {tris.Count / 3} triangles (agent h={agentHeight:0.##} r={agentRadius:0.##})");
+            Apply(NavMeshBuilder.Build(input), generation);
         }
 
-        /// <summary>Clear the baked NavMesh data.</summary>
+        /// <summary>
+        /// Bake without blocking the caller for the heavy part. Scene geometry and clearance raycasts are gathered
+        /// synchronously on the calling (main) thread; welding, adjacency, erosion and the spatial grid run on a
+        /// worker task. The finished mesh replaces the current one atomically; queries keep using the old mesh until then.
+        /// A later <see cref="Bake"/>, <see cref="BakeAsync"/> or <see cref="Clear"/> supersedes a pending result
+        /// (the task then returns false).
+        /// </summary>
+        public static async Task<bool> BakeAsync(float agentHeight = 2f, float agentRadius = 0.5f, float maxSlope = 45f,
+            CancellationToken cancellationToken = default)
+        {
+            int generation = Interlocked.Increment(ref _bakeGeneration);
+            var input = NavMeshBuilder.Gather(agentHeight, agentRadius, maxSlope);
+            if (input.RawTriangleCount == 0)
+            {
+                ApplyEmpty(generation, agentHeight, agentRadius);
+                return false;
+            }
+
+            Interlocked.Increment(ref _asyncBakes);
+            try
+            {
+                var data = await Task.Run(() => NavMeshBuilder.Build(input, cancellationToken), cancellationToken);
+                return Apply(data, generation);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _asyncBakes);
+            }
+        }
+
+        static bool Apply(NavMeshData data, int generation)
+        {
+            lock (_swapLock)
+            {
+                if (generation != Volatile.Read(ref _bakeGeneration)) return false;
+                if (data.TriangleCount == 0)
+                {
+                    _data = null;
+                    LastAgentHeight = data.AgentHeight;
+                    LastAgentRadius = data.AgentRadius;
+                    DataVersion++;
+                    Log.Warning("[NavMesh] Bake produced no walkable triangles after clearance/erosion.");
+                    return false;
+                }
+                _data = data;
+                LastAgentHeight = data.AgentHeight;
+                LastAgentRadius = data.AgentRadius;
+                DataVersion++;
+            }
+
+            if (data.ErosionSkipped)
+                Log.Warning($"[NavMesh] Agent radius {data.AgentRadius:0.##} would erode every walkable triangle; erosion skipped.");
+            Log.Success($"[NavMesh] Baked: {data.Vertices.Length} vertices, {data.TriangleCount} triangles " +
+                        $"(agent h={data.AgentHeight:0.##} r={data.AgentRadius:0.##}; {data.ClearanceRejected} low-ceiling, {data.ErodedLeaves} eroded cells)");
+            return true;
+        }
+
+        static void ApplyEmpty(int generation, float agentHeight, float agentRadius)
+        {
+            lock (_swapLock)
+            {
+                if (generation != Volatile.Read(ref _bakeGeneration)) return;
+                _data = null;
+                LastAgentHeight = agentHeight;
+                LastAgentRadius = agentRadius;
+                DataVersion++;
+            }
+            Log.Warning("[NavMesh] No walkable geometry found for baking.");
+        }
+
+        /// <summary>Clear the baked NavMesh data (also discards any pending <see cref="BakeAsync"/> result).</summary>
         public static void Clear()
         {
-            _vertices = null;
-            _triangles = null;
-            _baked = false;
+            lock (_swapLock)
+            {
+                Interlocked.Increment(ref _bakeGeneration);
+                _data = null;
+                DataVersion++;
+            }
+            ResetCarvingState();
+            _linkGraph = null;
+            _linkGraphData = null;
         }
 
+        /// <summary>Number of adjacency builds so far (bake-time only; path queries reuse the cached adjacency).</summary>
+        internal static int AdjacencyBuildCount => NavMeshBuilder.AdjacencyBuildCount;
+
         // ─────────────────────────────────────────────────────────
-        //  FindPath  (A* + optional string-pulling)
+        //  FindPath  (A* + funnel string-pulling)
         // ─────────────────────────────────────────────────────────
 
         /// <summary>
         /// Find a smoothed path from <paramref name="start"/> to <paramref name="end"/>
-        /// using A* on triangle adjacency, then simple string-pulling to remove zig-zag.
+        /// using A* on the cached triangle adjacency (and off-mesh links), then funnel string-pulling.
+        /// Both endpoints are projected onto the NavMesh. Triangles carved by <see cref="NavMeshObstacle"/>s are avoided.
         /// </summary>
         public static List<SN.Vector3>? FindPath(SN.Vector3 start, SN.Vector3 end)
-        {
-            if (!_baked || _vertices == null || _triangles == null)
-                return null;
-
-            int startTri = FindClosestTriangle(start);
-            int endTri   = FindClosestTriangle(end);
-            if (startTri < 0 || endTri < 0) return null;
-
-            // Same triangle — direct path
-            if (startTri == endTri)
-                return new List<SN.Vector3> { start, end };
-
-            // Build adjacency + A*
-            int triCount = _triangles.Length / 3;
-            var adj = BuildAdjacency(triCount);
-            var triPath = AStarSearch(startTri, endTri, adj);
-            if (triPath == null) return null;
-
-            // Convert to waypoints (triangle centroids)
-            var waypoints = new List<SN.Vector3>(triPath.Count + 2) { start };
-            foreach (int triIdx in triPath)
-                waypoints.Add(TriCentroid(triIdx));
-            waypoints.Add(end);
-
-            // String-pulling to smooth the path
-            SmoothPath(waypoints);
-
-            return waypoints;
-        }
+            => FindPathInternal(start, end, null);
 
         // ─────────────────────────────────────────────────────────
         //  SamplePosition — closest point on NavMesh
@@ -530,27 +619,12 @@ namespace Game_Engine.Core.Component
         public static bool SamplePosition(SN.Vector3 position, out SN.Vector3 navPos, float maxDistance = 10f)
         {
             navPos = position;
-            if (!_baked || _vertices == null || _triangles == null) return false;
-
-            float bestDist2 = maxDistance * maxDistance;
-            bool found = false;
-
-            for (int i = 0; i < _triangles.Length; i += 3)
-            {
-                var v0 = _vertices[_triangles[i]];
-                var v1 = _vertices[_triangles[i + 1]];
-                var v2 = _vertices[_triangles[i + 2]];
-
-                var closest = ClosestPointOnTriangle(position, v0, v1, v2);
-                float d2 = SN.Vector3.DistanceSquared(position, closest);
-                if (d2 < bestDist2)
-                {
-                    bestDist2 = d2;
-                    navPos = closest;
-                    found = true;
-                }
-            }
-            return found;
+            var d = _data;
+            if (d == null) return false;
+            int t = FindNearestTriangle(d, position, false, maxDistance, null, out var closest);
+            if (t < 0) return false;
+            navPos = closest;
+            return true;
         }
 
         // ─────────────────────────────────────────────────────────
@@ -564,45 +638,51 @@ namespace Game_Engine.Core.Component
         public static bool SampleHeight(SN.Vector3 position, out float height)
         {
             height = position.Y;
-            if (!_baked || _vertices == null || _triangles == null) return false;
+            var d = _data;
+            if (d == null) return false;
 
-            float bestXZDist2 = float.MaxValue;
+            var verts = d.Vertices;
+            var tris = d.Triangles;
             bool found = false;
+            float bestDy = float.MaxValue;
 
-            for (int i = 0; i < _triangles.Length; i += 3)
+            if (d.Grid.ContainsXZ(position.X, position.Z))
             {
-                var v0 = _vertices[_triangles[i]];
-                var v1 = _vertices[_triangles[i + 1]];
-                var v2 = _vertices[_triangles[i + 2]];
-
-                // Check if point XZ is inside the triangle XZ projection
-                if (PointInTriangleXZ(position, v0, v1, v2, out float u, out float v))
+                d.Grid.CellOf(position.X, position.Z, out int cx, out int cz);
+                foreach (int t in d.Grid.Items(cx, cz))
                 {
-                    float w = 1f - u - v;
-                    float h = w * v0.Y + u * v1.Y + v * v2.Y;
+                    var v0 = verts[tris[t * 3]];
+                    var v1 = verts[tris[t * 3 + 1]];
+                    var v2 = verts[tris[t * 3 + 2]];
+                    if (!PointInTriangleXZ(position, v0, v1, v2, out float u, out float v)) continue;
 
+                    float h = (1f - u - v) * v0.Y + u * v1.Y + v * v2.Y;
                     // Among all triangles containing this XZ, pick the closest Y
                     float yDiff = MathF.Abs(h - position.Y);
-                    if (yDiff < MathF.Sqrt(bestXZDist2))
+                    if (yDiff < bestDy)
                     {
-                        bestXZDist2 = yDiff * yDiff;
+                        bestDy = yDiff;
                         height = h;
                         found = true;
                     }
                 }
             }
 
-            // Fallback: if XZ wasn't inside any triangle, find nearest triangle centroid
+            // Fallback: if XZ wasn't inside any triangle, find nearest triangle centroid within 5 units
             if (!found)
             {
-                float bestD = float.MaxValue;
-                for (int i = 0; i < _triangles.Length; i += 3)
+                const float fallbackRange = 5f;
+                var candidates = new List<int>();
+                QueryTriangles(d, position.X - fallbackRange, position.Z - fallbackRange,
+                    position.X + fallbackRange, position.Z + fallbackRange, candidates);
+                float bestD = fallbackRange * fallbackRange;
+                foreach (int t in candidates)
                 {
-                    var c = (_vertices[_triangles[i]] + _vertices[_triangles[i + 1]] + _vertices[_triangles[i + 2]]) / 3f;
-                    float d = (position.X - c.X) * (position.X - c.X) + (position.Z - c.Z) * (position.Z - c.Z);
-                    if (d < bestD && d < 25f) // within 5 units
+                    var c = d.Centroids[t];
+                    float dist = (position.X - c.X) * (position.X - c.X) + (position.Z - c.Z) * (position.Z - c.Z);
+                    if (dist < bestD)
                     {
-                        bestD = d;
+                        bestD = dist;
                         height = c.Y;
                         found = true;
                     }
@@ -619,21 +699,28 @@ namespace Game_Engine.Core.Component
         public static bool Raycast(SN.Vector3 origin, SN.Vector3 direction, float maxDist, out SN.Vector3 hitPoint)
         {
             hitPoint = origin;
-            if (!_baked || _vertices == null || _triangles == null) return false;
+            var d = _data;
+            if (d == null) return false;
+
+            var verts = d.Vertices;
+            var tris = d.Triangles;
+            var candidates = new List<int>();
+            var end = origin + direction * MathF.Min(maxDist, 1e7f);
+            QueryTriangles(d, MathF.Min(origin.X, end.X), MathF.Min(origin.Z, end.Z),
+                MathF.Max(origin.X, end.X), MathF.Max(origin.Z, end.Z), candidates);
 
             float bestT = float.MaxValue;
             bool hit = false;
-
-            for (int i = 0; i < _triangles.Length; i += 3)
+            foreach (int t in candidates)
             {
-                var v0 = _vertices[_triangles[i]];
-                var v1 = _vertices[_triangles[i + 1]];
-                var v2 = _vertices[_triangles[i + 2]];
+                var v0 = verts[tris[t * 3]];
+                var v1 = verts[tris[t * 3 + 1]];
+                var v2 = verts[tris[t * 3 + 2]];
 
-                if (RayTriangle(origin, direction, v0, v1, v2, out float t) && t > 0 && t < bestT && t <= maxDist)
+                if (RayTriangle(origin, direction, v0, v1, v2, out float rt) && rt > 0 && rt < bestT && rt <= maxDist)
                 {
-                    bestT = t;
-                    hitPoint = origin + direction * t;
+                    bestT = rt;
+                    hitPoint = origin + direction * rt;
                     hit = true;
                 }
             }
@@ -641,330 +728,11 @@ namespace Game_Engine.Core.Component
         }
 
         // ─────────────────────────────────────────────────────────
-        //  Geometry collection (bake internals)
-        // ─────────────────────────────────────────────────────────
-
-        private static void CollectGeometry(GameObject go, SN.Matrix4x4 parentWorld,
-            List<SN.Vector3> verts, List<int> tris, float maxSlope, float agentRadius)
-        {
-            var world = TransformUtil.WorldFromTransform(go.Transform) * parentWorld;
-            bool is2D = false;
-            bool planet = false;
-            MeshFilter? meshFilter = null;
-            MeshCollider? meshCollider = null;
-
-            foreach (var b in go.Behaviors)
-            {
-                if (b is SpriteRenderer || b is Tilemap) is2D = true;
-                if (b is PlanetTerrain) planet = true;
-                if (b is MeshFilter mf) meshFilter = mf;
-                if (b is MeshCollider mc) meshCollider = mc;
-                if (b is Terrain terrain && terrain.Enabled && terrain.Heights != null)
-                    CollectTerrainGeometry(terrain, world, verts, tris, maxSlope);
-            }
-
-            if (planet)
-            {
-                Log.Info("[NavMesh] Skipping PlanetTerrain whole-planet bake. Add local Terrain or MeshCollider walkables for planet scenes.");
-            }
-            else if (!is2D)
-            {
-                bool collected = false;
-                if (meshCollider != null && meshCollider.Enabled)
-                {
-                    if (meshCollider.Mesh != null)
-                    {
-                        CollectMeshGeometry(meshCollider.Mesh, world, verts, tris, maxSlope, agentRadius);
-                        collected = true;
-                    }
-                    else if (meshFilter?.Mesh != null && meshFilter.Enabled)
-                    {
-                        CollectMeshGeometry(meshFilter.Mesh, world, verts, tris, maxSlope, agentRadius);
-                        collected = true;
-                    }
-                }
-                if (!collected && meshFilter != null && meshFilter.Enabled && meshFilter.Mesh != null)
-                    CollectMeshGeometry(meshFilter.Mesh, world, verts, tris, maxSlope, agentRadius);
-            }
-
-            foreach (var child in go.Children)
-                CollectGeometry(child, world, verts, tris, maxSlope, agentRadius);
-        }
-
-        private static void CollectMeshGeometry(Mesh mesh, SN.Matrix4x4 world,
-            List<SN.Vector3> verts, List<int> tris, float maxSlope, float agentRadius = 0.5f)
-        {
-            if (mesh.Vertices == null || mesh.TriIndices == null) return;
-
-            int baseIdx = verts.Count;
-            for (int i = 0; i < mesh.Vertices.Length; i++)
-                verts.Add(SN.Vector3.Transform(mesh.Vertices[i], world));
-
-            float minEdge = MathF.Max(0.01f, agentRadius * 0.35f);
-            for (int i = 0; i < mesh.TriIndices.Length; i += 3)
-            {
-                var v0 = verts[baseIdx + mesh.TriIndices[i]];
-                var v1 = verts[baseIdx + mesh.TriIndices[i + 1]];
-                var v2 = verts[baseIdx + mesh.TriIndices[i + 2]];
-
-                var normal = SN.Vector3.Cross(v1 - v0, v2 - v0);
-                if (normal.LengthSquared() > 0.0001f)
-                {
-                    normal = SN.Vector3.Normalize(normal);
-                    float slopeAngle = MathF.Acos(Math.Clamp(
-                        MathF.Abs(SN.Vector3.Dot(normal, SN.Vector3.UnitY)), 0f, 1f)) * (180f / MathF.PI);
-                    float e0 = SN.Vector3.Distance(v0, v1);
-                    float e1 = SN.Vector3.Distance(v1, v2);
-                    float e2 = SN.Vector3.Distance(v2, v0);
-                    float longest = MathF.Max(e0, MathF.Max(e1, e2));
-                    if (slopeAngle <= maxSlope && longest >= minEdge)
-                    {
-                        tris.Add(baseIdx + mesh.TriIndices[i]);
-                        tris.Add(baseIdx + mesh.TriIndices[i + 1]);
-                        tris.Add(baseIdx + mesh.TriIndices[i + 2]);
-                    }
-                }
-            }
-        }
-
-        private static void CollectTerrainGeometry(Terrain terrain, SN.Matrix4x4 world,
-            List<SN.Vector3> verts, List<int> tris, float maxSlope)
-        {
-            int rx = terrain.ResX, rz = terrain.ResZ;
-            float sx = terrain.SizeX, sz = terrain.SizeZ, hs = terrain.HeightScale;
-            // Terrain mesh is centered: X in [-SizeX/2, +SizeX/2], Z in [-SizeZ/2, +SizeZ/2]
-            float hx = sx * 0.5f, hz = sz * 0.5f;
-
-            int baseIdx = verts.Count;
-            for (int z = 0; z < rz; z++)
-            {
-                float tz = (rz == 1) ? 0f : (float)z / (rz - 1);
-                for (int x = 0; x < rx; x++)
-                {
-                    float tx = (rx == 1) ? 0f : (float)x / (rx - 1);
-                    float py = terrain.Heights![z * rx + x] * hs;
-                    var localPos = new SN.Vector3(-hx + tx * sx, py, -hz + tz * sz);
-                    verts.Add(SN.Vector3.Transform(localPos, world));
-                }
-            }
-
-            for (int z = 0; z < rz - 1; z++)
-            {
-                for (int x = 0; x < rx - 1; x++)
-                {
-                    int a = baseIdx + z * rx + x;
-                    int b = a + 1;
-                    int c = a + rx;
-                    int d = c + 1;
-
-                    // Check slope for each triangle
-                    AddTriIfWalkable(verts, tris, a, c, b, maxSlope);
-                    AddTriIfWalkable(verts, tris, b, c, d, maxSlope);
-                }
-            }
-        }
-
-        private static void AddTriIfWalkable(List<SN.Vector3> verts, List<int> tris,
-            int i0, int i1, int i2, float maxSlope)
-        {
-            var normal = SN.Vector3.Cross(verts[i1] - verts[i0], verts[i2] - verts[i0]);
-            if (normal.LengthSquared() < 0.0001f) return;
-            normal = SN.Vector3.Normalize(normal);
-            float angle = MathF.Acos(Math.Clamp(
-                MathF.Abs(SN.Vector3.Dot(normal, SN.Vector3.UnitY)), 0f, 1f)) * (180f / MathF.PI);
-            if (angle <= maxSlope)
-            {
-                tris.Add(i0);
-                tris.Add(i1);
-                tris.Add(i2);
-            }
-        }
-
-        // ─────────────────────────────────────────────────────────
-        //  A* search
-        // ─────────────────────────────────────────────────────────
-
-        private static int FindClosestTriangle(SN.Vector3 point)
-        {
-            if (_vertices == null || _triangles == null) return -1;
-
-            float bestDist = float.MaxValue;
-            int bestIdx = -1;
-
-            for (int i = 0; i < _triangles.Length; i += 3)
-            {
-                var centroid = (_vertices[_triangles[i]] + _vertices[_triangles[i + 1]] + _vertices[_triangles[i + 2]]) / 3f;
-                float dist = SN.Vector3.DistanceSquared(point, centroid);
-                if (dist < bestDist)
-                {
-                    bestDist = dist;
-                    bestIdx = i / 3;
-                }
-            }
-            return bestIdx;
-        }
-
-        private static Dictionary<int, List<int>> BuildAdjacency(int triCount)
-        {
-            var adj = new Dictionary<int, List<int>>(triCount);
-            var edgeToTri = new Dictionary<long, List<int>>(triCount * 3);
-
-            for (int t = 0; t < triCount; t++)
-            {
-                adj[t] = new List<int>(3);
-                int i = t * 3;
-                AddEdge(edgeToTri, _triangles![i], _triangles[i + 1], t);
-                AddEdge(edgeToTri, _triangles[i + 1], _triangles[i + 2], t);
-                AddEdge(edgeToTri, _triangles[i + 2], _triangles[i], t);
-            }
-
-            foreach (var triList in edgeToTri.Values)
-            {
-                for (int a = 0; a < triList.Count; a++)
-                    for (int b = a + 1; b < triList.Count; b++)
-                    {
-                        var ta = triList[a]; var tb = triList[b];
-                        if (!adj[ta].Contains(tb)) adj[ta].Add(tb);
-                        if (!adj[tb].Contains(ta)) adj[tb].Add(ta);
-                    }
-            }
-            return adj;
-        }
-
-        private static void AddEdge(Dictionary<long, List<int>> map, int a, int b, int tri)
-        {
-            long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
-            if (!map.TryGetValue(key, out var list))
-            {
-                list = new List<int>(2);
-                map[key] = list;
-            }
-            list.Add(tri);
-        }
-
-        private static List<int>? AStarSearch(int start, int end, Dictionary<int, List<int>> adj)
-        {
-            if (start == end) return new List<int> { start };
-
-            var openSet = new SortedSet<(float f, int node)>(
-                Comparer<(float, int)>.Create((a, b) =>
-                    a.Item1 != b.Item1 ? a.Item1.CompareTo(b.Item1) : a.Item2.CompareTo(b.Item2)));
-
-            var gScore = new Dictionary<int, float> { [start] = 0 };
-            var cameFrom = new Dictionary<int, int>();
-
-            openSet.Add((TriDistance(start, end), start));
-
-            while (openSet.Count > 0)
-            {
-                var current = openSet.Min;
-                openSet.Remove(current);
-                int node = current.node;
-
-                if (node == end)
-                {
-                    var path = new List<int>();
-                    int c = end;
-                    while (cameFrom.ContainsKey(c)) { path.Add(c); c = cameFrom[c]; }
-                    path.Add(start);
-                    path.Reverse();
-                    return path;
-                }
-
-                if (!adj.TryGetValue(node, out var neighbors)) continue;
-
-                foreach (int neighbor in neighbors)
-                {
-                    float tentG = gScore[node] + TriDistance(node, neighbor);
-                    if (!gScore.TryGetValue(neighbor, out float prevG) || tentG < prevG)
-                    {
-                        cameFrom[neighbor] = node;
-                        gScore[neighbor] = tentG;
-                        openSet.Add((tentG + TriDistance(neighbor, end), neighbor));
-                    }
-                }
-            }
-            return null;
-        }
-
-        private static float TriDistance(int triA, int triB)
-        {
-            if (_vertices == null || _triangles == null) return float.MaxValue;
-            return SN.Vector3.Distance(TriCentroid(triA), TriCentroid(triB));
-        }
-
-        private static SN.Vector3 TriCentroid(int triIdx)
-        {
-            int i = triIdx * 3;
-            return (_vertices![_triangles![i]] + _vertices[_triangles[i + 1]] + _vertices[_triangles[i + 2]]) / 3f;
-        }
-
-        // ─────────────────────────────────────────────────────────
-        //  String-pulling (simple path smoothing)
-        // ─────────────────────────────────────────────────────────
-
-        /// <summary>
-        /// Remove redundant waypoints by checking line-of-sight on the NavMesh.
-        /// Modifies the list in-place.
-        /// </summary>
-        private static void SmoothPath(List<SN.Vector3> waypoints)
-        {
-            if (waypoints.Count <= 2) return;
-
-            int i = 0;
-            while (i < waypoints.Count - 2)
-            {
-                // Can we skip waypoints[i+1] by going straight from i to i+2?
-                if (HasLineOfSight(waypoints[i], waypoints[i + 2]))
-                    waypoints.RemoveAt(i + 1);
-                else
-                    i++;
-            }
-        }
-
-        /// <summary>
-        /// Check if there's a clear path on the NavMesh between two points
-        /// by sampling along the line and ensuring each sample is on the mesh.
-        /// </summary>
-        private static bool HasLineOfSight(SN.Vector3 a, SN.Vector3 b)
-        {
-            if (_vertices == null || _triangles == null) return false;
-
-            float dist = SN.Vector3.Distance(a, b);
-            int steps = Math.Max(2, (int)(dist * 2f)); // 2 samples per unit
-            float maxOffMeshDist = 2f; // tolerance
-
-            for (int s = 1; s < steps; s++)
-            {
-                float t = s / (float)steps;
-                var p = SN.Vector3.Lerp(a, b, t);
-
-                // Check if this point is close to the NavMesh
-                bool onMesh = false;
-                for (int i = 0; i < _triangles.Length; i += 3)
-                {
-                    var v0 = _vertices[_triangles[i]];
-                    var v1 = _vertices[_triangles[i + 1]];
-                    var v2 = _vertices[_triangles[i + 2]];
-
-                    var closest = ClosestPointOnTriangle(p, v0, v1, v2);
-                    if (SN.Vector3.DistanceSquared(p, closest) < maxOffMeshDist * maxOffMeshDist)
-                    {
-                        onMesh = true;
-                        break;
-                    }
-                }
-                if (!onMesh) return false;
-            }
-            return true;
-        }
-
-        // ─────────────────────────────────────────────────────────
         //  Geometry helpers
         // ─────────────────────────────────────────────────────────
 
         /// <summary>Closest point on a triangle to a given point.</summary>
-        private static SN.Vector3 ClosestPointOnTriangle(SN.Vector3 p, SN.Vector3 a, SN.Vector3 b, SN.Vector3 c)
+        internal static SN.Vector3 ClosestPointOnTriangle(SN.Vector3 p, SN.Vector3 a, SN.Vector3 b, SN.Vector3 c)
         {
             var ab = b - a; var ac = c - a; var ap = p - a;
             float d1 = SN.Vector3.Dot(ab, ap);

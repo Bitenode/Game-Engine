@@ -105,7 +105,7 @@ namespace Game_Engine.Core.Input
         {
             try
             {
-                return Application.Current?.ApplicationLifetime switch
+                return Avalonia.Application.Current?.ApplicationLifetime switch
                 {
                     IClassicDesktopStyleApplicationLifetime { MainWindow: { } w } => w.Clipboard,
                     ISingleViewApplicationLifetime { MainView: { } v } => TopLevel.GetTopLevel(v)?.Clipboard,
@@ -120,7 +120,7 @@ namespace Game_Engine.Core.Input
 
         static void TrySetSystem(string text)
         {
-            if (Application.Current == null) return;
+            if (Avalonia.Application.Current == null) return;
             async void Run()
             {
                 try
@@ -136,7 +136,7 @@ namespace Game_Engine.Core.Input
 
         static Func<Task<string?>>? SystemGetter()
         {
-            if (Application.Current == null) return null;
+            if (Avalonia.Application.Current == null) return null;
             return async () =>
             {
                 if (!Dispatcher.UIThread.CheckAccess())

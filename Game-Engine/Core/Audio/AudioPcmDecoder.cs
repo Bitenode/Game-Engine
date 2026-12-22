@@ -1,16 +1,12 @@
 #nullable enable
 using System;
 using System.IO;
-#if !XBOX_UWP && !ANDROID
-using NAudio.Wave;
-using NAudio.Wave.SampleProviders;
-#endif
 
 namespace Game_Engine.Core.Audio
 {
     /// <summary>
-    /// Decodes wav/ogg/mp3/flac to interleaved 16-bit PCM for OpenAL and Xbox fallbacks.
-    /// Uses NAudio when the package is referenced; WAV is always handled by the built-in reader.
+    /// Decodes wav/ogg/mp3 (and flac/aiff where NAudio is available) to interleaved 16-bit PCM for OpenAL and Xbox fallbacks.
+    /// Files with more than two channels keep only the first two.
     /// </summary>
     public static class AudioPcmDecoder
     {
@@ -24,52 +20,49 @@ namespace Game_Engine.Core.Audio
 
             var ext = Path.GetExtension(path);
             if (string.Equals(ext, ".wav", StringComparison.OrdinalIgnoreCase)
-                && PcmWav.TryLoad(path, out pcm, out sampleRate, out channels))
+                && PcmWav.TryLoad(path, out pcm, out sampleRate, out channels)
+                && channels is 1 or 2)
                 return true;
 
-#if !XBOX_UWP && !ANDROID
             try
             {
-                using var reader = new AudioFileReader(path);
-                ISampleProvider provider = reader;
-                channels = Math.Clamp(reader.WaveFormat.Channels, 1, 2);
-                if (reader.WaveFormat.Channels > 2)
-                    provider = new MultiplexingSampleProvider(new[] { provider }, 2);
-                else if (reader.WaveFormat.Channels == 1)
-                    channels = 1;
-
-                sampleRate = reader.WaveFormat.SampleRate;
-                var floats = new System.Collections.Generic.List<float>(
-                    (int)Math.Clamp(reader.TotalTime.TotalSeconds * sampleRate * channels + 4096, 4096, 32 * 1024 * 1024));
-                var chunk = new float[8192];
-                int read;
-                while ((read = provider.Read(chunk)) > 0)
-                {
-                    for (int i = 0; i < read; i++)
-                        floats.Add(chunk[i]);
-                }
-                if (floats.Count == 0) return false;
-                pcm = new byte[floats.Count * 2];
-                for (int i = 0; i < floats.Count; i++)
-                {
-                    short s = (short)Math.Clamp((int)(floats[i] * 32767f), short.MinValue, short.MaxValue);
-                    pcm[i * 2] = (byte)(s & 0xff);
-                    pcm[i * 2 + 1] = (byte)((s >> 8) & 0xff);
-                }
-                return true;
+                using var decoder = AudioDecoders.Open(path);
+                var floats = AudioDecoders.DecodeAll(decoder);
+                int srcCh = Math.Max(1, decoder.Channels);
+                sampleRate = decoder.SampleRate;
+                channels = Math.Min(srcCh, 2);
+                pcm = ToPcm16(floats, srcCh, channels);
+                return pcm.Length > 0;
             }
             catch (Exception ex)
             {
-                Log.Error($"[Audio] Failed to decode '{Path.GetFileName(path)}': {ex.Message}");
+                Log.Error($"[Audio] Failed to decode '{Path.GetFileName(path)}' ({ext}): {ex.Message}");
+                pcm = Array.Empty<byte>();
                 return false;
             }
-#else
-            if (!string.Equals(ext, ".wav", StringComparison.OrdinalIgnoreCase))
+        }
+
+        /// <summary>Convert interleaved floats to 16-bit PCM, keeping the first <paramref name="outChannels"/> channels.</summary>
+        public static byte[] ToPcm16(ReadOnlySpan<float> samples, int inChannels, int outChannels)
+        {
+            inChannels = Math.Max(1, inChannels);
+            outChannels = Math.Clamp(outChannels, 1, inChannels);
+            int frames = samples.Length / inChannels;
+            var pcm = new byte[frames * outChannels * 2];
+            int o = 0;
+            for (int f = 0; f < frames; f++)
             {
-                Log.Error($"[Audio] Could not decode '{Path.GetFileName(path)}' ({ext}) on this platform. Convert the clip to 16-bit PCM WAV.");
+                int baseIdx = f * inChannels;
+                for (int c = 0; c < outChannels; c++)
+                {
+                    float v = samples[baseIdx + c];
+                    if (!float.IsFinite(v)) v = 0f;
+                    short s = (short)Math.Clamp((int)(v * 32767f), short.MinValue, short.MaxValue);
+                    pcm[o++] = (byte)(s & 0xff);
+                    pcm[o++] = (byte)((s >> 8) & 0xff);
+                }
             }
-            return false;
-#endif
+            return pcm;
         }
 
         /// <summary>Write 16-bit PCM to a temporary WAV file (Xbox AudioGraph fallback).</summary>

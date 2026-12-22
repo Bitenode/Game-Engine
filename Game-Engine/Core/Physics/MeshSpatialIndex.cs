@@ -20,6 +20,8 @@ public sealed class MeshSpatialIndex
     bool _built;
     int _geomVersion = int.MinValue;
     float _originX, _originY, _originZ;
+    SN.Vector3 _boundsMax;
+    int _maxCellX, _maxCellY, _maxCellZ;
     float _invCell;
     readonly Dictionary<long, int> _cellSlot = new();
     int[] _cellStart = Array.Empty<int>();
@@ -56,22 +58,93 @@ public sealed class MeshSpatialIndex
         if (_stamp.Length == 0 && _largeTris.Length == 0)
             return;
 
+        NextStamp();
+        for (int i = 0; i < _largeTris.Length; i++)
+            AddUnique(triStarts, _largeTris[i]);
+        AddCells(min, max, triStarts);
+    }
+
+    /// <summary>
+    /// Triangles near the world segment [a, b] inflated by <paramref name="pad"/>. Walks the segment cell by cell,
+    /// so long diagonal rays do not scan the whole box they span.
+    /// </summary>
+    public void QueryWorldSegment(in SN.Matrix4x4 world, SN.Vector3 a, SN.Vector3 b, float pad, List<int> triStarts)
+    {
+        if (!SN.Matrix4x4.Invert(world, out var inv))
+        {
+            QueryAll(triStarts);
+            return;
+        }
+        float invScale = MathF.Max(
+            new SN.Vector3(inv.M11, inv.M12, inv.M13).Length(),
+            MathF.Max(new SN.Vector3(inv.M21, inv.M22, inv.M23).Length(), new SN.Vector3(inv.M31, inv.M32, inv.M33).Length()));
+        QueryLocalSegment(SN.Vector3.Transform(a, inv), SN.Vector3.Transform(b, inv), MathF.Max(0f, pad) * invScale + 1e-3f, triStarts);
+    }
+
+    public void QueryLocalSegment(SN.Vector3 a, SN.Vector3 b, float pad, List<int> triStarts)
+    {
+        if (_stamp.Length == 0 && _largeTris.Length == 0)
+            return;
+
+        var bMin = new SN.Vector3(_originX, _originY, _originZ) - new SN.Vector3(pad);
+        var bMax = _boundsMax + new SN.Vector3(pad);
+        var d = b - a;
+        float t0 = 0f, t1 = 1f;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float o = axis == 0 ? a.X : axis == 1 ? a.Y : a.Z;
+            float v = axis == 0 ? d.X : axis == 1 ? d.Y : d.Z;
+            float lo = axis == 0 ? bMin.X : axis == 1 ? bMin.Y : bMin.Z;
+            float hi = axis == 0 ? bMax.X : axis == 1 ? bMax.Y : bMax.Z;
+            if (MathF.Abs(v) < 1e-12f)
+            {
+                if (o < lo || o > hi) return;
+                continue;
+            }
+            float ta = (lo - o) / v, tb = (hi - o) / v;
+            if (ta > tb) (ta, tb) = (tb, ta);
+            if (ta > t0) t0 = ta;
+            if (tb < t1) t1 = tb;
+            if (t0 > t1) return;
+        }
+
+        NextStamp();
+        for (int i = 0; i < _largeTris.Length; i++)
+            AddUnique(triStarts, _largeTris[i]);
+
+        var start = a + d * t0;
+        var seg = d * (t1 - t0);
+        float cell = 1f / _invCell;
+        int steps = Math.Clamp((int)MathF.Ceiling(seg.Length() / cell), 1, 1 << 16);
+        var padV = new SN.Vector3(pad);
+        var prev = start;
+        for (int i = 1; i <= steps; i++)
+        {
+            var next = start + seg * ((float)i / steps);
+            AddCells(SN.Vector3.Min(prev, next) - padV, SN.Vector3.Max(prev, next) + padV, triStarts);
+            prev = next;
+        }
+    }
+
+    void NextStamp()
+    {
         _stampValue++;
         if (_stampValue == int.MaxValue)
         {
             Array.Clear(_stamp, 0, _stamp.Length);
             _stampValue = 1;
         }
+    }
 
-        for (int i = 0; i < _largeTris.Length; i++)
-            AddUnique(triStarts, _largeTris[i]);
-
-        int x0 = Cell(min.X, _originX);
-        int y0 = Cell(min.Y, _originY);
-        int z0 = Cell(min.Z, _originZ);
-        int x1 = Cell(max.X, _originX);
-        int y1 = Cell(max.Y, _originY);
-        int z1 = Cell(max.Z, _originZ);
+    // Clamped to the populated grid: an oversized query must not iterate empty cells outside the mesh.
+    void AddCells(SN.Vector3 min, SN.Vector3 max, List<int> triStarts)
+    {
+        int x0 = Math.Max(0, Cell(min.X, _originX));
+        int y0 = Math.Max(0, Cell(min.Y, _originY));
+        int z0 = Math.Max(0, Cell(min.Z, _originZ));
+        int x1 = Math.Min(_maxCellX, Cell(max.X, _originX));
+        int y1 = Math.Min(_maxCellY, Cell(max.Y, _originY));
+        int z1 = Math.Min(_maxCellZ, Cell(max.Z, _originZ));
 
         for (int x = x0; x <= x1; x++)
         for (int y = y0; y <= y1; y++)
@@ -149,6 +222,10 @@ public sealed class MeshSpatialIndex
         _originX = bmin.X;
         _originY = bmin.Y;
         _originZ = bmin.Z;
+        _boundsMax = bmax;
+        _maxCellX = Cell(bmax.X, _originX);
+        _maxCellY = Cell(bmax.Y, _originY);
+        _maxCellZ = Cell(bmax.Z, _originZ);
 
         var counts = new Dictionary<long, int>();
         var large = new List<int>();

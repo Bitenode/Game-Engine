@@ -13,11 +13,9 @@ namespace Game_Engine.Core
     public sealed class PlayerSimulation
     {
         readonly System.Diagnostics.Stopwatch _updateWatch = new();
-        readonly System.Diagnostics.Stopwatch _fixedWatch = new();
+        readonly FixedStepper _fixed = new();
         bool _awakened, _started, _collidersWarm, _needsWarm;
         bool _playing;
-        const double FixedDt = 1.0 / 60.0;
-        double _fixedAccum;
 
         /// <summary>
         /// Called once per Update, right after the input frame starts. A host that receives input on
@@ -30,12 +28,22 @@ namespace Game_Engine.Core
             if (_playing) return;
             _playing = true;
             _needsWarm = true;
+            PhysicsSettings.ApplyForPlay();
             Time.Reset();
+            _fixed.Reset();
             CoroutineScheduler.Clear();
             NavMesh.EnsureBaked();
+            RuntimeLifecycle.Begin();
             _updateWatch.Restart();
-            _fixedWatch.Restart();
             Input.Input.ClearAll();
+        }
+
+        /// <summary>End the play session (runtime-spawned objects stop receiving Awake/Start).</summary>
+        public void Stop()
+        {
+            if (!_playing) return;
+            _playing = false;
+            RuntimeLifecycle.End();
         }
 
         public void TickUpdate(float viewportW, float viewportH, bool pointerCapturedOrOver)
@@ -71,9 +79,13 @@ namespace Game_Engine.Core
 
             LoadingScreen.Tick();
 
-            var dt = _updateWatch.IsRunning ? _updateWatch.Elapsed.TotalSeconds : 0.0;
+            var rawDt = _updateWatch.IsRunning ? _updateWatch.Elapsed.TotalSeconds : 0.0;
             _updateWatch.Restart();
-            if (dt > 0.05) dt = 0.05;
+            RuntimeLifecycle.Tick();
+            _fixed.Advance(rawDt);
+            RuntimeLifecycle.FlushPendingStarts();
+
+            var dt = Math.Min(rawDt, Time.maximumDeltaTime);
             Time.BeginUpdate(dt);
             Input.Input.NewFrame((float)dt);
             // NewFrame clears the pressed/released edges. A host that queues its key and pointer
@@ -96,31 +108,8 @@ namespace Game_Engine.Core
             Input.Input.EndFrame();
         }
 
-        public void TickFixed()
-        {
-            if (!_playing) return;
-            if (_needsWarm) { WarmAllColliders(); _needsWarm = false; }
-
-            double dt = _fixedWatch.IsRunning ? _fixedWatch.Elapsed.TotalSeconds : FixedDt;
-            _fixedWatch.Restart();
-            if (dt > 0.1) dt = 0.1;
-            _fixedAccum += dt;
-            if (_fixedAccum > 0.25) _fixedAccum = 0.25;
-            if (Time.IsFrozen)
-            {
-                _fixedAccum = 0;
-                return;
-            }
-            while (_fixedAccum >= FixedDt)
-            {
-                Time.BeginFixedUpdate(FixedDt);
-                PhysicsCache.Tick();
-                Physics2D.Step((float)FixedDt);
-                SceneService.TickActiveBehaviors(Profiler.ScriptPhase.FixedUpdate);
-                CoroutineScheduler.TickFixed();
-                _fixedAccum -= FixedDt;
-            }
-        }
+        /// <summary>Fixed steps now run inside <see cref="TickUpdate"/>; kept so existing hosts still compile.</summary>
+        public void TickFixed() { }
 
         void WarmAllColliders()
         {

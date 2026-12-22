@@ -101,5 +101,13 @@ namespace Game_Engine.Core.Component
             };
             worldRadius = r * MathF.Max(1e-4f, radial);
         }
+
+        public override SN.Vector3 ClosestPoint(SN.Vector3 worldPoint)
+        {
+            GetWorldCapsule(out var a, out var b, out float r);
+            float d = Game_Engine.Core.Physics.GeometryQueries.DistancePointToSegment(worldPoint, a, b, out var onAxis);
+            if (d <= r) return worldPoint;
+            return onAxis + (worldPoint - onAxis) * (r / d);
+        }
     }
 }

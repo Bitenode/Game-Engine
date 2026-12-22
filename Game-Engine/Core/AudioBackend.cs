@@ -14,7 +14,8 @@ namespace Game_Engine.Core
 #elif !WINDOWS
     /// <summary>
     /// OpenAL backend for Linux/macOS/Android player builds.
-    /// Honors <see cref="AudioMixer"/> group volume/mute. Clips are decoded to PCM (wav/ogg/mp3/flac). DSP/reverb zones are not applied.
+    /// Honors <see cref="AudioMixer"/> group volume/mute. Clips are decoded to PCM (wav/ogg/mp3) in the background,
+    /// long clips stream. DSP/reverb zones are not applied.
     /// </summary>
     public static class AudioBackend
     {
@@ -30,7 +31,7 @@ namespace Game_Engine.Core
             {
                 for (int i = s_oneShots.Count - 1; i >= 0; i--)
                 {
-                    if (!s_oneShots[i].IsPlaying)
+                    if (!s_oneShots[i].IsPlaying && !s_oneShots[i].IsPaused)
                     {
                         try { s_oneShots[i].Dispose(); } catch { }
                         s_oneShots.RemoveAt(i);
@@ -39,7 +40,8 @@ namespace Game_Engine.Core
             }
         }
 
-        public static AudioHandle? Play(string filePath, float volume, float pitch, bool loop, string? mixerGroup = null)
+        public static AudioHandle? Play(string filePath, float volume, float pitch, bool loop, string? mixerGroup = null,
+            AudioClipLoadMode loadMode = AudioClipLoadMode.Auto)
         {
             if (!s_available) return null;
             ReapFinishedOneShots();
@@ -51,13 +53,28 @@ namespace Game_Engine.Core
                 ? AudioMixer.Master
                 : (AudioMixer.FindGroup(mixerGroup) ?? AudioMixer.Master);
 
-            if (!OpenAlAudio.TryPlay(abs, volume, pitch, loop, targetGroup, out var handle) || handle == null)
+            bool stream = AudioLoadPolicy.ShouldStream(loadMode, abs);
+            if (!OpenAlAudio.TryPlay(abs, volume, pitch, loop, targetGroup, stream, out var handle) || handle == null)
             {
                 Log.Warning($"[AudioBackend] OpenAL could not play {Path.GetFileName(abs)}");
                 return null;
             }
-            lock (s_activeHandles) s_activeHandles.Add(new WeakReference<AudioHandle>(handle));
+            lock (s_activeHandles)
+            {
+                if (s_activeHandles.Count > 64)
+                    s_activeHandles.RemoveAll(w => !w.TryGetTarget(out var h) || (!h.IsPlaying && !h.IsPaused));
+                s_activeHandles.Add(new WeakReference<AudioHandle>(handle));
+            }
             return handle;
+        }
+
+        /// <summary>Decode a clip in the background so a later <see cref="Play"/> starts instantly. Streamed clips are skipped.</summary>
+        public static void Preload(string filePath, AudioClipLoadMode loadMode = AudioClipLoadMode.Auto)
+        {
+            if (!s_available) return;
+            var abs = ResolveAudioPath(filePath);
+            if (abs == null || AudioLoadPolicy.ShouldStream(loadMode, abs)) return;
+            OpenAlAudio.Preload(abs);
         }
 
         public static void PlayOneShot(string filePath, float volume = 1f, string? mixerGroup = null)
@@ -69,7 +86,7 @@ namespace Game_Engine.Core
             }
         }
 
-        public static void ClearCache() => AudioClipCache.ClearCache();
+        public static void ClearCache() => OpenAlAudio.ClearCache();
 
         public static void StopAll()
         {
@@ -100,33 +117,38 @@ namespace Game_Engine.Core
     public sealed class AudioHandle : IDisposable
     {
         readonly uint _source;
-        readonly uint _buffer;
         readonly AudioMixerGroup? _mixerGroup;
         bool _disposed;
         float _volume, _pan, _pitch;
         bool _loop;
+        long _durationTicks;
 
         internal AudioHandle(
             uint source,
-            uint buffer,
-            TimeSpan duration,
             float volume,
             float pitch,
             bool loop,
+            bool streaming,
             AudioMixerGroup? mixerGroup)
         {
             _source = source;
-            _buffer = buffer;
-            Duration = duration;
             _volume = volume;
             _pitch = pitch;
             _loop = loop;
+            IsStreaming = streaming;
             _mixerGroup = mixerGroup;
         }
 
+        /// <summary>True while audible or about to be (still loading); false when paused, stopped or finished.</summary>
         public bool IsPlaying => !_disposed && OpenAlAudio.IsPlaying(_source);
-        public TimeSpan Duration { get; }
+        public bool IsPaused => !_disposed && OpenAlAudio.IsPaused(_source);
+        public bool IsLoading => !_disposed && OpenAlAudio.IsLoading(_source);
+        public bool IsStreaming { get; }
+        /// <summary>Clip length; zero until loaded.</summary>
+        public TimeSpan Duration => TimeSpan.FromTicks(System.Threading.Interlocked.Read(ref _durationTicks));
         public string? MixerGroup => _mixerGroup?.Name;
+
+        internal void SetDuration(TimeSpan duration) => System.Threading.Interlocked.Exchange(ref _durationTicks, duration.Ticks);
 
         public float Volume
         {
@@ -175,7 +197,7 @@ namespace Game_Engine.Core
         {
             if (_disposed) return;
             _disposed = true;
-            OpenAlAudio.Stop(_source, _buffer);
+            OpenAlAudio.Stop(_source);
         }
     }
 #else
@@ -244,10 +266,13 @@ namespace Game_Engine.Core
         }
 
         /// <summary>
-        /// Play an audio file through the shared mixer output and decoded PCM cache.
+        /// Play an audio file through the shared mixer output.
+        /// Never blocks on decoding: a clip that is not cached yet decodes on the thread pool and starts when ready,
+        /// and streamed clips (<paramref name="loadMode"/>) decode on their own thread while playing.
         /// Routes the voice through the requested <see cref="AudioMixer"/> group (and its parent chain up to Master).
         /// </summary>
-        public static AudioHandle? Play(string filePath, float volume, float pitch, bool loop, string? mixerGroup = null)
+        public static AudioHandle? Play(string filePath, float volume, float pitch, bool loop, string? mixerGroup = null,
+            AudioClipLoadMode loadMode = AudioClipLoadMode.Auto)
         {
             if (!s_available || string.IsNullOrWhiteSpace(filePath)) return null;
 
@@ -258,17 +283,28 @@ namespace Game_Engine.Core
                 return null;
             }
 
-            var clip = AudioClipCache.GetOrLoad(absPath);
-            if (clip == null) return null;
-
             try
             {
-                var voice = new CachedSoundSampleProvider(clip, volume, pitch, loop, mixerGroup);
+                IAudioVoice voice;
+                if (AudioLoadPolicy.ShouldStream(loadMode, absPath))
+                {
+                    voice = new StreamingSoundSampleProvider(absPath, volume, pitch, loop, mixerGroup);
+                }
+                else
+                {
+                    var cached = AudioClipCache.TryGetCached(absPath);
+                    voice = cached != null
+                        ? new CachedSoundSampleProvider(cached, volume, pitch, loop, mixerGroup)
+                        : new CachedSoundSampleProvider(AudioClipCache.GetOrLoadAsync(absPath), volume, pitch, loop, mixerGroup);
+                }
 
                 lock (s_mixerLock)
                 {
                     if (!EnsureOutputDeviceLocked())
+                    {
+                        voice.Stop();
                         return null;
+                    }
 
                     var targetGroup = string.IsNullOrWhiteSpace(mixerGroup)
                         ? AudioMixer.Master
@@ -288,7 +324,7 @@ namespace Game_Engine.Core
                     {
                         for (int i = s_activeHandles.Count - 1; i >= 0; i--)
                         {
-                            if (!s_activeHandles[i].TryGetTarget(out var h) || !h.IsPlaying)
+                            if (!s_activeHandles[i].TryGetTarget(out var h) || (!h.IsPlaying && !h.IsPaused))
                                 s_activeHandles.RemoveAt(i);
                         }
                     }
@@ -310,6 +346,15 @@ namespace Game_Engine.Core
         public static void PlayOneShot(string filePath, float volume = 1f, string? mixerGroup = null)
         {
             Play(filePath, volume, 1f, loop: false, mixerGroup: mixerGroup);
+        }
+
+        /// <summary>Start decoding a clip in the background so a later <see cref="Play"/> starts instantly. Streamed clips are skipped.</summary>
+        public static void Preload(string filePath, AudioClipLoadMode loadMode = AudioClipLoadMode.Auto)
+        {
+            if (!s_available || string.IsNullOrWhiteSpace(filePath)) return;
+            var absPath = ResolveAudioPath(filePath);
+            if (absPath == null || AudioLoadPolicy.ShouldStream(loadMode, absPath)) return;
+            _ = AudioClipCache.GetOrLoadAsync(absPath);
         }
 
         /// <summary>Clear the decoded PCM audio cache.</summary>
@@ -542,14 +587,20 @@ namespace Game_Engine.Core
     /// </summary>
     public sealed class AudioHandle : IDisposable
     {
-        private readonly CachedSoundSampleProvider _voice;
+        private readonly IAudioVoice _voice;
         private bool _disposed;
 
-        public bool IsPlaying => !_disposed && _voice.IsPlaying;
+        /// <summary>True while audible or about to be (still loading); false when paused, stopped or finished.</summary>
+        public bool IsPlaying => !_disposed && _voice.IsAlive && !_voice.IsPaused;
+        public bool IsPaused => !_disposed && _voice.IsAlive && _voice.IsPaused;
+        /// <summary>True while the clip is still decoding / the stream is opening (output is silent until ready).</summary>
+        public bool IsLoading => !_disposed && _voice.IsAlive && !_voice.IsReady;
+        public bool IsStreaming => _voice is StreamingSoundSampleProvider;
+        /// <summary>Clip length; zero until loaded.</summary>
         public TimeSpan Duration => _voice.Duration;
         public string? MixerGroup => _voice.MixerGroupName;
 
-        internal AudioHandle(CachedSoundSampleProvider voice)
+        internal AudioHandle(IAudioVoice voice)
         {
             _voice = voice;
         }

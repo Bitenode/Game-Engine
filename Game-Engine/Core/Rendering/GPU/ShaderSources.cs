@@ -59,6 +59,10 @@ public static class ShaderSources
         public const string DepthCopyFrag        = "PostProcess/DepthCopy.frag.glsl";
         public const string BlitFrag             = "PostProcess/Blit.frag.glsl";
         public const string DepthOfFieldFrag     = "PostProcess/DepthOfField.frag.glsl";
+        public const string BloomFrag            = "PostProcess/Bloom.frag.glsl";
+        public const string ExposureFrag         = "PostProcess/Exposure.frag.glsl";
+        public const string DecalVert            = "Effects/Decal.vert.glsl";
+        public const string DecalFrag            = "Effects/Decal.frag.glsl";
 
         public const string GridVert             = "Editor/Grid.vert.glsl";
         public const string GridFrag             = "Editor/Grid.frag.glsl";

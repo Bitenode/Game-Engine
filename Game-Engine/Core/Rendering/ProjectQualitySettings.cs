@@ -150,6 +150,24 @@ public sealed class ProjectQualitySettings
     /// <summary>True when the main light should render a shadow pass this frame.</summary>
     public bool ShouldRenderShadows(Light? mainLight) => ShadowsEnabled && (mainLight == null || mainLight.CastShadows);
 
+    /// <summary>
+    /// Point/spot shadow budget derived from the shadow switch and resolution cap: how many spot and
+    /// point lights may cast shadows and the per-tile resolution of the 4×4 local shadow atlas.
+    /// </summary>
+    public void LocalShadowBudget(out int maxSpot, out int maxPoint, out int tileResolution)
+    {
+        if (!ShadowsEnabled)
+        {
+            maxSpot = 0; maxPoint = 0; tileResolution = 0;
+            return;
+        }
+        int cap = Math.Clamp(ShadowResolutionCap, MinShadowResolution, MaxShadowResolution);
+        if (cap <= 512) { maxSpot = 1; maxPoint = 0; tileResolution = 256; }
+        else if (cap <= 1024) { maxSpot = 2; maxPoint = 1; tileResolution = 512; }
+        else if (cap <= 2048) { maxSpot = 4; maxPoint = 2; tileResolution = 512; }
+        else { maxSpot = 4; maxPoint = 2; tileResolution = 1024; }
+    }
+
     /// <summary>Scale a pixel dimension by <paramref name="renderScale"/> (clamped), never below 1.</summary>
     public static int ScaledDimension(int pixels, float renderScale)
     {

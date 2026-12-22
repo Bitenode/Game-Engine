@@ -95,6 +95,50 @@ public static class AtomicFile
     }
 
     /// <summary>
+    /// Raised (path, reason) when a file was unreadable and its <c>.bak</c> copy was loaded instead,
+    /// so the editor can tell the user. May fire on a background thread.
+    /// </summary>
+    public static event Action<string, string>? BackupRecovered;
+
+    /// <summary>Log and announce that <paramref name="path"/> was loaded from its backup.</summary>
+    public static void ReportBackupRecovery(string path, string reason)
+    {
+        Log.Warning($"[AtomicFile] '{path}': {reason}. Loaded the backup '{Path.GetFileName(path)}.bak' instead; "
+                    + "saving will replace the damaged file.");
+        try { BackupRecovered?.Invoke(path, reason); } catch { }
+    }
+
+    /// <summary>
+    /// Like <see cref="ReadAllTextWithBackupFallback(string)"/>, and also falls back to the backup when the
+    /// primary file exists but <paramref name="isValid"/> rejects (or throws on) its contents.
+    /// </summary>
+    public static string ReadAllTextWithBackupFallback(string path, Func<string, bool> isValid)
+    {
+        ArgumentNullException.ThrowIfNull(isValid);
+        var text = ReadAllTextWithBackupFallback(path);
+        string? problem = null;
+        try { if (!isValid(text)) problem = "contents are invalid"; }
+        catch (Exception ex) { problem = ex.Message; }
+        if (problem == null) return text;
+
+        var bak = path + ".bak";
+        if (File.Exists(bak))
+        {
+            try
+            {
+                var backup = File.ReadAllText(bak);
+                if (backup.Length > 0 && isValid(backup))
+                {
+                    ReportBackupRecovery(path, "the file is corrupt (" + problem + ")");
+                    return backup;
+                }
+            }
+            catch { }
+        }
+        throw new InvalidDataException($"'{Path.GetFileName(path)}' is corrupt: {problem}");
+    }
+
+    /// <summary>
     /// Reads UTF-8 text from <paramref name="path"/>. If <paramref name="path"/> is missing or
     /// 0 bytes and a non-empty <c>path + ".bak"</c> exists, logs a warning and reads the backup.
     /// </summary>
@@ -125,8 +169,9 @@ public static class AtomicFile
                 {
                     if (new FileInfo(bakPath).Length > 0)
                     {
-                        Log.Warning($"[AtomicFile] '{path}' is missing or empty; recovering from backup '{bakPath}'.");
-                        return File.ReadAllText(bakPath);
+                        var text = File.ReadAllText(bakPath);
+                        ReportBackupRecovery(path, "the file is missing or empty");
+                        return text;
                     }
                 }
                 catch

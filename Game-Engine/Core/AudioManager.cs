@@ -8,8 +8,7 @@ namespace Game_Engine.Core
 {
     /// <summary>
     /// Central audio manager — tracks all AudioSources and the active AudioListener.
-    /// Manages volume channels, spatial audio processing, and playback state.
-    /// Uses NAudio backend for real audio output.
+    /// Manages volume channels, spatial audio processing, playback state and the game pause.
     /// </summary>
     public static class AudioManager
     {
@@ -27,6 +26,36 @@ namespace Game_Engine.Core
 
         /// <summary>All registered audio sources.</summary>
         public static IReadOnlyList<AudioSource> Sources => _sources;
+
+        // ── Pause ──
+        private static bool _hostPaused;
+
+        /// <summary>
+        /// True while gameplay audio is paused: <see cref="Time.paused"/>, <see cref="Time.timeScale"/> 0, or the host
+        /// (editor Pause button) paused the game. Updated once per frame by <see cref="UpdateListenerTransform"/>.
+        /// AudioSources with <see cref="AudioSource.IgnorePause"/> keep playing.
+        /// </summary>
+        public static bool IsGameplayPaused { get; private set; }
+
+        /// <summary>Live pause condition (not yet applied to sources if it changed this frame).</summary>
+        public static bool ShouldPauseGameplay => _hostPaused || Time.IsFrozen;
+
+        /// <summary>Set by the game host when it suspends the whole game loop (e.g. the editor's Pause button).</summary>
+        public static void SetHostPaused(bool paused)
+        {
+            _hostPaused = paused;
+            UpdatePauseState();
+        }
+
+        /// <summary>Pause or resume gameplay sources if the pause condition changed.</summary>
+        public static void UpdatePauseState()
+        {
+            bool paused = ShouldPauseGameplay;
+            if (paused == IsGameplayPaused) return;
+            IsGameplayPaused = paused;
+            for (int i = 0; i < _sources.Count; i++)
+                _sources[i].SetGamePaused(paused);
+        }
 
         internal static void Register(AudioSource src)
         {
@@ -74,7 +103,7 @@ namespace Game_Engine.Core
                 _sources[i].Stop();
         }
 
-        /// <summary>Pause all playing audio sources.</summary>
+        /// <summary>Pause all playing audio sources (including those with IgnorePause).</summary>
         public static void PauseAll()
         {
             for (int i = 0; i < _sources.Count; i++)
@@ -91,15 +120,14 @@ namespace Game_Engine.Core
                 _sources[i].UnPause();
         }
 
-        /// <summary>Update the audio listener position/orientation from the active listener component.</summary>
+        /// <summary>
+        /// Per-frame audio update: applies the game pause to sources and pushes the listener transform to the backend.
+        /// </summary>
         public static void UpdateListenerTransform()
         {
+            UpdatePauseState();
             if (_listener == null || _listener.gameObject == null) return;
-            var world = SceneGraphUtil.AccumulateWorld(_listener.gameObject);
-            var pos = new SN.Vector3(world.M41, world.M42, world.M43);
-            var fwd = SN.Vector3.Normalize(new SN.Vector3(world.M31, world.M32, world.M33));
-            var up = SN.Vector3.Normalize(new SN.Vector3(world.M21, world.M22, world.M23));
-            AudioBackend.SetListenerPosition(pos, fwd, up);
+            AudioBackend.SetListenerPosition(_listener.GetWorldPosition(), _listener.GetWorldForward(), _listener.Transform.Up);
         }
 
         /// <summary>Shut down the audio system. Call on application exit.</summary>

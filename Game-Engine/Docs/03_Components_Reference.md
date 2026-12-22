@@ -19,10 +19,10 @@ Components are assigned to categories using the `[ComponentCategory("Name")]` at
 | **Effects** | Decal, ParticleEmitter, PostProcessVolume | `Core/Component/Effects/` |
 | **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, PlanetAmbientAudio, VegetationClearZone, LandmarkSolid, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
 | **Gameplay** | PlanetPlayerSpawner, PlanetTool | `Core/Component/Gameplay/` (PlanetTool ships in Standard Assets) |
-| **Navigation** | NavMeshAgent | `Core/Component/Navigation/` |
+| **Navigation** | NavMeshAgent, NavMeshObstacle, OffMeshLink | `Core/Component/Navigation/` |
 | **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator, NetworkSyncVars | `Core/Component/Networking/` |
-| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap, BoxCollider2D, CircleCollider2D, Rigidbody2D | `Core/Component/2D/` |
-| **UI** | Canvas, RectTransform, UIElement, UIText, UIImage, UIButton, UIPanel, UISlider, UIToggle, UIInputField, UIProgressBar, UILayoutGroup, UIScrollView, UIDropdown | `Core/Component/UI/` |
+| **2D** | Camera2D, SpriteRenderer, SpriteAnimator, Tilemap, BoxCollider2D, CircleCollider2D, CapsuleCollider2D, PolygonCollider2D, EdgeCollider2D, Rigidbody2D, PhysicsMaterial2D, DistanceJoint2D, HingeJoint2D, SpringJoint2D, FixedJoint2D | `Core/Component/2D/` |
+| **UI** | Canvas, RectTransform, UIElement, UIText, UIImage, UIButton, UIPanel, UISlider, UIToggle, UIInputField, UIProgressBar, UILayoutGroup, UIGridLayoutGroup, UIContentSizeFitter, UIScrollView, UIDropdown | `Core/Component/UI/` |
 | **AI** | BehaviorTreeRunner | `Core/AI/` |
 | **Dialogue** | DialogueRunner | `Core/Dialogue/` |
 | **Timeline** | TimelinePlayer | `Core/Timeline/` |
@@ -46,6 +46,7 @@ Custom script components compiled from `Assets/` or `Packages/` appear in a sepa
 - Each `Vector3` sub-property (X, Y, Z) fires individual change notifications for fine-grained UI binding
 - The `Enabled` property always returns `true` and the setter is ignored
 - Children inherit parent transforms for hierarchical positioning
+- **World API:** `WorldPosition`, `WorldRotation`, `LossyScale`, `LocalPosition`/`LocalRotation`/`LocalScale`, the cached `LocalToWorldMatrix`/`WorldToLocalMatrix`, `Forward`/`Right`/`Up`, `TransformPoint`/`InverseTransformPoint` (plus the Direction and Vector variants), `LookAt`, `Translate`, `Rotate`, `RotateAround`, `SetPositionAndRotation`. See [06 — Scripting API](06_Scripting_And_Extensibility.md#scripting-api--components-objects-transforms-math)
 - **Planet standing:** `SetRotationQuaternion` / `SetExplicitRotationMatrix` store an explicit orientation when Euler angles cannot represent feet-toward-center alignment. `GetRotationQuaternion()` prefers that value over Euler-derived rotation for the world matrix.
 
 ---
@@ -99,6 +100,10 @@ Illuminates the scene. Supports directional, point, and spot light types.
 | `ShadowResolution` | `int`   | `2048`         | Shadow map size per cascade, clamped to the project Quality Settings cap (256–4096) |
 | `CascadeCount` | `int`       | `4`            | CSM cascades (1–4, clamped to Quality Settings *Max cascades*) |
 | `CascadeSplitLambda` | `float` | —            | Cascade split blend: 0 = uniform, 1 = logarithmic |
+| `ShadowBias`   | `float`     | `0.05`         | Point/spot shadow depth bias (world units) |
+| `ShadowStrength` | `float`   | `1`            | Point/spot shadow darkness (0 = no shadow, 1 = full) |
+
+Point and spot lights with `CastShadows` render into the per-view local shadow atlas (spot = 1 tile, point = 6 tiles) within the project's `LocalShadowBudget`; the closest / brightest lights win. Up to 8 point/spot lights affect each object in the forward path.
 
 Only the **main light** (first enabled directional light, `Light.FindMainLight()`) owns shadow maps; its shadow fields take effect immediately and maps are rebuilt only when resolution or cascade count changes.
 
@@ -204,7 +209,7 @@ GPU-accelerated bone skinning for skeletal animation. Replaces `MeshRenderer` fo
 
 ## ReflectionProbe
 
-Box-style reflection probe: a **runtime 6-face RGBA8 cubemap** with GPU mipmaps, captured by `SceneRenderer.CaptureReflectionProbes` (1 probe/frame budget, reusable FBO/RBO, feedback-safe capture). Used for roughness-based specular IBL in both **Deferred** (`DeferredLighting.frag.glsl`) and **Forward** (`Standard.frag.glsl`) PBR lighting, falling back to `ProceduralSkyIBL` when no probe is active.
+Box-style reflection probe: a **runtime 6-face cubemap** (RGBA16F HDR by default, RGBA8 fallback) with GPU mipmaps, captured by `SceneRenderer.CaptureReflectionProbes` (1 probe/frame budget, reusable FBO/RBO, feedback-safe capture). Used for roughness-based specular IBL in both **Deferred** (`DeferredLighting.frag.glsl`) and **Forward** (`Standard.frag.glsl`) PBR lighting, falling back to `ProceduralSkyIBL` when no probe is active.
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
@@ -212,6 +217,13 @@ Box-style reflection probe: a **runtime 6-face RGBA8 cubemap** with GPU mipmaps,
 | `Intensity` | `float` | `0.35` | Specular IBL weight |
 | `Mode` | `ProbeRefreshMode` | `Baked` | `Baked` (capture when needed) or `Realtime` (periodic refresh) |
 | `RealtimeRefreshFrames` | `int` | `60` | Frames between realtime refreshes |
+| `BoxSize` | `Vector3` | `(20,20,20)` | Influence / projection box size (world units, scaled by the transform) |
+| `BoxOffset` | `Vector3` | `(0,0,0)` | Box center offset from the probe |
+| `BoxProjection` | `bool` | `false` | Parallax-correct reflections against the box (good for rooms) |
+| `BlendDistance` | `float` | `2` | Fade distance outside the box used when blending with the next-best probe |
+| `Hdr` | `bool` | `true` | Capture in RGBA16F linear HDR (brighter, unclipped highlights); off = legacy RGBA8 |
+
+Each shaded point blends the two best probes (`GetBestTwoForPosition`); the second weight comes from `BlendWeight` (inside the box = 1, fading to 0 over `BlendDistance`).
 
 **Runtime (not persisted):** `GPUTexture? GpuCubemap` — created by `EnsureGpuResources(GL)` when the view initializes probe GPU resources. The Inspector shows **status text** and **Request recapture** (`NeedsCapture`), not a file texture picker.
 
@@ -242,7 +254,7 @@ See the Materials and Textures document for full details.
 
 ## Colliders
 
-All colliders inherit from a `Collider` base class and provide `GetWorldAABB()` for broad-phase collision detection.
+All colliders inherit from a `Collider` base class and provide `GetWorldAABB()` for broad-phase collision detection. Physics queries (`Physics.Raycast`, casts, overlaps) test the real shapes; see [Physics and Collision — CollisionWorld](07_Physics_And_Collision.md#collisionworld).
 
 ### Collider (base)
 
@@ -250,8 +262,12 @@ All colliders inherit from a `Collider` base class and provide `GetWorldAABB()` 
 |----------|------|---------|-------------|
 | `IsTrigger` | `bool` | `false` | When **true**, the shape does not apply contact resolution; overlaps are reported as **trigger** events only. Editable in the Inspector for all collider types. See [Physics and Collision — Triggers and TriggerVolume](07_Physics_And_Collision.md#triggers-and-triggervolume). |
 
+**Methods:**
+- `ClosestPoint(worldPoint)` — nearest point on the collider (the point itself when inside a box/sphere/capsule; nearest surface point for meshes; AABB clamp for other types)
+- `AnyOverlap(out other)` — first other collider touching this one (exact for box/sphere/capsule)
+
 ### BoxCollider
-Axis-aligned box collision shape.
+Oriented box collision shape: local `Center`/`Size`, rotated and scaled with the GameObject.
 
 | Property | Type      | Default     | Description                    |
 |----------|-----------|-------------|--------------------------------|
@@ -259,10 +275,25 @@ Axis-aligned box collision shape.
 | `Size`   | `Vector3` | `(1, 1, 1)` | Box dimensions (width, height, depth) |
 
 **Methods:**
-- `GetLocalCorners(Vector3[])` — computes the 8 local-space corners of the box
-- `GetWorldAABB()` — computes the world-space axis-aligned bounding box
+- `GetWorldBox()` — world-space `OrientedBox` (centre, half extents = `Size * 0.5 * LossyScale`, axes from `WorldRotation`)
+- `GetWorldAABB()` — world AABB enclosing the oriented box (allocation-free)
+- `ClosestPoint(worldPoint)` — closest point on/in the oriented box
 
 **Use cases:** Walls, floors, crates, doors, platforms, triggers.
+
+### SphereCollider
+Sphere collision shape.
+
+| Property | Type      | Default     | Description                    |
+|----------|-----------|-------------|--------------------------------|
+| `Center` | `Vector3` | `(0, 0, 0)` | Offset from the Transform origin |
+| `Radius` | `float`   | `0.5`       | Local radius; world radius = `Radius` × largest absolute `LossyScale` axis |
+
+**Methods:**
+- `GetWorldSphere(out center, out radius)` — world-space centre and radius
+- `GetWorldAABB()` / `ClosestPoint(worldPoint)`
+
+**Use cases:** Balls, pickups, projectiles, round trigger zones.
 
 ### CapsuleCollider
 Capsule shape (cylinder with hemispherical caps), primarily used for character controllers.
@@ -277,6 +308,8 @@ Capsule shape (cylinder with hemispherical caps), primarily used for character c
 **Methods:**
 - `GetLocalCapsule(out a, out b, out r)` — returns the two capsule endpoints and clamped radius
 - `GetWorldAABB()` — computes world AABB with non-uniform scale support
+- `GetWorldCapsule(out a, out b, out radius)` — world segment and radius
+- `ClosestPoint(worldPoint)` — closest point on/in the capsule
 
 **Use cases:** Player characters, NPCs, cylindrical objects.
 
@@ -435,9 +468,12 @@ Physics body component with force/impulse integration, trigger events, collider 
 | `FreezePositionY` | `bool`  | `false` | Lock Y translation |
 | `FreezePositionZ` | `bool`  | `false` | Lock Z translation |
 | `CollisionDetection` | `CollisionDetectionMode` | `Discrete` | `Continuous` sweeps fast bodies so they don't tunnel through thin colliders |
+| `GravityScale`    | `float` | `1`     | Multiplier on `Physics.Gravity` (or planet gravity) |
+| `Interpolation`   | `RigidbodyInterpolation` | `None` | `Interpolate` blends the rendered pose between fixed steps |
 
 **Runtime state:**
-- `Velocity`, `AngularVelocity`
+- `Velocity` (world m/s), `AngularVelocity` (world rad/s)
+- `InverseMass` (0 when kinematic), `InertiaTensor` (local diagonal, from the collider shape), `IsSleeping`
 - `IsGrounded`, `GroundNormal`
 - `IsUnderwater`, `UnderwaterDepth`
 - `LocalUp` — world up relative to nearest planet (falls back to global +Y)
@@ -457,8 +493,32 @@ Physics body component with force/impulse integration, trigger events, collider 
 **Behavior callbacks:** Same as `CharacterController` — `TriggerDispatcher` invokes **`Behavior.OnTrigger*`** on both bodies involved, in addition to these **events**. Collisions call **`Behavior.OnCollisionEnter/Stay/Exit(Collision)`** on both GameObjects with proper per-contact tracking. `Collision` has `collider` (null for terrain/planet/ground), `gameObject`, `rigidbody`, `point`, `normal`, `relativeVelocity`, `IsTerrain`. See [07 — 3D collision callbacks](07_Physics_And_Collision.md#3d-collision-callbacks-and-continuous-collision-detection).
 
 **Methods:**
-- `AddForce(force)`, `AddImpulse(impulse)`, `AddForceAtPosition(force, worldPoint)`
+- `AddForce(force)`, `AddForce(force, ForceMode.Force | Acceleration | Impulse | VelocityChange)`, `AddImpulse(impulse)`
+- `AddTorque(torque)`, `AddForceAtPosition(force, worldPoint)` and `AddImpulseAtPosition(impulse, worldPoint)` (also add the lever-arm torque), `GetPointVelocity(worldPoint)`
+- `MovePosition(worldPos)`, `MoveRotation(worldRot)`
 - `WakeUp()` — wakes sleeping rigidbodies
+
+Dynamics, contacts, sleeping, interpolation and the `ProjectSettings/physics.json` options (gravity, fixed timestep, the Y = 0 fallback ground plane) are described in [07 — Rigid body dynamics](07_Physics_And_Collision.md#rigid-body-dynamics).
+
+---
+
+## PhysicsJoint
+
+Connects this object's `Rigidbody` to `ConnectedBodyPath` (or `ConnectedBody` from code), or to a world point when empty. Types: **Fixed**, **Hinge** (limits, motor), **Spring**, **Slider**, **BallSocket**, **Distance** (rod, or rope with `DistanceIsMaxOnly`).
+
+| Property | Default | Description |
+|---|---|---|
+| `Type` | `Fixed` | Joint type |
+| `Anchor` / `ConnectedAnchor` | `(0,0,0)` | Local anchor on each body (world point without a connected body); rotates with the body |
+| `AutoConfigureConnectedAnchor` | `false` | Snap the connected anchor to this body's anchor on the first step |
+| `Axis` | `(0,1,0)` | Hinge / slider axis in this body's local space |
+| `BreakForce` / `BreakTorque` | `0` | N / N·m that break the joint (0 = never) |
+| `SpringForce` / `SpringDamper` / `SpringTargetDistance` | `100` / `10` / `0` | Spring stiffness (N/m), damping (N·s/m), rest length |
+| `Distance` / `DistanceIsMaxOnly` | `-1` / `false` | Rod length (−1 = initial distance); rope mode |
+| `UseLimits`, `LimitMin` / `LimitMax` | off, `-45` / `45` | Hinge angle limits (degrees from the start pose) |
+| `UseMotor`, `MotorTargetVelocity`, `MotorForce` | off, `0`, `10` | Hinge motor speed (deg/s) and max torque (N·m) |
+
+Runtime: `IsBroken`, `CurrentForce`, `CurrentTorque`, `HingeAngle`, event `OnJointBreak`, `Break()`, `Repair()`. Behaviors implementing `IJointBreakHandler` get `OnJointBreak(joint, force)`. See [07 — Physics Joints](07_Physics_And_Collision.md#physics-joints).
 
 ---
 
@@ -805,6 +865,22 @@ Billboard particle system with emission shapes, sub-emitters, and preset configu
   - rain streak mode: `StretchAlongVelocity` + `StretchLength` elongate billboards along fall direction
   - when the nearest planet has compiled **`PlanetPhysics`** recipes, gravity and air-drag multipliers follow `PlanetConfig.SampleSurfaceGravity` / `SampleAirDragMultiplier` (same as `Rigidbody`)
 
+### Rendering, Curves, Bursts and Collision
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `BlendMode` | `ParticleBlendMode` | `Auto` | `Alpha`, `Additive`, `Premultiplied`; `Auto` keeps the legacy choice per look/preset (`EffectiveBlendMode`) |
+| `TexturePath` | `string` | `""` | Particle texture (falls back to the `MeshRenderer` albedo) |
+| `SortByDistance` | `bool` | `true` | Back-to-front sort for alpha/premultiplied blending (additive never sorts) |
+| `Lit` | `bool` | `false` | Ambient + sun + nearest point lights tint the particle |
+| `IsWeather` | `bool` | `false` | Drawn in the full-screen weather overlay pass (legacy `BiomeWeatherPrecipitation_*` names still count) |
+| `SizeOverLifetime` / `ColorOverLifetime` / `AlphaOverLifetime` | `Vector4` | `(0,⅓,⅔,1)` | 4-key curves evaluated over normalized age; the default reproduces the old linear start→end lerp |
+| `SpeedOverLifetime` | `Vector4` | `(1,1,1,1)` | Velocity multiplier curve |
+| `BurstCount` / `BurstInterval` / `BurstCycles` / `BurstDelay` | `int`/`float`/`int`/`float` | `0` / `1` / `1` / `0` | Burst schedule after `Play()` (`BurstCycles = 0` repeats forever) |
+| `Collision` | `ParticleCollisionMode` | `None` | `Plane` (`CollisionPlaneNormal`, `CollisionPlaneOffset`) or `World` (physics raycast) |
+| `Bounce` / `CollisionFriction` / `KillOnCollision` | `float`/`float`/`bool` | `0.3` / `0.9` / `false` | Collision response |
+
+**Script API:** `Emit(count, worldPosition?)` spawns particles immediately (does not start continuous emission); `EvaluateOverLifetime(t, out size, out color)`.
+
 ### Presets
 | Preset   | Description                                |
 |----------|--------------------------------------------|
@@ -824,13 +900,14 @@ Post-processing effects applied as a full-screen pass after scene rendering. Sup
 **Available effects:**
 | Effect | Description |
 |--------|-------------|
-| **Bloom** | Bright areas glow and bleed into surrounding pixels |
+| **Bloom** | Multi-level mip-chain bloom (`BloomThreshold`, `BloomKnee` soft knee, `BloomIntensity`, `BloomIterations` = mip levels, max 8) |
+| **Auto Exposure** | Eye adaptation from average scene luminance (`AutoExposureEnabled`, `AutoExposureKey`, `AutoExposureMin/Max`, `AutoExposureSpeedUp/Down`); HDR scenes only |
 | **SSAO** | Screen-space ambient occlusion (radius, intensity, bias, sample count, depth sigma) |
 | **SSR** | Screen-space reflections (ray steps, roughness cutoff, max distance) |
 | **TAA** | Temporal anti-aliasing (frame blend, sharpen) |
 | **Fog** | World-position Distance & Height Fog reconstructed from `uDepthTex` |
 | **Volumetric Fog** | Ray-marched volumetric scattering with shadow sampling, height falloff, and 3D noise |
-| **Color Grading** | Brightness, Contrast, Saturation, Exposure adjustments |
+| **Color Grading** | Brightness, Contrast, Saturation, Exposure, `ColorFilter` (RGB multiplier), `Lift` / `Gamma` / `Gain` (shadows / midtones / highlights; neutral = 0 / 1 / 1) |
 | **Tone Mapping** | HDR to LDR conversion (Reinhard or ACES methods) |
 | **Vignette** | Darkened edges around the screen |
 | **FXAA** | Fast approximate anti-aliasing |
@@ -865,30 +942,53 @@ Post-processing effects applied as a full-screen pass after scene rendering. Sup
 
 ## AudioSource
 
-3D spatial audio emitter with distance attenuation, stereo panning, and channel routing.
+3D spatial audio emitter with distance rolloff, stereo panning with spread, Doppler, pause handling, streaming, and channel routing.
 
 | Property        | Type           | Default  | Description                        |
 |-----------------|----------------|----------|------------------------------------|
-| `Volume`        | `float`        | `1.0`    | Playback volume (0-1)              |
+| `ClipPath`      | `string`       | `""`     | Audio file (`.wav`, `.ogg`, `.mp3`; `.flac`/`.aiff` on Windows) |
+| `LoadMode`      | `AudioClipLoadMode` | `Auto` | `Auto` streams large files, `DecompressOnLoad` decodes the whole clip into memory, `Streaming` always streams |
+| `Volume`        | `float`        | `1.0`    | Playback volume (0-2)              |
 | `Pitch`         | `float`        | `1.0`    | Playback pitch multiplier          |
 | `Loop`          | `bool`         | `false`  | Loop the audio clip                |
-| `PlayOnAwake`   | `bool`         | `false`  | Start playback when entering play mode |
+| `PlayOnAwake`   | `bool`         | `true`   | Start playback when entering play mode |
 | `Mute`          | `bool`         | `false`  | Mute the audio source              |
+| `IgnorePause`   | `bool`         | `false`  | Keep playing while the game is paused (UI clicks, pause-menu music) |
 | `SpatialBlend`  | `float`        | `1.0`    | 0 = 2D (no spatialization), 1 = full 3D |
-| `MinDistance`    | `float`        | varies   | Distance at which volume starts attenuating |
-| `MaxDistance`    | `float`        | varies   | Distance at which volume reaches minimum |
-| `DopplerLevel`  | `float`        | varies   | Doppler effect intensity           |
+| `RolloffMode`   | `AudioRolloffMode` | `Linear` | `Linear`, `Logarithmic` or `Custom` (see below) |
+| `MinDistance`    | `float`        | `1`      | Full volume up to this distance (`Linear` / `Logarithmic`) |
+| `MaxDistance`    | `float`        | `50`     | `Linear`: silent here. `Logarithmic`: attenuation stops here. `Custom`: curve x = distance / MaxDistance |
+| `CustomRolloffCurve` | `string`  | `"0:1, 0.1:0.6, 0.35:0.2, 1:0"` | `Custom` keys as `distance:volume` pairs, distance as a fraction of `MaxDistance` (0–1), linearly interpolated |
+| `Spread`        | `float`        | `0`      | Stereo spread in degrees (0–360): 0 = point source (full pan), 90 = half pan, 180 = centered, 360 = mirrored |
+| `DopplerLevel`  | `float`        | `0`      | Doppler pitch shift (0 = off, 1 = physical, up to 5); limited to one octave up or down |
 | `Channel`       | `AudioChannel` | `SFX`    | Audio channel: Master, Music, or SFX |
 | `MixerGroup`    | `string`       | `""`     | Optional `AudioMixer` group name (e.g. `SFX`, `Music`, `Footsteps`, `Weapons`, `Ambient`, `UI`, `Voice`); defaults to `Channel` when empty |
 
-**Volume computation:** Final volume = source volume × channel volume × master volume × mixer group effective volume × distance attenuation × occlusion
+Read-only runtime state: `IsPlaying` (also true while the clip is still loading), `IsPaused`, `IsLoading`, `Velocity`, `CurrentDopplerPitch`.
 
-**Pan computation:** Stereo panning based on the dot product of the listener's right vector and the source-to-listener direction.
+**Volume computation:** Final volume = source volume × channel volume × master volume × mixer group effective volume × distance rolloff × occlusion. The mixer group is looked up once and cached until `MixerGroup`, `Channel` or the mixer hierarchy changes.
+
+**Rolloff modes:**
+- `Linear` (default, same as earlier versions) — 1 up to `MinDistance`, straight line to 0 at `MaxDistance`.
+- `Logarithmic` — `MinDistance / distance` (inverse distance, like real sound). It stays at its `MaxDistance` value beyond `MaxDistance`, so raise `MinDistance` for loud sources.
+- `Custom` — the `CustomRolloffCurve` keys. Example: `"0:1, 0.5:0.8, 1:0"` keeps the sound loud for the first half of the range.
+
+**Pan computation:** Dot product of the listener's world right vector and the direction to the source, scaled by `SpatialBlend` and by `1 - Spread / 180`.
+
+**Doppler:** Source and listener velocities are estimated from their world positions each frame (smoothed; jumps faster than 500 units/s count as teleports). Pitch multiplier = `(c + listenerApproachSpeed) / (c - sourceApproachSpeed)` with `c = 343` units/s, both speeds scaled by `DopplerLevel × SpatialBlend`, clamped to 0.5–2.
+
+**Pause:** Gameplay sources pause while `Time.paused` is true, `Time.timeScale` is 0, or the editor's **Pause** button is pressed, and resume where they left off. Sources with `IgnorePause` keep playing. `Play()` during a pause starts the clip paused. `Pause()` / `UnPause()` are independent of the game pause (`UnPause()` does not override a game pause). `AudioManager.PauseAll()` pauses every source, including `IgnorePause` ones.
+
+**Loading & streaming:** `Play()` never blocks. A clip that is not decoded yet decodes on a background thread and starts as soon as it is ready (`IsLoading` is true meanwhile). `Awake` preloads the clip, so `PlayOnAwake` sources usually start without delay. With `LoadMode = Auto`, compressed files over 1 MB (`AudioLoadPolicy.AutoStreamCompressedBytes`, about a minute at 128 kbps) and uncompressed files over 10 MB (`AutoStreamPcmBytes`) stream from disk through a ~2 s buffer instead of being decoded whole (a 4-minute song uses about 0.7 MB instead of about 85 MB).
+
+**Formats:** `.ogg` (Vorbis) is decoded by **NVorbis** and, off Windows, `.mp3` by **NLayer**. Both are fully managed, so they work in every player (Windows, Linux, macOS, Android, Xbox). On Windows `.mp3`, `.wav`, `.aiff` and `.flac` use NAudio / Windows codecs (MP3 falls back to NLayer if the codec fails). Off Windows, `.flac` and `.aiff` are not supported: convert them to `.ogg` or `.wav`.
 
 **Runtime & Backend:**
-- Uses `AudioHandle` for playback control (volume, pitch, pan, loop, pause, resume, stop).
-- **Decoded PCM Clip Cache (`AudioClipCache`):** Decodes `.wav`, `.mp3`, `.ogg`, etc. once into a thread-safe `44.1 kHz` stereo IEEE-float PCM buffer keyed by normalized file path + last-write timestamp (with LRU memory cap and automatic `ClearCache()` on project close / shutdown).
-- **Shared Mixer Output (`AudioBackend`):** On Windows (NAudio), all active voices (`CachedSoundSampleProvider` with volume, stereo pan, linear-resampled pitch, loop, and pause) mix through a single shared `WaveOutEvent` + hierarchical `MixingSampleProvider` bus graph routed by `MixerGroup` up to `Master`, followed by `ReverbZone` processing.
+- Uses `AudioHandle` for playback control (volume, pitch, pan, loop, pause, resume, stop; `IsPaused`, `IsLoading`, `IsStreaming`).
+- `AudioBackend.Play(path, volume, pitch, loop, mixerGroup, loadMode)` and `AudioBackend.Preload(path, loadMode)` are available to scripts as well.
+- **Decoded PCM Clip Cache (`AudioClipCache`):** Decodes `.wav`, `.mp3`, `.ogg`, etc. once on the thread pool (`GetOrLoadAsync`; concurrent requests share one decode) into a thread-safe `44.1 kHz` stereo IEEE-float PCM buffer keyed by normalized file path + last-write timestamp (with LRU memory cap and automatic `ClearCache()` on project close / shutdown).
+- **Shared Mixer Output (`AudioBackend`):** On Windows (NAudio), all active voices (`CachedSoundSampleProvider` for decoded clips, `StreamingSoundSampleProvider` for streamed ones; both with volume, stereo pan, linear-resampled pitch, loop, and pause) mix through a single shared `WaveOutEvent` + hierarchical `MixingSampleProvider` bus graph routed by `MixerGroup` up to `Master`, followed by `ReverbZone` processing.
+- **OpenAL (Linux / macOS / Android players):** Clips decode to 16-bit PCM in the background and are cached (128 MB budget); streamed clips use a queue of four ~0.25 s buffers. Only mono clips are panned (OpenAL does not position stereo buffers).
 - **Real-Time `AudioMixer` DSP Effects (`AudioMixerGroupProvider`):** Zero-allocation-per-callback stereo DSP chain wired for all 7 `AudioEffectType`s per mixer group (with parent-bus inheritance up to `Master`):
   1. `LowPassFilter` — biquad low-pass filter (`CutoffHz`, `Resonance`)
   2. `HighPassFilter` — biquad high-pass filter (`CutoffHz`, `Resonance`)
@@ -906,8 +1006,9 @@ Post-processing effects applied as a full-screen pass after scene rendering. Sup
 Audio listener component that provides the reference point for spatial audio calculations. Only one `AudioListener` should be active in the scene at a time.
 
 **Provides:**
-- World position for distance attenuation calculations
-- World orientation (forward + right vectors) for stereo panning
+- World position for distance attenuation calculations (parented listeners use their true world position)
+- World orientation (forward + right vectors, including parent rotation) for stereo panning
+- `Velocity` (estimated each frame) for Doppler
 
 ---
 
@@ -1251,13 +1352,16 @@ Decal projection component for rendering textures onto surfaces.
 | `AngleFade`    | `float`            | `60`             | Fade angle for steep surfaces (degrees)  |
 | `Lifetime`     | `float`            | `0`              | Auto-destroy after N seconds (0 = infinite) |
 | `FadeOutTime`  | `float`            | `1.0`            | Fade-out duration at end of lifetime     |
+| `Projected`    | `bool`             | `true`           | Project onto scene depth (wraps over uneven geometry); off = legacy flat quad |
 
-The draw path applies **Color**, **Opacity**, lifetime **fade-out** (`EffectiveOpacity`), and **AngleFade** against the active camera each frame.
+The draw path applies **Color**, **Opacity**, lifetime **fade-out** (`EffectiveOpacity`), and **AngleFade** each frame. Projected decals fade by the angle between the receiving surface and the projection axis; legacy quads fade against the camera. Decal textures are loaded once per path and shared (`TexturePathCache`).
 
 **Projection modes:**
-- **Forward** — quad in XY plane facing -Z (for walls)
-- **Up** — quad in XZ plane facing +Y (for floors/ground)
-- **Down** — quad in XZ plane facing -Y (for ceilings)
+- **Forward** — box `Width × Height × Depth` along -Z (for walls)
+- **Up** — box projecting onto surfaces facing +Y (for floors/ground)
+- **Down** — box projecting onto surfaces facing -Y (for ceilings)
+
+Projected decals need a texture-backed scene target (deferred, or forward with post-processing); otherwise the flat quad is drawn.
 
 **Script spawning:**
 ```csharp
@@ -1292,6 +1396,9 @@ Navigation mesh agent component with A* pathfinding on baked navigation meshes.
 - `HasPath` / `PathPending` / `RemainingDistance` / `Velocity` / `CurrentSpeed`
 - `PathPending` is true only while `SetDestination` is inside `NavMesh.FindPath`. The search is synchronous, so the flag is clear again before the call returns
 - `Path` — current waypoint list (for debug drawing)
+- `IsOnOffMeshLink` — true while walking the straight segment of an `OffMeshLink` (height snapping is paused)
+
+The agent reads and writes its **world** position (`Transform.WorldPosition`), so parented agents work. With `AutoRepath`, it also repaths (at most every 0.2 s) when an obstacle changes the carved area or the NavMesh is re-baked.
 
 **Events:**
 - `OnPathComplete` — fired when destination is reached or pathfinding fails
@@ -1305,13 +1412,62 @@ Navigation mesh agent component with A* pathfinding on baked navigation meshes.
 **NavMesh static API:**
 ```csharp
 NavMesh.Bake();                                    // Bake from scene geometry (agent height/radius)
+await NavMesh.BakeAsync(h, r, maxSlope);           // Same bake, heavy processing on a worker task (Task<bool>)
 NavMesh.BakeFromScene();                           // Uses the first NavMeshAgent Radius/Height
+await NavMesh.BakeFromSceneAsync();                // Async variant
 NavMesh.EnsureBaked();                             // Bake if nothing is baked yet
-NavMesh.FindPath(start, end);                      // A* pathfinding
+NavMesh.FindPath(start, end);                      // A* + funnel smoothing (endpoints projected onto the mesh)
 NavMesh.SamplePosition(pos, out hit);              // Closest point on NavMesh
 NavMesh.SampleHeight(pos, out y);                  // Surface height at XZ
 NavMesh.Raycast(origin, dir, maxDist, out hit);    // Raycast against NavMesh
+NavMesh.IsTriangleBlocked(tri);                    // Carved by a NavMeshObstacle?
+NavMesh.UpdateCarving();                           // Re-evaluate moved obstacles now (FindPath does this too)
+// Also: IsBaking, DataVersion, CarvingVersion, BlockedTriangleCount, Obstacles, OffMeshLinks, WeldEpsilon (0.01)
 ```
+
+**How baking works:**
+- **Welding & adjacency** — vertices closer than `NavMesh.WeldEpsilon` (spatial hash) are merged, so separately meshed floors that share an edge position connect. Edges that are collinear and overlap (T-junctions, e.g. a 2 m strip against the middle of a 10 m floor edge) are linked too. Adjacency, portals and an XZ bucket grid are built once per bake and cached; `FindPath` never rebuilds them.
+- **Ceiling clearance** — walkable triangles are subdivided into small cells (about half the agent radius, coarser if a scene would exceed ~262k cells). A cell is dropped when a box-like collider overlaps the column from 0.1 m above the surface up to the agent height, or an upward physics raycast hits a mesh/capsule collider inside it. Triggers, the surface's own non-mesh colliders, and moving actors (NavMeshAgent, NavMeshObstacle, non-kinematic Rigidbody, CharacterController) are ignored.
+- **Wall clearance (approximate erosion)** — a cell is dropped when its centroid lies within the agent radius of an open edge of the walkable area (mesh border, clearance hole) or of an edge of a steep (non-walkable) source triangle. Accuracy is about ± half a cell; narrow ledges smaller than the radius disappear. If erosion would remove everything, it is skipped with a warning. Surviving cells are merged back into triangles of at most max(2 m, 4 × radius).
+- **Closest triangle** — path endpoints resolve to the true closest point on a triangle (grid ring search). Surfaces between 0.3 m above and agent height + 0.3 m below the point are preferred, so a point standing on a floor picks the floor rather than a nearer ramp or platform overhead.
+- **Smoothing** — the A* triangle corridor is string-pulled with the simple stupid funnel algorithm, then corners with direct line of sight on the mesh are dropped. An open area gives a two-point path; corners hug obstacles at about the agent radius.
+- **`BakeAsync`** — scene geometry and physics clearance queries run synchronously on the calling (main) thread, because the physics world is not thread-safe. Welding, adjacency, erosion and the grid run on a worker task. The finished mesh replaces the old one atomically, and queries keep using the old mesh until then. A later `Bake`, `BakeAsync` or `Clear` supersedes a pending result, which then returns `false`.
+- Objects with `NavMeshAgent` or `NavMeshObstacle` (and their children) are not baked as walkable geometry. Vertical steps between separate surfaces are not auto-connected; use an `OffMeshLink`.
+
+---
+
+## NavMeshObstacle
+
+Dynamic obstacle that carves the baked NavMesh without a re-bake. Triangles overlapping the obstacle's world-space shape (grown by the baked agent radius, and extended downward by the baked agent height) are blocked for pathfinding. Carving blocks whole NavMesh triangles, so the carved area can be up to one triangle (≤ max(2 m, 4 × radius)) larger than the shape. Moving, rotating or resizing the obstacle re-evaluates only its own triangles on the next path query or `NavMesh.UpdateCarving()`.
+
+| Property | Type                   | Default     | Description                                   |
+|----------|------------------------|-------------|-----------------------------------------------|
+| `Shape`  | `NavMeshObstacleShape` | `Box`       | `Box` (oriented box) or `Capsule` (upright cylinder footprint) |
+| `Center` | `Vector3`              | `(0, 0, 0)` | Local center                                  |
+| `Size`   | `Vector3`              | `(1, 1, 1)` | Box size (local units)                        |
+| `Radius` | `float`                | `0.5`       | Capsule radius (local units)                  |
+| `Height` | `float`                | `2`         | Capsule height (local units)                  |
+
+- `CarvedTriangleCount` — triangles currently blocked by this obstacle
+- A path's destination inside a carved area resolves to the closest unblocked triangle. A start inside one is allowed, so agents can walk out
+- Carving affects `FindPath` / agents only; `SamplePosition` / `SampleHeight` still see the full mesh
+
+---
+
+## OffMeshLink
+
+Connects two NavMesh locations that walkable triangles do not join, such as jumps, drops, gaps and ladders. A* treats the link as an extra graph edge between the triangles nearest each endpoint (within max(1 m, agent height)). Agents traverse it in a straight line, with `IsOnOffMeshLink` true and height snapping paused.
+
+| Property        | Type      | Default     | Description                                     |
+|-----------------|-----------|-------------|-------------------------------------------------|
+| `StartPoint`    | `Vector3` | `(0, 0, 0)` | Local start point                               |
+| `EndPoint`      | `Vector3` | `(0, 0, 2)` | Local end point                                 |
+| `Bidirectional` | `bool`    | `true`      | Allow traversal End → Start too                 |
+| `CostOverride`  | `float`   | `-1`        | Traversal cost; ≤ 0 uses the endpoint distance  |
+| `Activated`     | `bool`    | `true`      | Disable without removing the component          |
+
+- `WorldStart` / `WorldEnd` — endpoint positions in world space
+- Moving the GameObject or editing the properties takes effect on the next path query
 
 ---
 
@@ -1379,9 +1535,11 @@ Sprite and tilemap images default to **Point** filtering, **Clamp** and no mipma
 
 XY-plane collision stepped by `Physics2D` during FixedUpdate. Honors `Time` pause/timeScale and physics layers/matrix. Collides with other `Collider2D`s and `Tilemap` cells flagged `HasCollision`.
 
-- `Collider2D` (base): `OffsetX`, `OffsetY`, `IsTrigger`.
-- `BoxCollider2D`: `SizeX`, `SizeY`. `CircleCollider2D`: `Radius`.
-- `Rigidbody2D`: `GravityScale`, `UseGravity`, `IsKinematic`, `Drag`, `Mass`, `CollisionLayerMask`; runtime `Velocity`/`VelocityX`/`VelocityY`, `AddForce`, `AddImpulse`, `IsGrounded`, `IsTouchingCeiling`, `IsTouchingWall`. Adds a `BoxCollider2D` only when the object has no `Collider2D`.
+- `Collider2D` (base): `OffsetX`, `OffsetY` (rotated with the object, not scaled), `IsTrigger`; shapes use the world position, world Z rotation and lossy scale.
+- `BoxCollider2D`: `SizeX`, `SizeY` (oriented box when rotated off 90° steps). `CircleCollider2D`: `Radius`. `CapsuleCollider2D`: `SizeX`, `SizeY`, `Direction` (Vertical/Horizontal). `PolygonCollider2D`: `Points` (`"x,y;x,y;…"`, convex hull used). `EdgeCollider2D`: `Points` (open polyline), `EdgeRadius`.
+- `Rigidbody2D`: `GravityScale`, `UseGravity`, `IsKinematic`, `Drag`, `Mass`, `CollisionLayerMask`, `FreezeRotation` (default **on**), `AngularDrag`; runtime `Velocity`/`VelocityX`/`VelocityY`, `AngularVelocity` (deg/s), `Rotation`, `Position`, `Inertia`, `AddForce`, `AddImpulse`, `AddTorque`, `AddAngularImpulse`, `AddForceAtPosition`, `AddImpulseAtPosition`, `GetPointVelocity`, `IsGrounded`, `IsTouchingCeiling`, `IsTouchingWall`. Adds a `BoxCollider2D` only when the object has no `Collider2D`.
+- `PhysicsMaterial2D`: `Friction` (0.4), `Bounciness` (0) for every collider on its GameObject; without any material contacts are frictionless and inelastic as before.
+- Joints (`Joint2D` base: `ConnectedBodyPath`, `AnchorX/Y`, `ConnectedAnchorX/Y`, `AutoConfigureConnectedAnchor`, `EnableCollision`, `BreakForce`, `BreakTorque`, event `OnJointBreak`, `IJointBreak2DHandler`): `DistanceJoint2D` (`Distance`, `AutoConfigureDistance`, `MaxDistanceOnly`), `HingeJoint2D` (`UseLimits`, `LowerAngle`, `UpperAngle`, `UseMotor`, `MotorSpeed`, `MaxMotorTorque`), `SpringJoint2D` (`Distance`, `Frequency`, `DampingRatio`), `FixedJoint2D`. See [07 — 2D joints](07_Physics_And_Collision.md#2d-joints).
 - Callbacks: `OnCollisionEnter2D/Stay2D/Exit2D(Collision2D)`, `OnTriggerEnter2D/Stay2D/Exit2D(Collider2D)`. Queries: `Physics2D.Raycast`, `RaycastAll`, `OverlapBox`, `OverlapCircle`. See [07 — 2D physics](07_Physics_And_Collision.md#2d-physics-xy-plane).
 
 ---
@@ -1771,6 +1929,9 @@ float v = Input.GetAxis("Vertical");
 bool jumped = Input.GetActionDown("Jump");
 bool used = Input.GetActionDown("Interact");
 Vector2 mouse = Input.MouseDelta;
+bool p2Jump = Input.GetActionDown("Jump", 1);   // player 2's pad only
+for (int i = 0; i < Input.TouchCount; i++) { var t = Input.GetTouch(i); /* t.Position, t.Phase */ }
+Input.DisableActionMap("Gameplay");             // e.g. while a menu is open
 
 // Time
 float dt = Time.DeltaTime;
@@ -1817,12 +1978,20 @@ Canvas (root)
             ├─ UIToggle      — Checkbox toggle
             ├─ UIInputField  — Text input box
             ├─ UIProgressBar — Non-interactive progress fill
-            ├─ UILayoutGroup — Vertical / horizontal child stack
-            ├─ UIScrollView  — Clip + wheel / drag scroll
-            └─ UIDropdown    — Cycle options (click, arrows, submit)
+            ├─ UILayoutGroup       — Vertical / horizontal child stack
+            ├─ UIGridLayoutGroup   — Equal cells in rows / columns
+            ├─ UIContentSizeFitter — Resize to content (layout, text or children)
+            ├─ UIScrollView        — Clip + wheel / drag / touch scroll with inertia
+            └─ UIDropdown          — Cycle options (click, arrows, submit)
 ```
 
-The `UIEventSystem` processes pointer, keyboard, and gamepad input each frame, raycasting against `RectTransform` rects on **Screen Space Overlay** and **Screen Space Camera** canvases (both currently draw as overlays). It keeps `UIElement.IsPointerOver` and `UIElement.IsPointerPressed` in sync. **Tab** / **Shift+Tab**, arrow keys, and D-pad move `Focusable` selection; **Enter**, **Space**, or gamepad **A** submit. `UIEventSystem.PointerOverUI` can be checked to prevent game input when the pointer is over a UI element. `UIEventSystem.FocusedElement` is the keyboard/pad selection.
+The `UIEventSystem` processes pointer, keyboard, and gamepad input each frame, raycasting against `RectTransform` rects on **Screen Space Overlay** and **Screen Space Camera** canvases (both currently draw as overlays), topmost `SortOrder` first. When no screen-space element is hit, the pointer is turned into a ray from the active camera and tested against **World Space** canvases; the nearest canvas with an element under the ray wins (3D geometry in front of a world canvas does not block the click). It keeps `UIElement.IsPointerOver` and `UIElement.IsPointerPressed` in sync. `UIEventSystem.PointerOverUI` can be checked to prevent game input when the pointer is over a UI element. Touch input drives the UI through mouse emulation (first finger = left button).
+
+**Focus navigation.** `UIEventSystem.FocusedElement` is the keyboard/pad selection; set it from code with `UIEventSystem.Focus(element)`. **Tab** / **Shift+Tab** step through `Focusable` elements in hierarchy order. Arrow keys and the D-pad move **spatially** (`UIEventSystem.NavigationMode = UINavigationMode.Spatial`, the default): the nearest focusable element in that direction wins, favouring elements straight ahead (`SpatialPerpendicularWeight`, default 2). An element's `NavigateUp/Down/Left/Right` (GameObject names, set in the Inspector) override the spatial choice. If nothing lies in that direction focus falls back to the next/previous element (`SpatialFallbackToSequential`). `UINavigationMode.Sequential` restores the old list order for every arrow. Left/Right on a focused `UISlider` change its value and on a `UIDropdown` cycle its options. **Enter**, **Space**, or gamepad **A** submit. Navigation pauses while `InputRebinder` is listening.
+
+**Dragging.** `OnDrag(delta)` receives the pointer movement in viewport pixels (Y down) each frame after the pointer moved more than 3 px; `OnEndDrag()` runs on release. Elements that do not override `OnDrag` (buttons, images, panels…) pass the drag to the nearest enclosing `UIScrollView`, so lists scroll when dragged anywhere, including by touch.
+
+**Renderer helpers.** `Canvas.GetScreenSpaceCanvases()` and `Canvas.GetWorldSpaceCanvases()` return active canvases sorted by `SortOrder` without allocating (the list is reused, iterate it immediately). `canvas.GetWorldSpaceModelMatrix()` is the canvas-pixels → world matrix and `canvas.TryRaycastWorld(origin, dir, out point, out distance)` hits a world canvas with a ray.
 
 Before each element is drawn, `CanvasRenderer` calls `AdvanceOpacityTransition` so optional opacity easing (`OpacityTargetEnabled`, `OpacityTarget`, `OpacityTransitionSpeed`) runs every frame.
 
@@ -1896,6 +2065,7 @@ Abstract base class for all UI elements. Requires `RectTransform`. Provides comm
 | `OpacityTransitionSpeed` | `float` | `0` | Seconds to ease `Opacity` toward `OpacityTarget` when targeting is enabled (`0` = no easing from this path) |
 | `OpacityTargetEnabled` | `bool` | `false` | When true, opacity eases toward `OpacityTarget` each frame |
 | `OpacityTarget` | `float` | `1` | Target opacity (0–1) when `OpacityTargetEnabled` is true |
+| `NavigateUp/Down/Left/Right` | `string` | `""` | Name of the GameObject to focus for that arrow / D-pad direction (empty = spatial) |
 
 **Runtime (not serialized):**
 
@@ -1912,7 +2082,8 @@ Abstract base class for all UI elements. Requires `RectTransform`. Provides comm
 | `OnPointerDown()` | Pointer button pressed over this element |
 | `OnPointerUp()` | Pointer button released over this element |
 | `OnPointerClick()` | Click (press + release) on this element |
-| `OnDrag(delta)` | Each frame while dragging over this element |
+| `OnDrag(delta)` | Each frame while dragging (delta in viewport pixels, Y down) |
+| `OnEndDrag()` | When a drag ends |
 
 ---
 
@@ -2112,6 +2283,68 @@ Read-only progress indicator: draws a track and fill like `UISlider` but does no
 | `FillColor` | `Color` | `#40A0FF` | Fill color |
 
 **Members:** `NormalizedValue` — fill amount in 0–1 after clamping.
+
+---
+
+### UILayoutGroup
+
+Stacks child `RectTransform`s in a column (`Axis = Vertical`) or row with `Padding` and `Spacing`. `ChildControlWidth` / `ChildControlHeight` stretch children across the cross axis; otherwise `ChildWidth` / `ChildHeight` size them. `GetPreferredSize(width, height)` returns the size the stack needs. Layout runs in `OnEnable` and every `LateUpdate`; call `ApplyLayout()` to force it.
+
+---
+
+### UIGridLayoutGroup
+
+Places children in a grid of equal cells.
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `CellWidth` / `CellHeight` | `float` | `100` | Cell size in canvas pixels (children are resized to it) |
+| `SpacingX` / `SpacingY` | `float` | `8` | Gap between cells |
+| `Padding` | `float` | `8` | Inset on every side |
+| `Constraint` | `UIGridConstraint` | `Flexible` | `Flexible` fits as many columns as the rect is wide; `FixedColumnCount` / `FixedRowCount` use `ConstraintCount` |
+| `ConstraintCount` | `int` | `2` | Columns or rows for the fixed constraints |
+| `StartCorner` | `UIGridCorner` | `UpperLeft` | Corner the first cell sits in (`UpperRight`, `LowerLeft`, `LowerRight` mirror the grid) |
+| `StartAxis` | `UILayoutAxis` | `Horizontal` | Fill a row first (`Horizontal`) or a column first (`Vertical`) |
+
+`GetGridSize(count, width)` and `GetPreferredSize(width)` report the resulting columns × rows and pixel size; `ApplyLayout()` forces a layout pass.
+
+---
+
+### UIContentSizeFitter
+
+Resizes its own `RectTransform` to fit its content each `LateUpdate`: the preferred size of a `UILayoutGroup` / `UIGridLayoutGroup` on the same object, else a `UIText`'s measured text, else the bounds of its child rects. `HorizontalFit` (default `Unconstrained`) and `VerticalFit` (default `PreferredSize`) choose which axes are fitted. Put it on a scroll view's `Content` to size the list yourself; the scroll view then reads the fitted size.
+
+---
+
+### UIScrollView
+
+Clips its children to its rect and scrolls **one content container** with the mouse wheel (while the pointer is over the view or anything inside it), by dragging, or by touch.
+
+**Content:** a child named `Content` if there is one, else the only child. When the view has several loose children, or a `UILayoutGroup` / `UIGridLayoutGroup` on itself (the old setup), a `Content` child is created when play starts, the children move into it and the layout group moves onto it (turn off `AutoCreateContent` to keep children loose; they then do not scroll). Assign `Content` from code to choose the container.
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `Horizontal` | `bool` | `false` | Scroll along X instead of Y |
+| `ScrollSensitivity` | `float` | `32` | Canvas pixels per wheel notch |
+| `AutoContentSize` | `bool` | `true` | Measure the content (layout preferred size, fitter result or child bounds) and size `Content` to it |
+| `ContentSize` | `float` | `400` | Content length used when `AutoContentSize` is off |
+| `AutoCreateContent` | `bool` | `true` | Wrap loose children in a `Content` object at runtime |
+| `Inertia` | `bool` | `true` | Keep moving after a drag is released |
+| `DecelerationRate` | `float` | `0.135` | Fraction of velocity kept per second while coasting |
+| `Elastic` | `bool` | `true` | Allow dragging past the ends and spring back |
+| `Elasticity` | `float` | `0.1` | Spring-back time in seconds |
+| `ShowScrollbar` | `bool` | `true` | Draw a thin scrollbar thumb while the content overflows |
+| `ScrollbarWidth` | `float` | `6` | Thumb thickness in canvas pixels |
+| `ScrollbarColor` | `Color` | white, 60% alpha | Thumb color |
+
+**Runtime:** `Offset` (canvas pixels, 0 = top/left), `MaxOffset`, `NormalizedPosition`, `SetOffset(px)`, `SetNormalizedPosition(0..1)`, `Velocity`, `EffectiveContentSize`, `ViewSize`. Dragging moves the content with the pointer (dragging down reveals earlier items).
+
+```
+ItemList (RectTransform 300×400, UIPanel, UIScrollView)
+└── Content (RectTransform — top-stretch, UILayoutGroup)   ← created for you from loose children
+    ├── Item 1 (RectTransform, UIButton)
+    ├── Item 2 …
+```
 
 ---
 

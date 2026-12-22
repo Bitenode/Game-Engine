@@ -12,6 +12,12 @@ public sealed class DockLayoutTabDto
     public string TypeName { get; set; } = "";
     public string Header { get; set; } = "";
     public bool IsActive { get; set; }
+    /// <summary>Panel lives in a floating window; <see cref="Region"/> is the region it re-docks to.</summary>
+    public bool Floating { get; set; }
+    public double? FloatX { get; set; }
+    public double? FloatY { get; set; }
+    public double? FloatWidth { get; set; }
+    public double? FloatHeight { get; set; }
 }
 
 public static class DockLayoutPresetStore

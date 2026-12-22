@@ -108,8 +108,22 @@ namespace Game_Engine.Core.Component.UI
         /// <summary>Called when a click (press + release) occurs on this element.</summary>
         public virtual void OnPointerClick() { }
 
-        /// <summary>Called each frame while the pointer is dragging over this element.</summary>
+        /// <summary>
+        /// Called each frame while the pointer drags after pressing this element.
+        /// <paramref name="delta"/> is the pointer movement in viewport pixels (Y down).
+        /// </summary>
         public virtual void OnDrag(Vector2 delta) { }
+
+        /// <summary>Called when the pointer is released after a drag that this element received.</summary>
+        public virtual void OnEndDrag() { }
+
+        // ── Keyboard / gamepad navigation overrides (GameObject names of focusable elements) ──
+
+        /// <summary>Element focused when Up is pressed on this one. Empty = pick the nearest element above.</summary>
+        [Persist, HideInInspector] public string NavigateUp { get; set; } = "";
+        [Persist, HideInInspector] public string NavigateDown { get; set; } = "";
+        [Persist, HideInInspector] public string NavigateLeft { get; set; } = "";
+        [Persist, HideInInspector] public string NavigateRight { get; set; } = "";
 
         // ── Helpers for concrete element implementations ──
 

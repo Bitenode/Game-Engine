@@ -148,7 +148,19 @@ namespace Game_Engine.Views
             FilterName.KeyDown += OnFilterBoxKeyDown;
             FilterComponent.KeyDown += OnFilterBoxKeyDown;
             MatchList.SelectionChanged += OnMatchListSelectionChanged;
-            SceneService.Changed += OnSceneChangedRefreshHierarchyFilter;
+            AttachedToVisualTree += (_, __) =>
+            {
+                SceneService.Changed -= OnSceneChangedRefreshHierarchyFilter;
+                SceneService.Changed += OnSceneChangedRefreshHierarchyFilter;
+                SelectionService.Changed -= OnSelectionServiceChanged;
+                SelectionService.Changed += OnSelectionServiceChanged;
+                OnSelectionServiceChanged();
+            };
+            DetachedFromVisualTree += (_, __) =>
+            {
+                SceneService.Changed -= OnSceneChangedRefreshHierarchyFilter;
+                SelectionService.Changed -= OnSelectionServiceChanged;
+            };
 
             // Selection -> engine selection (supports multi-select)
             Tree.SelectionChanged += (_, __) =>
@@ -187,50 +199,6 @@ namespace Game_Engine.Views
                         SelectionService.Clear();
                 }
                 finally { _syncingSelection = false; }
-            };
-
-            // Listen for selection changes from other sources and sync hierarchy
-            SelectionService.Changed += () =>
-            {
-                if (_syncingSelection) return;         // we are the source, skip
-
-                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-                {
-                    if (_syncingSelection) return;
-                    _syncingSelection = true;
-                    try
-                    {
-                        var wanted = SelectionService.Selected;
-                        if (wanted.Count == 0)
-                        {
-                            Tree.UnselectAll();
-                            return;
-                        }
-
-                        // Build a set of currently selected in tree
-                        var already = new HashSet<GameObject>();
-                        if (Tree.SelectedItems != null)
-                            foreach (var item in Tree.SelectedItems)
-                            {
-                                var go = item as GameObject
-                                    ?? (item as TreeViewItem)?.DataContext as GameObject;
-                                if (go != null) already.Add(go);
-                            }
-
-                        // Check if they already match
-                        if (already.Count == wanted.Count && wanted.All(w => already.Contains(w)))
-                            return;
-
-                        // Sync: clear and re-select all
-                        Tree.UnselectAll();
-                        foreach (var go in wanted)
-                        {
-                            // SelectedItems.Add works for TreeView with Multiple selection mode
-                            try { Tree.SelectedItems!.Add(go); } catch { }
-                        }
-                    }
-                    finally { _syncingSelection = false; }
-                });
             };
 
             // Drag & drop wiring
@@ -307,6 +275,46 @@ namespace Game_Engine.Views
                 OnClearFilterClick(sender, new RoutedEventArgs());
                 e.Handled = true;
             }
+        }
+
+        /// <summary>Selection changed elsewhere (Scene View, Inspector) → mirror it in the tree.</summary>
+        private void OnSelectionServiceChanged()
+        {
+            if (_syncingSelection) return;
+
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (_syncingSelection) return;
+                _syncingSelection = true;
+                try
+                {
+                    var wanted = SelectionService.Selected;
+                    if (wanted.Count == 0)
+                    {
+                        Tree.UnselectAll();
+                        return;
+                    }
+
+                    var already = new HashSet<GameObject>();
+                    if (Tree.SelectedItems != null)
+                        foreach (var item in Tree.SelectedItems)
+                        {
+                            var go = item as GameObject
+                                ?? (item as TreeViewItem)?.DataContext as GameObject;
+                            if (go != null) already.Add(go);
+                        }
+
+                    if (already.Count == wanted.Count && wanted.All(w => already.Contains(w)))
+                        return;
+
+                    Tree.UnselectAll();
+                    foreach (var go in wanted)
+                    {
+                        try { Tree.SelectedItems!.Add(go); } catch { }
+                    }
+                }
+                finally { _syncingSelection = false; }
+            });
         }
 
         private void OnSceneChangedRefreshHierarchyFilter()
@@ -457,74 +465,10 @@ namespace Game_Engine.Views
         }
 
         // ---------------- Undo helpers for Hierarchy mutations ----------------
-        private static List<(Behavior Behavior, bool WasEnabled)> CaptureBehaviorEnabledStates(GameObject root)
-        {
-            var states = new List<(Behavior, bool)>();
-            Collect(root, states);
-            return states;
+        private void AttachAt(GameObject go, GameObject? parent, int index) => SceneEditOps.AttachAt(go, parent, index);
 
-            static void Collect(GameObject go, List<(Behavior, bool)> dst)
-            {
-                foreach (var b in go.Behaviors)
-                    dst.Add((b, b.Enabled));
-                foreach (var c in go.Children)
-                    Collect(c, dst);
-            }
-        }
-
-        private static void RestoreBehaviorEnabledStates(List<(Behavior Behavior, bool WasEnabled)> states)
-        {
-            for (int i = 0; i < states.Count; i++)
-                states[i].Behavior.__RestoreAfterUndoDelete(states[i].WasEnabled);
-        }
-
-        private void DetachWithoutDestroy(GameObject go)
-        {
-            if (go.Parent != null)
-                go.RemoveFromParent();
-            else
-                _vm.Root.Remove(go);
-        }
-
-        private void AttachAt(GameObject go, GameObject? parent, int index)
-        {
-            DetachWithoutDestroy(go);
-            if (parent == null)
-            {
-                int clamped = Math.Clamp(index, 0, _vm.Root.Count);
-                _vm.Root.Insert(clamped, go);
-            }
-            else
-            {
-                parent.InsertChild(index, go);
-            }
-        }
-
-        private void RecordCreateObject(GameObject go, string label, List<GameObject>? previousSelection = null)
-        {
-            var parent = go.Parent;
-            int index = parent == null ? _vm.Root.IndexOf(go) : parent.Children.IndexOf(go);
-            var prevSel = previousSelection ?? SelectionService.Selected.ToList();
-            List<(Behavior Behavior, bool WasEnabled)>? savedStates = null;
-
-            UndoService.RecordAction(
-                label,
-                undo: () =>
-                {
-                    savedStates = CaptureBehaviorEnabledStates(go);
-                    SceneService.Destroy(go);
-                    if (prevSel.Count > 1) SelectionService.SetMultiple(prevSel);
-                    else if (prevSel.Count == 1) SelectionService.Set(prevSel[0]);
-                    else SelectionService.Clear();
-                },
-                redo: () =>
-                {
-                    AttachAt(go, parent, index);
-                    if (savedStates != null)
-                        RestoreBehaviorEnabledStates(savedStates);
-                    SelectionService.Set(go);
-                });
-        }
+        private static void RecordCreateObject(GameObject go, string label, List<GameObject>? previousSelection = null)
+            => SceneEditOps.RecordCreate(go, label, previousSelection);
 
         private List<GameObject> GetActionTargets()
         {
@@ -533,55 +477,27 @@ namespace Game_Engine.Views
             List<GameObject> raw = (selected.Count > 1 && selected.Contains(_contextTarget))
                 ? selected.ToList()
                 : new List<GameObject> { _contextTarget };
-
-            // Filter out descendants whose ancestor is already in the target set
-            var set = new HashSet<GameObject>(raw);
-            var topLevel = new List<GameObject>();
-            foreach (var go in raw)
-            {
-                bool hasSelectedAncestor = false;
-                for (var p = go.Parent; p != null; p = p.Parent)
-                {
-                    if (set.Contains(p)) { hasSelectedAncestor = true; break; }
-                }
-                if (!hasSelectedAncestor)
-                    topLevel.Add(go);
-            }
-            return topLevel;
+            return SceneEditOps.TopLevel(raw);
         }
 
         // ---------------- Context menu handlers ----------------
-        private void OnCreateChild(object sender, RoutedEventArgs e)
+        private void OnCreatePreset(object? sender, RoutedEventArgs e)
         {
-            var prevSel = SelectionService.Selected.ToList();
-            var go = _vm.AddEmpty(_contextTarget);
-            SelectionService.Set(go);
-            RecordCreateObject(go, "Create GameObject", prevSel);
+            if ((sender as MenuItem)?.Tag is string kind)
+                SceneEditOps.CreatePreset(kind, _contextTarget);
         }
 
-        private void OnCreateCube(object sender, RoutedEventArgs e)
+        private void OnCopy(object? sender, RoutedEventArgs e)
         {
-            var prevSel = SelectionService.Selected.ToList();
-            var go = _vm.AddPrimitiveCube(_contextTarget);
-            SelectionService.Set(go);
-            RecordCreateObject(go, "Create Cube", prevSel);
+            int n = SceneEditOps.Copy(GetActionTargets());
+            if (n > 0) Log.Info($"[Hierarchy] Copied {n} object(s)");
         }
 
-        private void OnCreateCone(object sender, RoutedEventArgs e)
-        {
-            var prevSel = SelectionService.Selected.ToList();
-            var go = _vm.AddPrimitiveCone(_contextTarget);
-            SelectionService.Set(go);
-            RecordCreateObject(go, "Create Cone", prevSel);
-        }
+        private void OnCut(object? sender, RoutedEventArgs e) => SceneEditOps.Cut(GetActionTargets());
 
-        private void OnCreateCylinder(object sender, RoutedEventArgs e)
-        {
-            var prevSel = SelectionService.Selected.ToList();
-            var go = _vm.AddPrimitiveCylinder(_contextTarget);
-            SelectionService.Set(go);
-            RecordCreateObject(go, "Create Cylinder", prevSel);
-        }
+        private void OnPaste(object? sender, RoutedEventArgs e) => SceneEditOps.Paste();
+
+        private void OnPasteAsChild(object? sender, RoutedEventArgs e) => SceneEditOps.Paste(_contextTarget, useOverride: true);
 
         private async void OnImportModel(object sender, RoutedEventArgs e)
         {
@@ -653,98 +569,9 @@ namespace Game_Engine.Views
             }
         }
 
-        private void OnDelete(object sender, RoutedEventArgs e)
-        {
-            var targets = GetActionTargets();
-            if (targets.Count == 0) return;
+        private void OnDelete(object sender, RoutedEventArgs e) => SceneEditOps.Delete(GetActionTargets());
 
-            var prevSel = SelectionService.Selected.ToList();
-            string label = targets.Count > 1 ? $"Delete {targets.Count} Objects" : $"Delete {targets[0].Name}";
-
-            using (UndoService.Group(label))
-            {
-                foreach (var go in targets)
-                {
-                    var parent = go.Parent;
-                    int index = parent == null ? _vm.Root.IndexOf(go) : parent.Children.IndexOf(go);
-                    var states = CaptureBehaviorEnabledStates(go);
-
-                    _vm.Delete(go);
-
-                    UndoService.RecordAction(
-                        $"Delete {go.Name}",
-                        undo: () =>
-                        {
-                            AttachAt(go, parent, index);
-                            RestoreBehaviorEnabledStates(states);
-                        },
-                        redo: () =>
-                        {
-                            SceneService.Destroy(go);
-                        });
-                }
-
-                // Restore selection on Undo / clear on Redo as part of the same atomic group
-                UndoService.RecordAction(
-                    "Selection",
-                    undo: () =>
-                    {
-                        if (prevSel.Count > 1) SelectionService.SetMultiple(prevSel);
-                        else if (prevSel.Count == 1) SelectionService.Set(prevSel[0]);
-                        else SelectionService.Clear();
-                    },
-                    redo: () => SelectionService.Clear());
-            }
-
-            SelectionService.Clear();
-        }
-
-        private void OnDuplicate(object? sender, RoutedEventArgs e)
-        {
-            var targets = GetActionTargets();
-            if (targets.Count == 0) return;
-
-            var prevSel = SelectionService.Selected.ToList();
-            var copies = new List<GameObject>();
-            string label = targets.Count > 1 ? $"Duplicate {targets.Count} Objects" : $"Duplicate {targets[0].Name}";
-
-            using (UndoService.Group(label))
-            {
-                foreach (var src in targets)
-                {
-                    try
-                    {
-                        var json = SceneSerialization.SerializeGameObjectToJson(src, includeAll: true);
-                        var copy = SceneSerialization.DeserializeGameObjectFromJson(json);
-                        if (copy == null) continue;
-                        copy.Name = UniqueSiblingName(src.Name, src.Parent);
-                        if (src.Parent == null) _vm.Root.Add(copy);
-                        else src.Parent.AddChild(copy);
-                        copies.Add(copy);
-                        RecordCreateObject(copy, $"Duplicate {src.Name}", prevSel);
-                    }
-                    catch { }
-                }
-
-                if (copies.Count > 1)
-                {
-                    UndoService.RecordAction(
-                        "Selection",
-                        undo: () =>
-                        {
-                            if (prevSel.Count > 1) SelectionService.SetMultiple(prevSel);
-                            else if (prevSel.Count == 1) SelectionService.Set(prevSel[0]);
-                            else SelectionService.Clear();
-                        },
-                        redo: () => SelectionService.SetMultiple(copies));
-                }
-            }
-
-            if (copies.Count > 1)
-                SelectionService.SetMultiple(copies);
-            else if (copies.Count == 1)
-                SelectionService.Set(copies[0]);
-        }
+        private void OnDuplicate(object? sender, RoutedEventArgs e) => SceneEditOps.Duplicate(GetActionTargets());
 
         private async void OnRename(object? sender, RoutedEventArgs e)
         {
@@ -779,6 +606,13 @@ namespace Game_Engine.Views
 
         private void OnTreeKeyDown(object? sender, KeyEventArgs e)
         {
+            bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            if (ctrl && e.Key == Key.V)
+            {
+                SceneEditOps.Paste();
+                e.Handled = true;
+                return;
+            }
             var active = SelectionService.Current;
             if (active == null) return;
             _contextTarget = active;
@@ -787,9 +621,19 @@ namespace Game_Engine.Views
                 OnDelete(this, new RoutedEventArgs());
                 e.Handled = true;
             }
-            else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.D)
+            else if (ctrl && e.Key == Key.D)
             {
                 OnDuplicate(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            else if (ctrl && e.Key == Key.C)
+            {
+                OnCopy(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            else if (ctrl && e.Key == Key.X)
+            {
+                OnCut(this, new RoutedEventArgs());
                 e.Handled = true;
             }
             else if (e.Key == Key.F2)
@@ -797,17 +641,6 @@ namespace Game_Engine.Views
                 OnRename(this, new RoutedEventArgs());
                 e.Handled = true;
             }
-        }
-
-        private static string UniqueSiblingName(string baseName, GameObject? parent)
-        {
-            var peers = parent == null ? SceneService.Root : parent.Children;
-            var used = new HashSet<string>(peers.Select(x => x.Name ?? ""), StringComparer.OrdinalIgnoreCase);
-            var name = string.IsNullOrWhiteSpace(baseName) ? "GameObject" : baseName;
-            if (!used.Contains(name)) return name;
-            int i = 1;
-            while (used.Contains($"{name} ({i})")) i++;
-            return $"{name} ({i})";
         }
 
         private async Task<string?> AskTextAsync(string title, string prompt, string initial)
@@ -935,16 +768,8 @@ namespace Game_Engine.Views
                 return;
             }
 
-            var prefab = Prefab.Load(_contextTarget.PrefabPath);
-            if (prefab == null)
-            {
+            if (!Prefab.ApplyInstanceUndoable(_contextTarget))
                 Log.Warning($"Could not load prefab: {_contextTarget.PrefabPath}");
-                return;
-            }
-
-            prefab.UpdateFromInstance(_contextTarget);
-            prefab.ApplyToInstances();
-            SceneService.NotifyChanged();
         }
 
         private void OnRevertToPrefab(object sender, RoutedEventArgs e)
@@ -955,7 +780,7 @@ namespace Game_Engine.Views
                 return;
             }
 
-            Prefab.RevertInstance(_contextTarget);
+            Prefab.RevertInstanceUndoable(_contextTarget);
         }
 
         private void OnUnpackPrefab(object sender, RoutedEventArgs e)
@@ -966,7 +791,7 @@ namespace Game_Engine.Views
                 return;
             }
 
-            Prefab.Unpack(_contextTarget);
+            Prefab.UnpackUndoable(_contextTarget);
         }
 
         private void OnCreateFlyoutOpening(object? sender, EventArgs e)
@@ -1058,20 +883,30 @@ namespace Game_Engine.Views
         }
 
         // ---------------- DnD parenting + prefab drop ----------------
-        private void SetDropTargetVisual(TreeViewItem? targetItem, bool isRootTarget)
+        private enum DropZone { Onto, Above, Below }
+
+        private void SetDropTargetVisual(TreeViewItem? targetItem, bool isRootTarget, DropZone zone = DropZone.Onto)
         {
             if (!ReferenceEquals(_currentDropTargetItem, targetItem))
-            {
-                _currentDropTargetItem?.Classes.Set("drop-target", false);
-                _currentDropTargetItem = targetItem;
-                _currentDropTargetItem?.Classes.Set("drop-target", true);
-            }
+                ClearItemDropClasses();
+            _currentDropTargetItem = targetItem;
+            _currentDropTargetItem?.Classes.Set("drop-target", zone == DropZone.Onto);
+            _currentDropTargetItem?.Classes.Set("drop-above", zone == DropZone.Above);
+            _currentDropTargetItem?.Classes.Set("drop-below", zone == DropZone.Below);
             TreeHostBorder.Classes.Set("drop-target-root", isRootTarget);
+        }
+
+        private void ClearItemDropClasses()
+        {
+            if (_currentDropTargetItem == null) return;
+            _currentDropTargetItem.Classes.Set("drop-target", false);
+            _currentDropTargetItem.Classes.Set("drop-above", false);
+            _currentDropTargetItem.Classes.Set("drop-below", false);
         }
 
         private void ClearDropTargetVisual()
         {
-            _currentDropTargetItem?.Classes.Set("drop-target", false);
+            ClearItemDropClasses();
             _currentDropTargetItem = null;
             TreeHostBorder.Classes.Set("drop-target-root", false);
         }
@@ -1081,24 +916,43 @@ namespace Game_Engine.Views
             ClearDropTargetVisual();
         }
 
+        /// <summary>Top/bottom quarter of a row header = insert as sibling; middle = reparent onto the row.</summary>
+        private static DropZone GetDropZone(TreeViewItem tvi, DragEventArgs e)
+        {
+            var header = tvi.GetVisualDescendants().OfType<Border>().FirstOrDefault(b => b.Name == "PART_LayoutRoot") as Visual ?? tvi;
+            double h = header.Bounds.Height;
+            if (h <= 0) return DropZone.Onto;
+            double y = e.GetPosition(header).Y;
+            if (y < h * 0.25) return DropZone.Above;
+            if (y > h * 0.75) return DropZone.Below;
+            return DropZone.Onto;
+        }
+
+        private static List<GameObject> DraggedSet(GameObject dragged)
+        {
+            var sel = SelectionService.Selected;
+            return sel.Contains(dragged) ? SceneEditOps.TopLevel(sel) : new List<GameObject> { dragged };
+        }
+
+        private static bool CanDropOnto(List<GameObject> dragged, GameObject? target)
+            => target == null || dragged.All(d => !ReferenceEquals(d, target) && !d.IsAncestorOf(target));
+
         private void OnDragOver(object sender, DragEventArgs e)
         {
-            // Accept internal GO reparenting
+            // Accept internal GO reparenting / reordering
             var dragged = e.Payload().GetGameObject();
             if (dragged != null)
             {
                 var tvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
                 var target = tvi?.DataContext as GameObject;
-
-                var ok = true;
-                if (target != null)
-                {
-                    if (ReferenceEquals(target, dragged) || dragged.IsAncestorOf(target))
-                        ok = false;
-                }
+                var set = DraggedSet(dragged);
+                var zone = tvi != null ? GetDropZone(tvi, e) : DropZone.Onto;
+                bool ok = zone == DropZone.Onto
+                    ? CanDropOnto(set, target)
+                    : target != null && !set.Contains(target) && CanDropOnto(set, target.Parent);
 
                 if (ok)
-                    SetDropTargetVisual(tvi, tvi == null);
+                    SetDropTargetVisual(tvi, tvi == null, zone);
                 else
                     ClearDropTargetVisual();
 
@@ -1107,13 +961,22 @@ namespace Game_Engine.Views
                 return;
             }
 
-            // Accept .prefab / model files from ProjectPanel (or OS file drop)
+            // Accept .prefab / model / material / script files from ProjectPanel (or OS file drop)
             if (EditorModelDrop.TryGetDroppedPrefabPath(e) != null ||
                 EditorModelDrop.TryGetDroppedModelPath(e) != null)
             {
                 var tvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
                 SetDropTargetVisual(tvi, tvi == null);
                 e.DragEffects = DragDropEffects.Copy;
+                e.Handled = true;
+                return;
+            }
+            if (EditorAssetDrop.TryGetDroppedAssignablePath(e) != null)
+            {
+                var tvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
+                bool ok = tvi?.DataContext is GameObject;
+                if (ok) SetDropTargetVisual(tvi, false); else ClearDropTargetVisual();
+                e.DragEffects = ok ? DragDropEffects.Copy : DragDropEffects.None;
                 e.Handled = true;
                 return;
             }
@@ -1125,48 +988,26 @@ namespace Game_Engine.Views
         {
             ClearDropTargetVisual();
 
-            // Internal GO reparenting
+            // Internal GO reparenting / reordering
             var dragged = e.Payload().GetGameObject();
             if (dragged != null)
             {
                 var tvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
                 var target = tvi?.DataContext as GameObject;
-
-                if (target != null && (ReferenceEquals(target, dragged) || dragged.IsAncestorOf(target)))
-                {
-                    e.Handled = true;
-                    return;
-                }
-
-                var oldParent = dragged.Parent;
-                int oldIndex = oldParent == null ? _vm.Root.IndexOf(dragged) : oldParent.Children.IndexOf(dragged);
+                var set = DraggedSet(dragged);
+                var zone = tvi != null ? GetDropZone(tvi, e) : DropZone.Onto;
 
                 if (target == null)
+                    SceneEditOps.Reparent(set, null, -1);
+                else if (zone == DropZone.Onto)
                 {
-                    if (dragged.Parent == null)
-                    {
-                        e.Handled = true;
-                        return;
-                    }
-                    _vm.Unparent(dragged);
+                    if (CanDropOnto(set, target))
+                        SceneEditOps.Reparent(set, target, -1);
                 }
-                else
+                else if (!set.Contains(target) && CanDropOnto(set, target.Parent))
                 {
-                    if (dragged.Parent == null)
-                        _vm.Root.Remove(dragged);
-
-                    target.AddChild(dragged);
-                }
-
-                var newParent = dragged.Parent;
-                int newIndex = newParent == null ? _vm.Root.IndexOf(dragged) : newParent.Children.IndexOf(dragged);
-
-                if (!ReferenceEquals(oldParent, newParent) || oldIndex != newIndex)
-                {
-                    UndoService.RecordAction(
-                        $"Reparent {dragged.Name}",
-                        undo: () => AttachAt(dragged, oldParent, oldIndex),
-                        redo: () => AttachAt(dragged, newParent, newIndex));
+                    int idx = SceneEditOps.IndexInParent(target) + (zone == DropZone.Below ? 1 : 0);
+                    SceneEditOps.Reparent(set, target.Parent, idx);
                 }
 
                 e.Handled = true;
@@ -1176,6 +1017,15 @@ namespace Game_Engine.Views
             // Prefab / model file drop from Project panel or OS
             var dropTvi = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>();
             var dropParent = dropTvi?.DataContext as GameObject;
+
+            var assignPath = EditorAssetDrop.TryGetDroppedAssignablePath(e);
+            if (assignPath != null)
+            {
+                if (dropParent != null)
+                    EditorAssetDrop.ApplyToObject(assignPath, dropParent);
+                e.Handled = true;
+                return;
+            }
 
             var prefabPath = EditorModelDrop.TryGetDroppedPrefabPath(e);
             if (prefabPath != null)

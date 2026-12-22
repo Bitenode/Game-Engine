@@ -1,0 +1,13 @@
+{
+  "product": "Smoke Test",
+  "company": "GameEngineCI",
+  "version": "1.0.0",
+  "platform": "Windows",
+  "architecture": "x64",
+  "configuration": "Release",
+  "scenes": [ "Smoke.scene" ],
+  "startupScene": "Smoke.scene",
+  "resolution": { "width": 640, "height": 360, "fullscreen": false },
+  "compression": "None",
+  "hashes": {}
+}

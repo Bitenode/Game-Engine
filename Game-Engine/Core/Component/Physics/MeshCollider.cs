@@ -27,6 +27,7 @@ namespace Game_Engine.Core.Component
         {
             _targets.Clear();
             TargetPaths.Clear();
+            _resolvedFrame = int.MinValue;
         }
 
         public void AddTarget(MeshFilter mf)
@@ -35,8 +36,9 @@ namespace Game_Engine.Core.Component
             if (!_targets.Contains(mf)) _targets.Add(mf);
 
             var key = BuildKey(mf);
-            if (!TargetPaths.Any(p => string.Equals(p, key, StringComparison.OrdinalIgnoreCase)))
+            if (IndexOfPath(key) < 0)
                 TargetPaths.Add(key);
+            _resolvedFrame = int.MinValue;
         }
 
         public void RemoveTarget(MeshFilter mf)
@@ -44,11 +46,19 @@ namespace Game_Engine.Core.Component
             if (mf == null) return;
             _targets.Remove(mf);
             var key = BuildKey(mf);
-            TargetPaths.RemoveAll(p => string.Equals(p, key, StringComparison.OrdinalIgnoreCase));
+            for (int i = TargetPaths.Count - 1; i >= 0; i--)
+                if (string.Equals(TargetPaths[i], key, StringComparison.OrdinalIgnoreCase))
+                    TargetPaths.RemoveAt(i);
+            _resolvedFrame = int.MinValue;
         }
 
-        
-
+        int IndexOfPath(string key)
+        {
+            for (int i = 0; i < TargetPaths.Count; i++)
+                if (string.Equals(TargetPaths[i], key, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            return -1;
+        }
 
         static string BuildKey(MeshFilter mf)
         {
@@ -71,55 +81,126 @@ namespace Game_Engine.Core.Component
 
         static int GetOrdinalOnOwner(MeshFilter mf)
         {
-            var list = mf.gameObject?.Behaviors?.OfType<MeshFilter>().ToList();
-            if (list == null) return 0;
-            for (int i = 0; i < list.Count; i++)
-                if (ReferenceEquals(list[i], mf)) return i;
+            var behaviors = mf.gameObject?.Behaviors;
+            if (behaviors == null) return 0;
+            int ordinal = 0;
+            for (int i = 0; i < behaviors.Count; i++)
+            {
+                if (behaviors[i] is not MeshFilter other) continue;
+                if (ReferenceEquals(other, mf)) return ordinal;
+                ordinal++;
+            }
             return 0;
+        }
+
+        static MeshFilter NthMeshFilter(GameObject go, int ordinal, out int count)
+        {
+            count = 0;
+            MeshFilter first = null, hit = null;
+            var behaviors = go.Behaviors;
+            for (int i = 0; i < behaviors.Count; i++)
+            {
+                if (behaviors[i] is not MeshFilter mf) continue;
+                first ??= mf;
+                if (count == ordinal) hit = mf;
+                count++;
+            }
+            return hit ?? first;
         }
 
 
         // ---- core logic ----
 
+        /// <summary>
+        /// Allocating enumeration of target meshes in world space. Prefer <see cref="TargetMeshesWorld"/> in hot paths.
+        /// </summary>
         public IEnumerable<(Mesh mesh, SN.Matrix4x4 world)> EnumerateTargetMeshesWorld()
         {
-            // manual override takes precedence
-            if (Mesh != null && Mesh.Vertices != null && Mesh.Vertices.Length > 0)
+            foreach (var entry in TargetMeshesWorld())
+                yield return entry;
+        }
+
+        /// <summary>
+        /// Non-allocating enumeration of target meshes in world space:
+        /// <c>foreach (var (mesh, world) in collider.TargetMeshesWorld())</c>.
+        /// Order of precedence: <see cref="Mesh"/> override, resolved targets, then every enabled MeshFilter on this GameObject.
+        /// </summary>
+        public TargetMeshEnumerable TargetMeshesWorld()
+        {
+            if (!HasMeshOverride) EnsureTargetsResolved();
+            return new TargetMeshEnumerable(this);
+        }
+
+        bool HasMeshOverride => Mesh != null && Mesh.Vertices != null && Mesh.Vertices.Length > 0;
+
+        public readonly struct TargetMeshEnumerable
+        {
+            readonly MeshCollider _owner;
+            internal TargetMeshEnumerable(MeshCollider owner) => _owner = owner;
+            public TargetMeshEnumerator GetEnumerator() => new TargetMeshEnumerator(_owner);
+        }
+
+        public struct TargetMeshEnumerator
+        {
+            readonly MeshCollider _owner;
+            readonly int _mode; // 0 = override, 1 = targets, 2 = MeshFilters on this GameObject
+            int _index;
+            (Mesh mesh, SN.Matrix4x4 world) _current;
+
+            internal TargetMeshEnumerator(MeshCollider owner)
             {
-                var W = SceneGraphUtil.AccumulateWorld(gameObject);
-                yield return (Mesh, W);
-                yield break;
+                _owner = owner;
+                _index = -1;
+                _current = default;
+                _mode = owner.HasMeshOverride ? 0 : owner._targets.Count > 0 ? 1 : 2;
             }
 
-            EnsureTargetsResolved();
+            public (Mesh mesh, SN.Matrix4x4 world) Current => _current;
 
-            if (_targets.Count == 0)
+            public bool MoveNext()
             {
-                // fallback to ALL MeshFilters on this GO (multi-layer models have multiple)
-                foreach (var here in gameObject.Behaviors.OfType<MeshFilter>().Where(b => b.Enabled && b.Mesh != null))
+                var o = _owner;
+                if (o == null) return false;
+                switch (_mode)
                 {
-                    var W = BindToTargetTransform
-                        ? SceneGraphUtil.AccumulateWorld(here.gameObject)
-                        : SceneGraphUtil.AccumulateWorld(gameObject);
-                    yield return (here.Mesh, W);
+                    case 0:
+                        if (++_index > 0) return false;
+                        _current = (o.Mesh, SceneGraphUtil.AccumulateWorld(o.gameObject));
+                        return true;
+                    case 1:
+                        while (++_index < o._targets.Count)
+                        {
+                            var mf = o._targets[_index];
+                            if (mf == null || mf.Mesh == null || mf.Mesh.Vertices == null || mf.Mesh.Vertices.Length == 0)
+                                continue;
+                            var W = o.BindToTargetTransform && mf.gameObject != null
+                                ? SceneGraphUtil.AccumulateWorld(mf.gameObject)
+                                : SceneGraphUtil.AccumulateWorld(o.gameObject);
+                            _current = (mf.Mesh, W);
+                            return true;
+                        }
+                        return false;
+                    default:
+                        var behaviors = o.gameObject?.Behaviors;
+                        if (behaviors == null) return false;
+                        while (++_index < behaviors.Count)
+                        {
+                            if (behaviors[_index] is not MeshFilter here || !here.Enabled || here.Mesh == null)
+                                continue;
+                            var W = o.BindToTargetTransform
+                                ? SceneGraphUtil.AccumulateWorld(here.gameObject)
+                                : SceneGraphUtil.AccumulateWorld(o.gameObject);
+                            _current = (here.Mesh, W);
+                            return true;
+                        }
+                        return false;
                 }
-                yield break;
-            }
-
-            // each target mesh, using its own transform if requested
-            for (int i = 0; i < _targets.Count; i++)
-            {
-                var mf = _targets[i];
-                if (mf == null || mf.Mesh == null || mf.Mesh.Vertices == null || mf.Mesh.Vertices.Length == 0)
-                    continue;
-
-                var W = BindToTargetTransform && mf.gameObject != null
-                    ? SceneGraphUtil.AccumulateWorld(mf.gameObject)
-                    : SceneGraphUtil.AccumulateWorld(gameObject);
-
-                yield return (mf.Mesh, W);
             }
         }
+
+        /// <summary>Closest point on the mesh surface (not the interior) to <paramref name="worldPoint"/>.</summary>
+        public override SN.Vector3 ClosestPoint(SN.Vector3 worldPoint)
+            => ColliderQueries.ClosestPointOnMesh(this, worldPoint, out var p) ? p : base.ClosestPoint(worldPoint);
 
         int _aabbFrame = int.MinValue;
         AABB _cachedAabb;
@@ -176,8 +257,10 @@ namespace Game_Engine.Core.Component
                 SN.Vector3 min = new SN.Vector3(float.MaxValue);
                 SN.Vector3 max = new SN.Vector3(float.MinValue);
                 bool any = false;
-                foreach (var here in gameObject.Behaviors.OfType<MeshFilter>().Where(b => b.Enabled && b.Mesh != null))
+                var behaviors = gameObject.Behaviors;
+                for (int i = 0; i < behaviors.Count; i++)
                 {
+                    if (behaviors[i] is not MeshFilter here || !here.Enabled || here.Mesh == null) continue;
                     var W = BindToTargetTransform
                         ? SceneGraphUtil.AccumulateWorld(here.gameObject)
                         : SceneGraphUtil.AccumulateWorld(gameObject);
@@ -201,15 +284,36 @@ namespace Game_Engine.Core.Component
             return new AABB(min, max);
         }
 
+        int _resolvedFrame = int.MinValue;
+        int _resolvedPathCount = -1;
+        List<string> _resolvedPaths;
+        readonly List<string> _targetKeyScratch = new List<string>();
+
+        // Key strings walk the hierarchy, so resolution runs at most once per frame unless the path list changes.
         void EnsureTargetsResolved()
         {
-            // keep already-resolved
+            int frame = Time.frameCount;
+            if (frame == _resolvedFrame && ReferenceEquals(_resolvedPaths, TargetPaths) && _resolvedPathCount == TargetPaths.Count)
+                return;
+            _resolvedFrame = frame;
+            _resolvedPaths = TargetPaths;
+            _resolvedPathCount = TargetPaths.Count;
+            if (TargetPaths.Count == 0 && _targets.Count == 0)
+                return;
+
+            _targetKeyScratch.Clear();
+            for (int i = 0; i < _targets.Count; i++)
+                _targetKeyScratch.Add(_targets[i] != null ? BuildKey(_targets[i]) : null);
+
             for (int i = 0; i < TargetPaths.Count; i++)
             {
                 var key = TargetPaths[i];
-                // already present?
-                if (_targets.Any(tf => string.Equals(BuildKey(tf), key, StringComparison.OrdinalIgnoreCase)))
-                    continue;
+                bool present = false;
+                for (int k = 0; k < _targetKeyScratch.Count; k++)
+                {
+                    if (string.Equals(_targetKeyScratch[k], key, StringComparison.OrdinalIgnoreCase)) { present = true; break; }
+                }
+                if (present) continue;
 
                 // parse key
                 string basePath; int ord;
@@ -223,20 +327,29 @@ namespace Game_Engine.Core.Component
                 var go = FindByPath(basePath);
                 if (go == null) continue;
 
-                var list = go.Behaviors.OfType<MeshFilter>().ToList();
-                if (list.Count == 0) continue;
-
-                if (ord < 0 || ord >= list.Count) ord = 0;  // clamp
-                var mf = list[ord];
-                if (mf != null && mf.Mesh != null) _targets.Add(mf);
+                if (ord < 0) ord = 0;
+                var mf = NthMeshFilter(go, ord, out int count);
+                if (count == 0) continue;
+                if (mf != null && mf.Mesh != null)
+                {
+                    _targets.Add(mf);
+                    _targetKeyScratch.Add(BuildKey(mf));
+                }
             }
 
             // drop stale
-            _targets.RemoveAll(tf =>
+            for (int i = _targets.Count - 1; i >= 0; i--)
             {
-                var k = BuildKey(tf);
-                return !TargetPaths.Any(p => string.Equals(p, k, StringComparison.OrdinalIgnoreCase));
-            });
+                if (_targets[i] == null || IndexOfPath(_targetKeyScratch[i]) < 0)
+                {
+                    _targets.RemoveAt(i);
+                    _targetKeyScratch.RemoveAt(i);
+                }
+            }
+
+            // Paths that did not resolve yet (target spawned later this frame) must be retried.
+            if (_targets.Count < TargetPaths.Count)
+                _resolvedFrame = int.MinValue;
         }
 
         // -------- path helpers  --------

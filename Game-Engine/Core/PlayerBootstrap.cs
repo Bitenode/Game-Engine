@@ -1,4 +1,4 @@
-#nullable enable
+﻿#nullable enable
 using System;
 using System.IO;
 using System.IO.Compression;
@@ -18,10 +18,20 @@ namespace Game_Engine.Core
         public sealed class BuildConfig
         {
             public string ProductName = "Game";
+            public string CompanyName = GameIdentity.DefaultCompany;
+            public string Version = "1.0.0";
             public int Width = 1280, Height = 720;
             public bool Fullscreen;
             public string? StartupScene;
             public string DataDir = "";
+            /// <summary>File name (relative to <see cref="DataDir"/>) → SHA-256 hex written by the build. Empty for older builds.</summary>
+            public System.Collections.Generic.Dictionary<string, string> Hashes = new(StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Thrown when a packaged file does not match the hash recorded in build.json.</summary>
+        public sealed class IntegrityException : Exception
+        {
+            public IntegrityException(string message) : base(message) { }
         }
 
         public static string? TempRoot { get; private set; }
@@ -37,6 +47,16 @@ namespace Game_Engine.Core
             var root = doc.RootElement;
             if (root.TryGetProperty("product", out var prod))
                 cfg.ProductName = prod.GetString() ?? "Game";
+            if (root.TryGetProperty("company", out var comp) && comp.ValueKind == JsonValueKind.String)
+                cfg.CompanyName = comp.GetString() ?? GameIdentity.DefaultCompany;
+            if (root.TryGetProperty("version", out var ver) && ver.ValueKind == JsonValueKind.String)
+                cfg.Version = ver.GetString() ?? "1.0.0";
+            if (root.TryGetProperty("hashes", out var hashes) && hashes.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var h in hashes.EnumerateObject())
+                    if (h.Value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(h.Value.GetString()))
+                        cfg.Hashes[h.Name] = h.Value.GetString()!;
+            }
             if (root.TryGetProperty("resolution", out var res))
             {
                 if (res.TryGetProperty("width", out var w)) cfg.Width = w.GetInt32();
@@ -113,6 +133,7 @@ namespace Game_Engine.Core
         {
             WireSceneSerialization();
             var cfg = ReadConfig(buildJsonPath);
+            VerifyIntegrity(cfg);
             var extractedRoot = ExtractAssetDll(cfg.DataDir);
             LoadPrepared(cfg, extractedRoot);
             return cfg;
@@ -125,11 +146,16 @@ namespace Game_Engine.Core
         public static void LoadPrepared(BuildConfig cfg, string extractedRoot)
         {
             WireSceneSerialization();
+            VerifyIntegrity(cfg);
+            GameIdentity.Set(cfg.CompanyName, cfg.ProductName);
+            AssetPathRemap.AllowCookedTextureFallback = true;
             TempRoot = extractedRoot;
             SetupProject(TempRoot, cfg.ProductName);
+            Importers.CookedAssets.Load(cfg.DataDir, TempRoot);
             TryInstallInputBindings(cfg.DataDir, TempRoot);
             TryInstallRenderingSettings(cfg.DataDir, TempRoot);
             TryInstallPhysicsLayers(cfg.DataDir, TempRoot);
+            TryInstallPhysicsSettings(cfg.DataDir, TempRoot);
             TryInstallAudioMixer(cfg.DataDir, TempRoot);
 
             LastScriptError = null;
@@ -189,6 +215,45 @@ namespace Game_Engine.Core
             }
         }
 
+        /// <summary>
+        /// Compare packaged files with the SHA-256 hashes in build.json. A build without hashes (older engine)
+        /// is accepted; a mismatch or a missing hashed file throws <see cref="IntegrityException"/>.
+        /// </summary>
+        public static void VerifyIntegrity(BuildConfig cfg)
+        {
+            if (cfg.Hashes.Count == 0) return;
+            if (string.Equals(s_verifiedDataDir, cfg.DataDir, StringComparison.OrdinalIgnoreCase)) return;
+            var problems = new System.Collections.Generic.List<string>();
+            foreach (var (file, expected) in cfg.Hashes)
+            {
+                var path = Path.Combine(cfg.DataDir, file);
+                if (!File.Exists(path))
+                {
+                    problems.Add($"{file} is missing");
+                    continue;
+                }
+                var actual = ComputeSha256(path);
+                if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                    problems.Add($"{file} was modified (hash mismatch)");
+            }
+            if (problems.Count > 0)
+            {
+                var msg = "The game files are damaged or were modified: " + string.Join("; ", problems) + ". Reinstall the game.";
+                Log.Error("[Player] " + msg);
+                throw new IntegrityException(msg);
+            }
+            s_verifiedDataDir = cfg.DataDir;
+            Log.Info($"[Player] Verified {cfg.Hashes.Count} packaged file hash(es).");
+        }
+
+        static string? s_verifiedDataDir;
+
+        public static string ComputeSha256(string path)
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fs)).ToLowerInvariant();
+        }
+
         static bool s_redirectInstalled;
 
         /// <summary>
@@ -213,7 +278,11 @@ namespace Game_Engine.Core
             };
         }
 
-        public static string ExtractAssetDll(string dataDir)
+        /// <summary>
+        /// Asset root for <paramref name="dataDir"/>: <c>Data</c> itself for loose builds (<c>Data/Assets</c>),
+        /// otherwise Assets.dll unpacked once into a temp cache. <paramref name="progress"/> gets 0..1 while unpacking.
+        /// </summary>
+        public static string ExtractAssetDll(string dataDir, Action<float>? progress = null)
         {
             var dllPath = Path.Combine(dataDir, "Assets.dll");
             if (!File.Exists(dllPath))
@@ -232,21 +301,83 @@ namespace Game_Engine.Core
             var cacheRoot = Path.Combine(Path.GetTempPath(), "EnginePlayerCache", cacheKey);
             var assetsDir = Path.Combine(cacheRoot, "Assets");
             var marker = Path.Combine(cacheRoot, ".extract-ok");
+            RemoveAbandonedCaches(Path.GetDirectoryName(cacheRoot)!, cacheRoot);
             if (File.Exists(marker) && Directory.Exists(assetsDir))
+            {
+                try { File.SetLastWriteTimeUtc(marker, DateTime.UtcNow); } catch { }
                 return cacheRoot;
+            }
 
             try { if (Directory.Exists(cacheRoot)) Directory.Delete(cacheRoot, recursive: true); } catch { }
             Directory.CreateDirectory(assetsDir);
             try
             {
-                ZipFile.ExtractToDirectory(dllPath, assetsDir, overwriteFiles: true);
+                Log.Info($"[Player] Unpacking Assets.dll ({new FileInfo(dllPath).Length / (1024.0 * 1024.0):F0} MB)...");
+                var started = DateTime.UtcNow;
+                ExtractWithProgress(dllPath, assetsDir, progress);
                 File.WriteAllText(marker, DateTime.UtcNow.ToString("o"));
+                Log.Info($"[Player] Assets.dll unpacked in {(DateTime.UtcNow - started).TotalSeconds:F0} s.");
             }
             catch (Exception ex)
             {
                 Log.Warning($"[Player] Failed to extract Assets.dll: {ex.Message}");
             }
             return cacheRoot;
+        }
+
+        static void ExtractWithProgress(string zipPath, string destDir, Action<float>? progress)
+        {
+            using var zip = ZipFile.OpenRead(zipPath);
+            long total = 0;
+            foreach (var e in zip.Entries) total += e.Length;
+            var root = Path.GetFullPath(destDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            long done = 0;
+            var lastReport = DateTime.MinValue;
+            foreach (var entry in zip.Entries)
+            {
+                var dest = Path.GetFullPath(Path.Combine(destDir, entry.FullName));
+                if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrEmpty(entry.Name))
+                {
+                    Directory.CreateDirectory(dest);
+                    continue;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                entry.ExtractToFile(dest, overwrite: true);
+                done += entry.Length;
+                var now = DateTime.UtcNow;
+                if (progress != null && (now - lastReport).TotalMilliseconds >= 200)
+                {
+                    lastReport = now;
+                    progress(total > 0 ? (float)done / total : 1f);
+                }
+            }
+            progress?.Invoke(1f);
+        }
+
+        /// <summary>
+        /// Delete unpack caches nobody finishes or uses: half-extracted folders (no marker) older than an hour,
+        /// and complete ones not launched for 30 days. Each new build of a packed game gets a new cache folder.
+        /// </summary>
+        static void RemoveAbandonedCaches(string cacheParent, string current)
+        {
+            try
+            {
+                if (!Directory.Exists(cacheParent)) return;
+                var now = DateTime.UtcNow;
+                foreach (var dir in Directory.EnumerateDirectories(cacheParent))
+                {
+                    if (string.Equals(Path.GetFullPath(dir), Path.GetFullPath(current), StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.Equals(Path.GetFileName(dir), "empty", StringComparison.OrdinalIgnoreCase)) continue;
+                    var marker = Path.Combine(dir, ".extract-ok");
+                    bool stale = File.Exists(marker)
+                        ? now - File.GetLastWriteTimeUtc(marker) > TimeSpan.FromDays(30)
+                        : now - Directory.GetCreationTimeUtc(dir) > TimeSpan.FromHours(1);
+                    if (!stale) continue;
+                    try { Directory.Delete(dir, recursive: true); } catch { /* in use by another running build */ }
+                }
+            }
+            catch { }
         }
 
         public static void SetupProject(string rootPath, string productName)
@@ -334,6 +465,27 @@ namespace Game_Engine.Core
             catch (Exception ex)
             {
                 Log.Warning($"[Player] Could not load physics layers: {ex.Message}");
+            }
+        }
+
+        public static void TryInstallPhysicsSettings(string dataDir, string? projectRoot)
+        {
+            if (string.IsNullOrEmpty(projectRoot)) return;
+            var src = Path.Combine(dataDir, "ProjectSettings", PhysicsSettings.SettingsFileName);
+            if (!File.Exists(src)) return;
+            try
+            {
+                var dstDir = Path.Combine(projectRoot, "ProjectSettings");
+                var dst = Path.Combine(dstDir, PhysicsSettings.SettingsFileName);
+                if (!string.Equals(Path.GetFullPath(src), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
+                {
+                    Directory.CreateDirectory(dstDir);
+                    File.Copy(src, dst, overwrite: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Player] Could not install physics settings: {ex.Message}");
             }
         }
 

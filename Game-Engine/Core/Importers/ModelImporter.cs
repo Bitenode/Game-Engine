@@ -22,7 +22,7 @@ namespace Game_Engine.Core.Importers
             | PostProcessSteps.RemoveRedundantMaterials
             | PostProcessSteps.LimitBoneWeights;
 
-        static readonly string DefaultImportFlagsKey = ((int)DefaultPostProcessSteps).ToString("X");
+        internal static readonly string DefaultImportFlagsKey = ((int)DefaultPostProcessSteps).ToString("X");
 
         /// <summary>
         /// Loads just the ordered mesh parts (DFS order matching <see cref="MeshFilter.ModelPartIndex"/>)

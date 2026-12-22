@@ -20,6 +20,8 @@ public sealed class ViewRenderResources : IDisposable
     public ShaderProgram? PlanetTerrain, PlanetWater, PlanetWaterfall, PlanetAtmosphere, PlanetRings, PlanetCloud, PlanetForestCanopy, PostProcess, DepthOfField;
     public ShaderProgram? GBuffer, DeferredLight, Ssao, SsaoBlur, Ssr, VolFog, TaaResolve, DepthCopy;
     public ShaderProgram? Grid, Wireframe;
+    /// <summary>Optional passes: null when their shader failed to compile (callers fall back).</summary>
+    public ShaderProgram? BloomShader, ExposureShader, DecalShader;
 
     public FullscreenQuad? FsQuad;
     public ResourceCache? Cache;
@@ -27,6 +29,9 @@ public sealed class ViewRenderResources : IDisposable
     public CascadedShadowMap? CascadedShadow;
     public CanvasRenderer? Canvas;
     public TiledLightTextureSystem? TiledLights;
+    public LocalShadowAtlas? LocalShadows;
+    public BloomChain? Bloom;
+    public DecalRenderer? Decals;
     public GPUFramebuffer? SceneFbo, GBufferFbo, SsaoFbo, SsaoBlurFbo;
     public GPUFramebuffer? SsrFbo, VolFogFbo, TaaHistoryFbo, TaaTempFbo;
     public GPUFramebuffer? DofTempFbo, DofOutFbo;
@@ -113,6 +118,11 @@ public sealed class ViewRenderResources : IDisposable
                 resolution: quality.EffectiveShadowResolution(csmResolution));
         }
 #endif
+#if !XBOX_UWP
+        LocalShadows = new LocalShadowAtlas(g);
+#endif
+        Bloom = new BloomChain(g);
+        Decals = new DecalRenderer(g, this);
         Canvas = new CanvasRenderer(g, Shaders);
         GpuTimers = GpuPassTimers.TryCreate(g, es);
     }
@@ -167,6 +177,8 @@ public sealed class ViewRenderResources : IDisposable
         if (_gl != null)
             ShaderProgram.NotifyProgramUnbound(_gl);
         Globals?.BindAll();
+        LocalShadowAtlas.Active = LocalShadows;
+        DecalRenderer.Active = Decals;
 
         if (Shaders == null)
             return;
@@ -236,6 +248,11 @@ public sealed class ViewRenderResources : IDisposable
 
         if (logProgress) Game_Engine.Core.Log.Info("[Shader] dof");
         DepthOfField = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DepthOfFieldFrag, throwOnInitialError: false);
+
+        if (logProgress) Game_Engine.Core.Log.Info("[Shader] bloom/exposure/decal");
+        BloomShader = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.BloomFrag, throwOnInitialError: false);
+        ExposureShader = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.ExposureFrag, throwOnInitialError: false);
+        DecalShader = lib.GetBuiltin(ShaderSources.Paths.DecalVert, ShaderSources.Paths.DecalFrag, throwOnInitialError: false);
 
         if (_includeVolFog && !_includeDeferred)
         {
@@ -330,6 +347,9 @@ public sealed class ViewRenderResources : IDisposable
         GpuTimers?.Dispose(); GpuTimers = null;
         Canvas?.Dispose(); Canvas = null;
         TiledLights?.Dispose(); TiledLights = null;
+        LocalShadows?.Dispose(); LocalShadows = null;
+        Bloom?.Dispose(); Bloom = null;
+        Decals?.Dispose(); Decals = null;
         CascadedShadow?.Dispose(); CascadedShadow = null;
         Shadow?.Dispose(); Shadow = null;
         Cache?.Dispose(); Cache = null;
@@ -347,5 +367,6 @@ public sealed class ViewRenderResources : IDisposable
         PlanetTerrain = PlanetWater = PlanetWaterfall = PlanetAtmosphere = PlanetRings = PlanetCloud = PlanetForestCanopy = PostProcess = DepthOfField = null;
         GBuffer = DeferredLight = Ssao = SsaoBlur = Ssr = VolFog = TaaResolve = DepthCopy = null;
         Grid = Wireframe = null;
+        BloomShader = ExposureShader = DecalShader = null;
     }
 }

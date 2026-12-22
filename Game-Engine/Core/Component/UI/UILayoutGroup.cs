@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Numerics;
 
 namespace Game_Engine.Core.Component.UI
 {
@@ -29,12 +30,46 @@ namespace Game_Engine.Core.Component.UI
             ApplyLayout();
         }
 
+        /// <summary>
+        /// Size the stacked children need, including padding. The cross axis uses the given current size
+        /// when children stretch to fill it (Child Control Width in a column, Child Control Height in a row).
+        /// </summary>
+        public Vector2 GetPreferredSize(float currentWidth, float currentHeight)
+        {
+            var go = gameObject;
+            if (go == null) return new Vector2(Padding * 2f, Padding * 2f);
+            float along = 0f, cross = 0f;
+            int n = 0;
+            for (int i = 0; i < go.Children.Count; i++)
+            {
+                var child = go.Children[i];
+                if (!child.Enabled) continue;
+                var rt = RectTransform.FindOn(child);
+                if (rt == null) continue;
+                if (Axis == UILayoutAxis.Vertical)
+                {
+                    along += !ChildControlHeight && ChildHeight > 0f ? ChildHeight : rt.SizeDeltaY;
+                    if (!ChildControlWidth) cross = Math.Max(cross, ChildWidth);
+                }
+                else
+                {
+                    along += !ChildControlWidth && ChildWidth > 0f ? ChildWidth : rt.SizeDeltaX;
+                    if (!ChildControlHeight) cross = Math.Max(cross, ChildHeight);
+                }
+                n++;
+            }
+            along += Padding * 2f + Spacing * Math.Max(0, n - 1);
+            if (Axis == UILayoutAxis.Vertical)
+                return new Vector2(ChildControlWidth ? currentWidth : cross + Padding * 2f, along);
+            return new Vector2(along, ChildControlHeight ? currentHeight : cross + Padding * 2f);
+        }
+
         /// <summary>Position enabled children. Safe to call from tests without a player loop.</summary>
         public void ApplyLayout()
         {
             var go = gameObject;
             if (go == null) return;
-            var self = go.Behaviors.OfType<RectTransform>().FirstOrDefault();
+            var self = RectTransform.FindOn(go);
             if (self == null) return;
 
             float cursor = Padding;
@@ -42,7 +77,7 @@ namespace Game_Engine.Core.Component.UI
             {
                 var child = go.Children[i];
                 if (!child.Enabled) continue;
-                var rt = child.Behaviors.OfType<RectTransform>().FirstOrDefault();
+                var rt = RectTransform.FindOn(child);
                 if (rt == null) continue;
 
                 if (Axis == UILayoutAxis.Vertical)

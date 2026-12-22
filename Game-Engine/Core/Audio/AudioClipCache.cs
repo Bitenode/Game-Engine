@@ -3,9 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 #if WINDOWS && !XBOX_UWP
 using NAudio.Wave;
-using NAudio.Wave.SampleProviders;
 #endif
 
 namespace Game_Engine.Core.Audio
@@ -41,7 +41,7 @@ namespace Game_Engine.Core.Audio
     /// <summary>
     /// Thread-safe decoded PCM audio cache keyed by normalized file path + last-write timestamp.
     /// Resamples all loaded clips into the common shared mixer format (44100 Hz, 2ch, IEEE float)
-    /// and enforces a configurable LRU memory cap.
+    /// and enforces a configurable LRU memory cap. Decoding runs on the thread pool via <see cref="GetOrLoadAsync"/>.
     /// </summary>
     public static class AudioClipCache
     {
@@ -55,7 +55,9 @@ namespace Game_Engine.Core.Audio
 
         private static readonly object s_lock = new();
         private static readonly Dictionary<string, CachedAudioClip> s_cache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, Task<CachedAudioClip?>> s_inflight = new(StringComparer.OrdinalIgnoreCase);
         private static long s_totalBytes;
+        private static int s_generation;
 
         static AudioClipCache()
         {
@@ -79,27 +81,53 @@ namespace Game_Engine.Core.Audio
             get { lock (s_lock) return s_totalBytes; }
         }
 
+        /// <summary>Number of clips currently being decoded in the background.</summary>
+        public static int PendingLoadCount
+        {
+            get { lock (s_lock) return s_inflight.Count; }
+        }
+
         /// <summary>
         /// Fetch a decoded clip from the cache, or decode &amp; resample it from disk on a cache miss
-        /// or if the file's last-write timestamp changed.
+        /// or if the file's last-write timestamp changed. Blocks the caller while decoding; prefer <see cref="GetOrLoadAsync"/>.
         /// </summary>
         public static CachedAudioClip? GetOrLoad(string absolutePath)
         {
-            if (string.IsNullOrWhiteSpace(absolutePath)) return null;
+            try { return GetOrLoadAsync(absolutePath).GetAwaiter().GetResult(); }
+            catch { return null; }
+        }
 
-            string fullPath;
-            long lastWriteTicks;
-            try
-            {
-                fullPath = Path.GetFullPath(absolutePath);
-                if (!File.Exists(fullPath)) return null;
-                lastWriteTicks = File.GetLastWriteTimeUtc(fullPath).Ticks;
-            }
-            catch
-            {
-                return null;
-            }
+        /// <summary>
+        /// Cached clip if it is already decoded, else a task that decodes it on the thread pool.
+        /// Concurrent requests for the same file share one decode.
+        /// </summary>
+        public static Task<CachedAudioClip?> GetOrLoadAsync(string absolutePath)
+        {
+            if (!TryGetKey(absolutePath, out var fullPath, out long lastWriteTicks))
+                return Task.FromResult<CachedAudioClip?>(null);
 
+            string inflightKey = fullPath + "|" + lastWriteTicks;
+            lock (s_lock)
+            {
+                if (s_cache.TryGetValue(fullPath, out var existing) && existing.LastWriteUtcTicks == lastWriteTicks)
+                {
+                    existing.LastAccessTick = Environment.TickCount64;
+                    return Task.FromResult<CachedAudioClip?>(existing);
+                }
+                if (s_inflight.TryGetValue(inflightKey, out var pending))
+                    return pending;
+
+                int generation = s_generation;
+                var task = Task.Run(() => DecodeAndInsert(fullPath, lastWriteTicks, inflightKey, generation));
+                s_inflight[inflightKey] = task;
+                return task;
+            }
+        }
+
+        /// <summary>Already-decoded clip for this file, or null without starting a decode.</summary>
+        public static CachedAudioClip? TryGetCached(string absolutePath)
+        {
+            if (!TryGetKey(absolutePath, out var fullPath, out long lastWriteTicks)) return null;
             lock (s_lock)
             {
                 if (s_cache.TryGetValue(fullPath, out var existing) && existing.LastWriteUtcTicks == lastWriteTicks)
@@ -108,32 +136,52 @@ namespace Game_Engine.Core.Audio
                     return existing;
                 }
             }
+            return null;
+        }
 
-            // Decode outside the lock so disk I/O never stalls other audio operations.
-            float[] decoded;
+        static bool TryGetKey(string absolutePath, out string fullPath, out long lastWriteTicks)
+        {
+            fullPath = "";
+            lastWriteTicks = 0;
+            if (string.IsNullOrWhiteSpace(absolutePath)) return false;
             try
             {
-                decoded = DecodeToMixFormat(fullPath);
+                fullPath = Path.GetFullPath(absolutePath);
+                if (!File.Exists(fullPath)) return false;
+                lastWriteTicks = File.GetLastWriteTimeUtc(fullPath).Ticks;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static CachedAudioClip? DecodeAndInsert(string fullPath, long lastWriteTicks, string inflightKey, int generation)
+        {
+            CachedAudioClip? clip = null;
+            try
+            {
+                var decoded = DecodeToMixFormat(fullPath);
+                clip = new CachedAudioClip(fullPath, lastWriteTicks, decoded, MixFormat);
             }
             catch (Exception ex)
             {
                 Log.Warning($"[AudioClipCache] Failed to decode {Path.GetFileName(fullPath)}: {ex.Message}");
-                return null;
             }
-
-            var clip = new CachedAudioClip(fullPath, lastWriteTicks, decoded, MixFormat);
 
             lock (s_lock)
             {
-                if (s_cache.TryGetValue(fullPath, out var prev))
+                s_inflight.Remove(inflightKey);
+                if (clip != null && generation == s_generation)
                 {
-                    s_totalBytes -= prev.ByteSize;
+                    if (s_cache.TryGetValue(fullPath, out var prev))
+                        s_totalBytes -= prev.ByteSize;
+                    s_cache[fullPath] = clip;
+                    s_totalBytes += clip.ByteSize;
+                    EvictIfOverBudgetLocked(fullPath);
                 }
-                s_cache[fullPath] = clip;
-                s_totalBytes += clip.ByteSize;
-                EvictIfOverBudgetLocked(fullPath);
             }
-
             return clip;
         }
 
@@ -159,6 +207,7 @@ namespace Game_Engine.Core.Audio
             {
                 s_cache.Clear();
                 s_totalBytes = 0;
+                s_generation++;
             }
         }
 
@@ -189,52 +238,59 @@ namespace Game_Engine.Core.Audio
 
         private static float[] DecodeToMixFormat(string fullPath)
         {
-            using var reader = new AudioFileReader(fullPath);
-            ISampleProvider provider = reader;
+            using var decoder = AudioDecoders.Open(fullPath);
+            var provider = AudioDecoders.ToMixFormat(decoder);
 
-            if (provider.WaveFormat.Channels == 1)
-                provider = new MonoToStereoSampleProvider(provider);
-            else if (provider.WaveFormat.Channels != MixChannels)
-                provider = new MultiplexingSampleProvider(new[] { provider }, MixChannels);
-
-            if (provider.WaveFormat.SampleRate != MixSampleRate)
-                provider = new WdlResamplingSampleProvider(provider, MixSampleRate);
-
-            // Pre-size estimate from reader duration to minimize list growth.
-            int estimatedSamples = (int)Math.Clamp(
-                reader.TotalTime.TotalSeconds * MixSampleRate * MixChannels + 4096,
-                4096,
-                64 * 1024 * 1024);
-
-            var allSamples = new List<float>(estimatedSamples);
-            var chunk = new float[16384];
-            int read;
-            while ((read = provider.Read(chunk)) > 0)
+            // Pre-size from the reported duration to minimize growth.
+            long estimate = (long)(Math.Max(0, decoder.TotalTime.TotalSeconds) * MixSampleRate * MixChannels) + 8192;
+            var data = new float[(int)Math.Clamp(estimate, 8192, 256L * 1024 * 1024)];
+            int total = 0;
+            const int chunk = 16384;
+            while (true)
             {
-                for (int i = 0; i < read; i++)
-                {
-                    float s = chunk[i];
-                    if (!float.IsFinite(s)) s = 0f;
-                    allSamples.Add(s);
-                }
+                if (data.Length - total < chunk)
+                    Array.Resize(ref data, (int)Math.Min((long)data.Length * 2, int.MaxValue - 64));
+                int read = provider.Read(data.AsSpan(total, chunk));
+                if (read <= 0) break;
+                total += read;
             }
 
-            // Ensure stereo frame alignment (even sample count).
-            if ((allSamples.Count & 1) != 0)
-                allSamples.Add(0f);
-
-            return allSamples.ToArray();
+            // Stereo frame alignment (even sample count).
+            if ((total & 1) != 0) data[total++] = 0f;
+            for (int i = 0; i < total; i++)
+                if (!float.IsFinite(data[i])) data[i] = 0f;
+            if (total != data.Length) Array.Resize(ref data, total);
+            return data;
         }
+    }
+
+    /// <summary>A voice in the shared NAudio mixer (decoded-in-memory or streamed).</summary>
+    internal interface IAudioVoice : ISampleProvider
+    {
+        float Volume { get; set; }
+        float Pan { get; set; }
+        float Pitch { get; set; }
+        bool Loop { get; set; }
+        /// <summary>True until stopped or finished, including while paused or still loading.</summary>
+        bool IsAlive { get; }
+        bool IsPaused { get; }
+        /// <summary>False while the clip is still being decoded / the stream is still opening.</summary>
+        bool IsReady { get; }
+        TimeSpan Duration { get; }
+        string? MixerGroupName { get; }
+        void Pause();
+        void Resume();
+        void Stop();
     }
 
     /// <summary>
     /// Lightweight zero-allocation playback voice reading from a <see cref="CachedAudioClip"/>.
     /// Supports Volume, Stereo Pan, Pitch (linear resampling), Loop, Pause/Resume, Stop, and MixerGroup routing.
+    /// While the clip is still decoding the voice outputs silence and starts from the beginning once it is ready.
     /// </summary>
-    internal sealed class CachedSoundSampleProvider : ISampleProvider
+    internal sealed class CachedSoundSampleProvider : IAudioVoice
     {
-        private readonly CachedAudioClip _clip;
-        private readonly int _frameCount;
+        private volatile CachedAudioClip? _clip;
         private double _framePos;
 
         private float _volume;
@@ -251,19 +307,50 @@ namespace Game_Engine.Core.Audio
             float pitch,
             bool loop,
             string? mixerGroupName)
+            : this(volume, pitch, loop, mixerGroupName)
         {
             _clip = clip;
-            _frameCount = clip.Samples.Length / 2;
+        }
+
+        /// <summary>Voice that waits (silently) for <paramref name="pendingClip"/> before playing.</summary>
+        public CachedSoundSampleProvider(
+            Task<CachedAudioClip?> pendingClip,
+            float volume,
+            float pitch,
+            bool loop,
+            string? mixerGroupName)
+            : this(volume, pitch, loop, mixerGroupName)
+        {
+            if (pendingClip.IsCompleted)
+                Complete(pendingClip);
+            else
+                pendingClip.ContinueWith(Complete, TaskContinuationOptions.ExecuteSynchronously);
+        }
+
+        private CachedSoundSampleProvider(float volume, float pitch, bool loop, string? mixerGroupName)
+        {
             _volume = Math.Clamp(volume, 0f, 2f);
             _pitch = Math.Clamp(pitch <= 0f ? 1f : pitch, 0.1f, 4f);
             _loop = loop;
             MixerGroupName = mixerGroupName;
         }
 
-        public WaveFormat WaveFormat => _clip.WaveFormat;
-        public TimeSpan Duration => _clip.Duration;
+        void Complete(Task<CachedAudioClip?> t)
+        {
+            var clip = t.Status == TaskStatus.RanToCompletion ? t.Result : null;
+            if (clip == null || clip.Samples.Length < 2)
+                _finished = true;
+            else
+                _clip = clip;
+        }
+
+        public WaveFormat WaveFormat => AudioClipCache.MixFormat;
+        public TimeSpan Duration => _clip?.Duration ?? TimeSpan.Zero;
         public string? MixerGroupName { get; }
 
+        public bool IsReady => _clip != null;
+        public bool IsAlive => !_stopped && !_finished;
+        public bool IsPaused => _paused;
         public bool IsPlaying => !_stopped && !_finished && !_paused;
         public bool IsFinished => _stopped || _finished;
 
@@ -300,13 +387,22 @@ namespace Game_Engine.Core.Audio
 
         public int Read(Span<float> buffer)
         {
-            if (_stopped || _finished || _frameCount <= 0)
+            if (_stopped || _finished)
                 return 0;
 
-            if (_paused)
+            var clip = _clip;
+            if (_paused || clip == null)
             {
                 buffer.Clear();
                 return buffer.Length;
+            }
+
+            float[] src = clip.Samples;
+            int frameCount = src.Length >> 1;
+            if (frameCount <= 0)
+            {
+                _finished = true;
+                return 0;
             }
 
             float vol = Volatile.Read(ref _volume);
@@ -317,7 +413,6 @@ namespace Game_Engine.Core.Audio
             float lGain = vol * Math.Clamp(1f - Math.Max(pan, 0f), 0f, 1f);
             float rGain = vol * Math.Clamp(1f + Math.Min(pan, 0f), 0f, 1f);
 
-            float[] src = _clip.Samples;
             int framesRequested = buffer.Length >> 1;
             int outIndex = 0;
             int framesWritten = 0;
@@ -328,7 +423,7 @@ namespace Game_Engine.Core.Audio
                 int framePos = (int)_framePos;
                 while (framesWritten < framesRequested)
                 {
-                    if (framePos >= _frameCount)
+                    if (framePos >= frameCount)
                     {
                         if (loop)
                         {
@@ -341,7 +436,7 @@ namespace Game_Engine.Core.Audio
                         }
                     }
 
-                    int available = _frameCount - framePos;
+                    int available = frameCount - framePos;
                     int toCopy = Math.Min(framesRequested - framesWritten, available);
                     int srcIdx = framePos << 1;
 
@@ -362,11 +457,11 @@ namespace Game_Engine.Core.Audio
                 double pos = _framePos;
                 while (framesWritten < framesRequested)
                 {
-                    if (pos >= _frameCount)
+                    if (pos >= frameCount)
                     {
                         if (loop)
                         {
-                            pos %= _frameCount;
+                            pos %= frameCount;
                         }
                         else
                         {
@@ -378,8 +473,8 @@ namespace Game_Engine.Core.Audio
                     int idx0 = (int)pos;
                     float frac = (float)(pos - idx0);
                     int idx1 = idx0 + 1;
-                    if (idx1 >= _frameCount)
-                        idx1 = loop ? 0 : _frameCount - 1;
+                    if (idx1 >= frameCount)
+                        idx1 = loop ? 0 : frameCount - 1;
 
                     int s0 = idx0 << 1;
                     int s1 = idx1 << 1;
@@ -406,6 +501,7 @@ namespace Game_Engine.Core.Audio
         public static long MaxCacheBytes { get; set; } = 256L * 1024 * 1024;
         public static int CachedClipCount => 0;
         public static long TotalCachedBytes => 0;
+        public static int PendingLoadCount => 0;
         public static void Invalidate(string path) { }
         public static void ClearCache() { }
     }

@@ -44,7 +44,7 @@ namespace Game_Engine.Core.Extensibility
         public static void RefreshForCurrentProject()
         {
             var proj = ProjectService.Current;
-            if (proj is null)
+            if (proj is null || ProjectTrust.IsRestricted)
             {
                 CommandRegistry.ClearExtensions();
                 TryUnloadEditorScriptsAlc();

@@ -44,14 +44,45 @@ public partial class PlayerRoot : UserControl
 
     private async void OnLoaded(object? sender, RoutedEventArgs e)
     {
+        var view = this.FindControl<PlayerView>("View");
+        if (view != null)
+        {
+            view.GlInitFailed += msg => Dispatcher.UIThread.Post(() =>
+                ShowError("Graphics could not be initialized",
+                    "OpenGL/DirectX setup failed: " + msg + "\nUpdate your graphics drivers and try again."));
+        }
+
         try
         {
             await LoadBuildConfigAsync();
+            DispatcherTimer.RunOnce(() =>
+            {
+                if (view != null && !view.GlReady && this.FindControl<Border>("ErrorPanel") is { IsVisible: false })
+                {
+                    Log.Error("[Player] No graphics context after startup (OpenGL/ANGLE unavailable).");
+                    ShowError("Graphics could not be initialized",
+                        "No OpenGL context was created. Update your graphics drivers and try again.");
+                }
+            }, TimeSpan.FromSeconds(10));
         }
         catch (Exception ex)
         {
             Log.Error(ex, "[Player] Fatal startup error");
+            FileLogger.Flush();
+            ShowError("The game could not start", ex.Message);
         }
+    }
+
+    /// <summary>Show a startup error over the game view (the log path is included for support).</summary>
+    public void ShowError(string title, string message)
+    {
+        if (this.FindControl<Border>("ErrorPanel") is not { } panel) return;
+        if (this.FindControl<TextBlock>("ErrorTitle") is { } t) t.Text = title;
+        if (this.FindControl<TextBlock>("ErrorText") is { } m) m.Text = message;
+        if (this.FindControl<TextBlock>("ErrorLogPath") is { } p)
+            p.Text = FileLogger.CurrentLogFilePath is { } log ? "Log: " + log : "";
+        panel.IsVisible = true;
+        LoadingScreen.Hide();
     }
 
     private async Task LoadBuildConfigAsync()
@@ -66,22 +97,20 @@ public partial class PlayerRoot : UserControl
         if (host != null)
         {
             host.Title = cfg.ProductName;
-            host.Width = cfg.Width;
-            host.Height = cfg.Height;
-            if (cfg.Fullscreen)
-            {
-                host.WindowState = WindowState.FullScreen;
-#if ANDROID
-                host.SystemDecorations = SystemDecorations.None;
-#else
-                host.WindowDecorations = WindowDecorations.None;
-#endif
-            }
+            GameWindow.Attach(host, cfg.Fullscreen, cfg.Width, cfg.Height);
             // Multi-GB Assets.dll extraction runs off the UI thread so the window stays responsive.
             host.Title = $"{cfg.ProductName} — preparing assets…";
         }
 
-        var extractedRoot = await Task.Run(() => PlayerBootstrap.ExtractAssetDll(cfg.DataDir)).ConfigureAwait(true);
+        var extractedRoot = await Task.Run(() =>
+        {
+            PlayerBootstrap.VerifyIntegrity(cfg);
+            return PlayerBootstrap.ExtractAssetDll(cfg.DataDir, p => Dispatcher.UIThread.Post(() =>
+            {
+                if (host != null)
+                    host.Title = $"{cfg.ProductName} — unpacking assets {(int)(p * 100)}%";
+            }));
+        }).ConfigureAwait(true);
 
         await Dispatcher.UIThread.InvokeAsync(() =>
         {

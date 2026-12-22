@@ -15,6 +15,7 @@ uniform vec3  uFallDir;
 out vec4 vColor;
 out vec2 vUV;
 out vec2 vQuadUV;
+out vec3 vWorldPos;
 flat out int vInstanceID;
 
 void main()
@@ -94,5 +95,6 @@ void main()
             aPosition.x * s + aPosition.y * c);
         corner = worldPos + (localPos.x * camRight + localPos.y * camUp) * size;
     }
+    vWorldPos = corner;
     gl_Position = uProj * uView * vec4(corner, 1.0);
 }

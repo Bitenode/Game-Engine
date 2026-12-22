@@ -51,6 +51,27 @@ public static class EditorSettings
     public static bool ScriptEditorWindowMaximized { get; set; }
     public static double ScriptEditorTreeColumnWidth { get; set; } = ScriptEditorDefaultTreeWidth;
 
+    /// <summary>Main editor window placement (restored on startup when on-screen).</summary>
+    public static double? MainWindowX { get; set; }
+    public static double? MainWindowY { get; set; }
+    public static double? MainWindowWidth { get; set; }
+    public static double? MainWindowHeight { get; set; }
+    public static bool MainWindowMaximized { get; set; }
+
+    /// <summary>Dock grid splitter positions as GridLength strings, keyed by "MainDockGrid.C0" etc.</summary>
+    public static Dictionary<string, string> DockGridLengths { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Console: merge identical consecutive-or-not messages into one row with a count.</summary>
+    public static bool ConsoleCollapse { get; set; }
+    /// <summary>Console: pause Play on the first error logged while playing.</summary>
+    public static bool ConsoleErrorPause { get; set; }
+
+    /// <summary>Watch the project Assets folder and refresh the Project panel on outside changes.</summary>
+    public static bool AutoRefreshAssets { get; set; } = true;
+
+    /// <summary>Maximum undo steps kept (applied to UndoService.MaxHistory).</summary>
+    public static int UndoHistoryLimit { get; set; } = 128;
+
     private static readonly List<string> s_scriptEditorRecents = new();
     private const int ScriptEditorRecentCap = 12;
 
@@ -128,6 +149,18 @@ public static class EditorSettings
         SceneSnapMoveStep = PositiveOr(dto?.SceneSnapMoveStep, DefaultSceneSnapMoveStep);
         SceneSnapAngleDegrees = PositiveOr(dto?.SceneSnapAngleDegrees, DefaultSceneSnapAngleDegrees);
         SceneSnapScaleIncrement = PositiveOr(dto?.SceneSnapScaleIncrement, DefaultSceneSnapScaleIncrement);
+        MainWindowX = dto?.MainWindowX;
+        MainWindowY = dto?.MainWindowY;
+        MainWindowWidth = dto?.MainWindowWidth;
+        MainWindowHeight = dto?.MainWindowHeight;
+        MainWindowMaximized = dto?.MainWindowMaximized ?? false;
+        DockGridLengths.Clear();
+        if (dto?.DockGridLengths != null)
+            foreach (var kv in dto.DockGridLengths) DockGridLengths[kv.Key] = kv.Value;
+        ConsoleCollapse = dto?.ConsoleCollapse ?? false;
+        ConsoleErrorPause = dto?.ConsoleErrorPause ?? false;
+        AutoRefreshAssets = dto?.AutoRefreshAssets ?? true;
+        UndoHistoryLimit = dto?.UndoHistoryLimit is >= 10 and <= 10000 ? dto.UndoHistoryLimit!.Value : 128;
         s_scriptEditorRecents.Clear();
         if (dto?.ScriptEditorRecents != null)
         {
@@ -164,6 +197,16 @@ public static class EditorSettings
                 SceneSnapMoveStep = SceneSnapMoveStep,
                 SceneSnapAngleDegrees = SceneSnapAngleDegrees,
                 SceneSnapScaleIncrement = SceneSnapScaleIncrement,
+                MainWindowX = MainWindowX,
+                MainWindowY = MainWindowY,
+                MainWindowWidth = MainWindowWidth,
+                MainWindowHeight = MainWindowHeight,
+                MainWindowMaximized = MainWindowMaximized,
+                DockGridLengths = new Dictionary<string, string>(DockGridLengths),
+                ConsoleCollapse = ConsoleCollapse,
+                ConsoleErrorPause = ConsoleErrorPause,
+                AutoRefreshAssets = AutoRefreshAssets,
+                UndoHistoryLimit = UndoHistoryLimit,
                 ScriptEditorRecents = s_scriptEditorRecents.ToList()
             }, JsonOpts));
         }
@@ -191,6 +234,16 @@ public static class EditorSettings
         public float? SceneSnapMoveStep { get; set; }
         public float? SceneSnapAngleDegrees { get; set; }
         public float? SceneSnapScaleIncrement { get; set; }
+        public double? MainWindowX { get; set; }
+        public double? MainWindowY { get; set; }
+        public double? MainWindowWidth { get; set; }
+        public double? MainWindowHeight { get; set; }
+        public bool MainWindowMaximized { get; set; }
+        public Dictionary<string, string>? DockGridLengths { get; set; }
+        public bool ConsoleCollapse { get; set; }
+        public bool ConsoleErrorPause { get; set; }
+        public bool AutoRefreshAssets { get; set; } = true;
+        public int? UndoHistoryLimit { get; set; }
         public List<string>? ScriptEditorRecents { get; set; }
     }
 }

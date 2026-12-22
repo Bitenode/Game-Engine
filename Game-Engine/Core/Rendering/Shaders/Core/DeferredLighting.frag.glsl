@@ -14,6 +14,7 @@ uniform sampler2D gDepth;            // Depth buffer
 #define SHADOW_CASCADES
 #include "Common/Shadows.glsl"
 #include "Common/PBR.glsl"
+#include "Common/LocalShadows.glsl"
 
 uniform float uShadowBias;
 uniform vec3  uSunDir;
@@ -46,6 +47,7 @@ uniform samplerCube uEnvMap;
 uniform int         uHasEnvMap;
 uniform float       uEnvIntensity;
 uniform float       uEnvMaxMip;
+#include "Common/ReflectionProbes.glsl"
 
 // Ambient (uAmbient provided by LightingGlobals)
 uniform int   uHasPlanetFill;
@@ -183,6 +185,10 @@ void main()
             float NdotL = max(dot(N, L), 0.0);
             if (NdotL <= 0.0 || attenuation <= 1e-4) continue;
 
+            // r3.z = local shadow atlas slot (-1 = none)
+            if (r3.z > -0.5 && receiveShadows)
+                attenuation *= SampleLocalShadow(int(floor(r3.z + 0.5)), worldPos, N, lightPos);
+
             Lo += EvaluateCookTorrance(N, V, L, albedo, metallic, roughness, F0, radianceBase * attenuation) * PI;
         }
     }
@@ -195,8 +201,7 @@ void main()
     float envI = uEnvIntensity;
     if (uHasEnvMap != 0)
     {
-        float mip = roughness * max(uEnvMaxMip, 0.0);
-        prefiltered = textureLod(uEnvMap, R, mip).rgb;
+        prefiltered = SampleReflectionProbes(R, worldPos, roughness, envI);
         envI = max(envI, 0.35);
     }
     else

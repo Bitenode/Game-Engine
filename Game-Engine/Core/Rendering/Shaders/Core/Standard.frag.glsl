@@ -55,12 +55,24 @@ uniform float     uEmissiveIntensity;
 #include "Common/Shadows.glsl"
 #include "Common/NormalMapping.glsl"
 #include "Common/PBR.glsl"
+#include "Common/LocalShadows.glsl"
+
+// Per-draw point/spot lights picked on the CPU by influence on the object's bounds
+// (uFwdLightMode = 1). Mode 0 keeps the LightingGlobals nearest-4 point lights.
+#define MAX_FWD_LIGHTS 8
+uniform int  uFwdLightMode;
+uniform int  uFwdLightCount;
+uniform vec4 uFwdLightPosRange[MAX_FWD_LIGHTS];  // xyz = position, w = range
+uniform vec4 uFwdLightColor[MAX_FWD_LIGHTS];     // rgb = chromaticity, a = intensity
+uniform vec4 uFwdLightDirType[MAX_FWD_LIGHTS];   // xyz = spot direction (from light), w = 1 spot / 0 point
+uniform vec4 uFwdLightCone[MAX_FWD_LIGHTS];      // x = cos inner, y = cos outer, z = shadow slot (-1 = none)
 
 // Environment / ReflectionProbe IBL (unit 12)
 uniform samplerCube uEnvMap;
 uniform int         uHasEnvMap;
 uniform float       uEnvIntensity;
 uniform float       uEnvMaxMip;
+#include "Common/ReflectionProbes.glsl"
 
 // Lighting (per-pass / planet overrides)
 uniform int   uHasPlanetFill;
@@ -227,10 +239,45 @@ void main()
         // * PI: engine lights are authored for Lambert-scale brightness.
         vec3 Lo = EvaluateCookTorrance(N, V, L, litAlbedo, metallic, roughness, F0, radiance) * shadow * PI;
 
+        if (uFwdLightMode != 0)
+        {
+            for (int i = 0; i < MAX_FWD_LIGHTS; ++i)
+            {
+                if (i >= uFwdLightCount) break;
+                vec4 posRange = uFwdLightPosRange[i];
+                vec3 toP = posRange.xyz - vWorldPos;
+                float pDist = length(toP);
+                float pRange = max(posRange.w, 0.001);
+                if (pDist >= pRange) continue;
+
+                vec3 pL = toP / max(pDist, 0.0001);
+                float pt = pDist / pRange;
+                float pAtten = clamp(1.0 - pt * pt, 0.0, 1.0);
+                pAtten *= pAtten;
+
+                vec4 dirType = uFwdLightDirType[i];
+                vec4 cone = uFwdLightCone[i];
+                if (dirType.w > 0.5)
+                {
+                    float cosTheta = dot(-pL, normalize(dirType.xyz));
+                    float cosOuter = cone.y;
+                    float cosInner = max(cone.x, cosOuter + 0.0001);
+                    pAtten *= smoothstep(cosOuter, cosInner, cosTheta);
+                }
+                if (pAtten <= 0.0001) continue;
+
+                if (cone.z > -0.5 && uNoReceiveShadows == 0)
+                    pAtten *= SampleLocalShadow(int(floor(cone.z + 0.5)), vWorldPos, geoN, posRange.xyz);
+
+                vec3 pRad = uFwdLightColor[i].rgb * max(uFwdLightColor[i].a, 0.0) * pAtten;
+                Lo += EvaluateCookTorrance(N, V, pL, litAlbedo, metallic, roughness, F0, pRad) * PI;
+            }
+        }
+
         // Additional point lights from LightingGlobals UBO (up to 4)
         for (int i = 0; i < 4; ++i)
         {
-            if (i >= uPointCount) break;
+            if (uFwdLightMode != 0 || i >= uPointCount) break;
             vec3 toP = uPointPosRange[i].xyz - vWorldPos;
             float pDist = length(toP);
             float pRange = max(uPointPosRange[i].w, 0.001);
@@ -254,8 +301,7 @@ void main()
         float envI = uEnvIntensity;
         if (uHasEnvMap != 0)
         {
-            float mip = roughness * max(uEnvMaxMip, 0.0);
-            prefiltered = textureLod(uEnvMap, R, mip).rgb;
+            prefiltered = SampleReflectionProbes(R, vWorldPos, roughness, envI);
             envI = max(envI, 0.35);
         }
         else

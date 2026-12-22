@@ -18,7 +18,8 @@ namespace Game_Engine.Core
         public string? LastOpenedScenePath { get; init; }
         /// <summary>Stored scene paths (relative under project root or absolute), most recent first. Capped when updated.</summary>
         public List<string> RecentScenes { get; init; } = new();
-        public bool AutosaveEnabled { get; init; } = false;
+        /// <summary>Autosave writes recovery copies (Temp/Recovery), never the scene file itself, so it is on by default.</summary>
+        public bool AutosaveEnabled { get; init; } = true;
         public int AutosaveIntervalMinutes { get; init; } = 5;
 
         [JsonIgnore] public string AssetsPath => Path.Combine(RootPath, "Assets");
@@ -79,12 +80,10 @@ namespace Game_Engine.Core
                 if (string.IsNullOrWhiteSpace(absolutePath)) return;
                 SelectedAssetPath = absolutePath;
 
+                // Not Changed: that rebuilds the Project tree, whose selection restore re-selects this asset (endless loop).
                 var handler = AssetSelected;
                 if (handler != null)
                     handler(null, absolutePath); // sender not used
-
-                var ch = Changed; // optional: keep your generic “project changed” ping
-                if (ch != null) ch();
             }
             catch
             {
@@ -137,6 +136,9 @@ namespace Game_Engine.Core
 
             // Write manifest
             WriteManifest(proj);
+#if !PLAYER
+            ProjectTrust.Trust(proj);
+#endif
 
             // seed an empty scene file we’ll use later
             // var defaultScene = Path.Combine(proj.ScenesPath, "Main.scene.json");
@@ -174,21 +176,52 @@ namespace Game_Engine.Core
             ProjectRenderingSettings.Load(proj);
             Data.DataAsset.ClearCache();
             Localization.Reload();
+            LastVersionCheck = CheckEngineVersion(proj);
+            if (LastVersionCheck.Kind == EngineVersionRelation.OlderProject && !recovered)
+            {
+                proj = proj with { EngineVersion = EngineVersion };
+                Current = proj;
+                try { WriteManifest(proj); } catch (Exception ex) { Log.Warning("[Project] Could not update engineVersion: " + ex.Message); }
+            }
 #if !PLAYER
             Assets.AssetDatabase.Reset();
-            try
-            {
-                var refresh = Assets.AssetDatabase.Refresh(proj.RootPath);
-                if (refresh.Moves.Count > 0)
-                    Log.Info($"[Assets] {refresh.Moves.Count} file(s) moved outside the editor; {refresh.ReferencesUpdated} reference(s) updated.");
-            }
-            catch (Exception ex)
-            {
-                Log.Warning("[Assets] Asset database refresh failed: " + ex.Message);
-            }
+            // Fingerprinting tens of thousands of files must not block the UI thread at project open.
+            _ = Assets.AssetDatabase.RefreshInBackground(proj.RootPath);
 #endif
             ProjectOpened?.Invoke();
             Changed?.Invoke();
+        }
+
+        public enum EngineVersionRelation { Same, OlderProject, NewerProject, Unknown }
+
+        public readonly record struct EngineVersionCheck(EngineVersionRelation Kind, string ProjectVersion, string Message);
+
+        /// <summary>Result of comparing the opened project's <c>engineVersion</c> with this engine.</summary>
+        public static EngineVersionCheck LastVersionCheck { get; private set; }
+
+        /// <summary>Compare <see cref="Project.EngineVersion"/> with <see cref="EngineVersion"/> and log the outcome.</summary>
+        public static EngineVersionCheck CheckEngineVersion(Project proj)
+        {
+            var projVer = proj?.EngineVersion ?? "";
+            if (!Version.TryParse(projVer, out var pv) || !Version.TryParse(EngineVersion, out var ev))
+            {
+                var unknown = $"Project '{proj?.Name}' does not record a readable engine version ('{projVer}').";
+                if (!string.IsNullOrWhiteSpace(projVer)) Log.Warning("[Project] " + unknown);
+                return new EngineVersionCheck(EngineVersionRelation.Unknown, projVer, unknown);
+            }
+            int cmp = pv.CompareTo(ev);
+            if (cmp == 0) return new EngineVersionCheck(EngineVersionRelation.Same, projVer, "");
+            if (cmp < 0)
+            {
+                var msg = $"Project '{proj!.Name}' was last saved with engine {projVer}; this is {EngineVersion}. It will be upgraded on save.";
+                Log.Info("[Project] " + msg);
+                return new EngineVersionCheck(EngineVersionRelation.OlderProject, projVer, msg);
+            }
+            var newer = $"Project '{proj!.Name}' was saved with a NEWER engine ({projVer}) than this one ({EngineVersion}). "
+                        + "Files may use formats this engine does not understand; newer-format files are not overwritten, "
+                        + "but consider opening it with engine " + projVer + " or later.";
+            Log.Warning("[Project] " + newer);
+            return new EngineVersionCheck(EngineVersionRelation.NewerProject, projVer, newer);
         }
 
         /// <summary>
@@ -379,7 +412,7 @@ namespace Game_Engine.Core
                 RootPath = root,
                 LastOpenedScenePath = last,
                 RecentScenes = recent,
-                AutosaveEnabled = false,
+                AutosaveEnabled = true,
                 AutosaveIntervalMinutes = 5,
                 Version = 1,
                 EngineVersion = EngineVersion,

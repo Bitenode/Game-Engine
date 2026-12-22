@@ -1988,8 +1988,12 @@ public sealed class BiomeGraph
         }
         root["connections"] = connsArr;
 
-        Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(path, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        var target = Game_Engine.Core.IO.FormatVersionGuard.ResolveSavePath(path, CurrentFormatVersion, "BiomeGraph");
+        Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(target, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
+
+    /// <summary>Upgrade steps for older .biomegraph files.</summary>
+    public static readonly Game_Engine.Core.IO.FormatMigrations Migrations = new("BiomeGraph", CurrentFormatVersion);
 
     public static BiomeGraph LoadFromFile(string path)
     {
@@ -2002,8 +2006,9 @@ public sealed class BiomeGraph
         if (verNode != null)
         {
             int fileVer = verNode.GetValue<int>();
-            if (fileVer > CurrentFormatVersion)
-                Log.Warning($"[BiomeGraph] '{Path.GetFileName(path)}' has format version {fileVer} (supported: {CurrentFormatVersion}). Attempting to load anyway.");
+            if (!Game_Engine.Core.IO.FormatVersionGuard.NoteLoaded(path, fileVer, CurrentFormatVersion, "BiomeGraph")
+                && Migrations.NeedsMigration(fileVer) && root is JsonObject rootObj)
+                root = Migrations.Migrate(rootObj, fileVer);
         }
 
         var nodesArr = root["nodes"]?.AsArray();

@@ -221,6 +221,11 @@
 						<TextBlock Text="Auto-scroll" VerticalAlignment="Center"/>
 					</StackPanel>
 				</ToggleButton>
+
+				<ToggleButton x:Name="ChkCollapse" Classes="console-tool-toggle" Margin="6,0,0,0" Content="Collapse"
+							  ToolTip.Tip="Show identical messages once with a repeat count"/>
+				<ToggleButton x:Name="ChkErrorPause" Classes="console-tool-toggle" Margin="6,0,0,0" Content="Error Pause"
+							  ToolTip.Tip="Pause Play mode when an error is logged"/>
 			</WrapPanel>
 
 			<!-- Row 2: Theme-aware search pill -->
@@ -268,15 +273,15 @@
 		</StackPanel>
 
 		<!-- Framed Log List + Command Input -->
-		<Grid Margin="6,2,6,6" RowDefinitions="*,Auto" ColumnDefinitions="*,Auto">
+		<Grid Margin="6,2,6,6" RowDefinitions="*,Auto,Auto" ColumnDefinitions="*,Auto">
 			<Border x:Name="LogListHost" Grid.Row="0" Grid.ColumnSpan="2" Margin="0,0,0,6">
 				<ListBox x:Name="List"
 						 Background="Transparent"
 						 BorderThickness="0"
 						 ItemsSource="{Binding VisibleLogs}">
 					<ListBox.ItemTemplate>
-						<DataTemplate x:DataType="core:LogItem">
-							<Grid ColumnDefinitions="Auto,Auto,*">
+						<DataTemplate x:DataType="local:ConsoleRow">
+							<Grid ColumnDefinitions="Auto,Auto,*,Auto">
 								<TextBlock Grid.Column="0"
 										   Text="{Binding Timestamp, StringFormat=HH:mm:ss}"
 										   FontSize="11"
@@ -304,20 +309,52 @@
 										   VerticalAlignment="Center"
 										   TextWrapping="Wrap"
 										   Foreground="{Binding Severity, Converter={StaticResource SeverityText}}"/>
+								<Border Grid.Column="3"
+										IsVisible="{Binding HasCount}"
+										Padding="6,0"
+										MinWidth="22"
+										CornerRadius="9"
+										Margin="8,0,0,0"
+										VerticalAlignment="Center"
+										Background="{DynamicResource SystemControlBackgroundBaseMediumLowBrush}">
+									<TextBlock Text="{Binding CountText}"
+											   FontSize="10"
+											   FontWeight="Bold"
+											   HorizontalAlignment="Center"/>
+								</Border>
 							</Grid>
 						</DataTemplate>
 					</ListBox.ItemTemplate>
 				</ListBox>
 			</Border>
 
+			<Border x:Name="DetailsHost"
+					Grid.Row="1" Grid.ColumnSpan="2"
+					IsVisible="False"
+					Height="130"
+					Margin="0,0,0,6"
+					CornerRadius="6"
+					BorderThickness="1"
+					BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
+				<TextBox x:Name="DetailsText"
+						 IsReadOnly="True"
+						 AcceptsReturn="True"
+						 TextWrapping="Wrap"
+						 BorderThickness="0"
+						 Background="Transparent"
+						 FontFamily="Consolas,Menlo,monospace"
+						 FontSize="11.5"
+						 ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+			</Border>
+
 			<TextBox x:Name="Input"
-					 Grid.Row="1" Grid.Column="0"
+					 Grid.Row="2" Grid.Column="0"
 					 CornerRadius="4"
 					 FontSize="12"
 					 PlaceholderText="&gt; enter command..." />
 
 			<Button x:Name="RunButton"
-					Grid.Row="1" Grid.Column="1"
+					Grid.Row="2" Grid.Column="1"
 					Classes="console-tool-btn"
 					Content="Run"
 					Margin="6,0,0,0" />

@@ -10,9 +10,12 @@ using Avalonia.Threading;
 using Avalonia.Platform.Storage;
 using Game_Engine;
 using Game_Engine.Core;
+using Game_Engine.Core.Editor;
 using Game_Engine.Views.Inspector;
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -25,13 +28,25 @@ namespace Game_Engine.Views;
 public sealed partial class ProjectPanel : UserControl
 {
     // ---------------- Model ----------------
-    public sealed class ProjectNode
+    public sealed class ProjectNode : INotifyPropertyChanged
     {
+        bool _isExpanded;
         public string Name { get; set; } = "";
         public string FullPath { get; set; } = "";
         public bool IsFolder { get; set; }
         public ProjectNode? Parent { get; set; }
         public ObservableCollection<ProjectNode> Children { get; } = new();
+        public bool IsExpanded
+        {
+            get => _isExpanded;
+            set
+            {
+                if (_isExpanded == value) return;
+                _isExpanded = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsExpanded)));
+            }
+        }
+        public event PropertyChangedEventHandler? PropertyChanged;
         public override string ToString() => Name;
     }
 
@@ -55,12 +70,21 @@ public sealed partial class ProjectPanel : UserControl
 
         // Toolbar
         BtnRefresh.Click += (_, __) => RefreshDetectingMoves();
+        _filterDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _filterDebounce.Tick += (_, __) =>
+        {
+            _filterDebounce.Stop();
+            Refresh();
+        };
         FilterText.TextChanged += (_, __) =>
         {
             if (BtnClearFilter is not null)
                 BtnClearFilter.IsVisible = !string.IsNullOrEmpty(FilterText.Text);
-            Refresh();
+            _filterDebounce.Stop();
+            _filterDebounce.Start();
         };
+        _watchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        _watchDebounce.Tick += (_, __) => FlushWatcherChanges();
 
         AddHandler(KeyDownEvent, OnProjectPanelKeyDown, RoutingStrategies.Tunnel);
 
@@ -113,13 +137,151 @@ public sealed partial class ProjectPanel : UserControl
             }
         };
 
-        // Project lifecycle
-        ProjectService.ProjectOpened += Refresh;
-        ProjectService.ProjectClosed += Refresh;
-        ProjectService.Changed += Refresh;
+        AttachedToVisualTree += (_, __) =>
+        {
+            ProjectService.ProjectOpened -= OnProjectOpened;
+            ProjectService.ProjectOpened += OnProjectOpened;
+            ProjectService.ProjectClosed -= OnProjectClosed;
+            ProjectService.ProjectClosed += OnProjectClosed;
+            ProjectService.Changed -= Refresh;
+            ProjectService.Changed += Refresh;
+            PreferencesWindow.Applied -= StartAssetWatcher;
+            PreferencesWindow.Applied += StartAssetWatcher;
+            StartAssetWatcher();
+            Refresh();
+        };
+        DetachedFromVisualTree += (_, __) =>
+        {
+            ProjectService.ProjectOpened -= OnProjectOpened;
+            ProjectService.ProjectClosed -= OnProjectClosed;
+            ProjectService.Changed -= Refresh;
+            PreferencesWindow.Applied -= StartAssetWatcher;
+            _filterDebounce.Stop();
+            StopAssetWatcher();
+        };
 
         Refresh();
     }
+
+    private readonly DispatcherTimer _filterDebounce;
+    private readonly DispatcherTimer _watchDebounce;
+    private FileSystemWatcher? _watcher;
+    private readonly object _watchGate = new();
+    private readonly HashSet<string> _pendingChanged = new(StringComparer.OrdinalIgnoreCase);
+    private bool _pendingStructure;
+
+    private void OnProjectOpened()
+    {
+        StartAssetWatcher();
+        Refresh();
+    }
+
+    private void OnProjectClosed()
+    {
+        StopAssetWatcher();
+        Refresh();
+    }
+
+    /// <summary>Public entry points for the main window's Assets menu.</summary>
+    public Task CreateFolderAsync() => NewFolder();
+    public Task CreateScriptAsync() => NewScript();
+    public Task CreateMaterialAsync() => NewMaterial();
+    public Task ImportFilesAsync() => ImportFiles();
+    public void RefreshFromDisk() => RefreshDetectingMoves();
+
+    /// <summary>Reveal the selected asset in Explorer, or the Assets folder when nothing is selected.</summary>
+    public void RevealSelectedOrAssets()
+    {
+        if (SelectedNode is { } sel) { Reveal(sel); return; }
+        if (ProjectService.Current is { } p && Directory.Exists(p.AssetsPath))
+            Reveal(new ProjectNode { FullPath = p.AssetsPath, IsFolder = true });
+    }
+
+    // ---------------- Assets folder watcher ----------------
+
+    private void StartAssetWatcher()
+    {
+        StopAssetWatcher();
+        var p = ProjectService.Current;
+        if (p is null || !EditorSettings.AutoRefreshAssets || !Directory.Exists(p.AssetsPath)) return;
+        try
+        {
+            var w = new FileSystemWatcher(p.AssetsPath)
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
+            };
+            w.Created += (_, e) => QueueWatcherChange(e.FullPath, structure: true);
+            w.Deleted += (_, e) => QueueWatcherChange(e.FullPath, structure: true);
+            w.Renamed += (_, e) => QueueWatcherChange(e.FullPath, structure: true);
+            w.Changed += (_, e) => QueueWatcherChange(e.FullPath, structure: false);
+            w.Error += (_, __) => QueueWatcherChange(null, structure: true);
+            w.EnableRaisingEvents = true;
+            _watcher = w;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning($"[Assets] File watcher unavailable: {ex.Message}");
+        }
+    }
+
+    private void StopAssetWatcher()
+    {
+        _watchDebounce.Stop();
+        var w = _watcher;
+        _watcher = null;
+        if (w is null) return;
+        try { w.EnableRaisingEvents = false; w.Dispose(); } catch { /* ignore */ }
+        lock (_watchGate) { _pendingChanged.Clear(); _pendingStructure = false; }
+    }
+
+    // FileSystemWatcher raises on a thread-pool thread.
+    private void QueueWatcherChange(string? path, bool structure)
+    {
+        lock (_watchGate)
+        {
+            if (path != null) _pendingChanged.Add(path);
+            _pendingStructure |= structure;
+        }
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_watcher is null) return;
+            _watchDebounce.Stop();
+            _watchDebounce.Start();
+        });
+    }
+
+    private void FlushWatcherChanges()
+    {
+        _watchDebounce.Stop();
+        string[] changed;
+        bool structure;
+        lock (_watchGate)
+        {
+            changed = _pendingChanged.ToArray();
+            structure = _pendingStructure;
+            _pendingChanged.Clear();
+            _pendingStructure = false;
+        }
+        if (changed.Length == 0 && !structure) return;
+
+        var result = ProjectAssetChanges.Classify(changed);
+        foreach (var img in result.Textures)
+            ProjectAssetChanges.ReimportTexture(img);
+        if (result.Textures.Count > 0)
+            SceneService.RequestFrame();
+        if (result.Scripts.Count > 0)
+        {
+            ComponentCatalog.InvalidateScripts();
+            Log.Info($"[Scripts] {result.Scripts.Count} script file(s) changed on disk — compiled components are stale until you recompile (Scripts: Compile).");
+            ScriptsChangedOnDisk?.Invoke(result.Scripts);
+        }
+        if (structure)
+            Refresh();
+    }
+
+    /// <summary>Raised on the UI thread with the .cs files the Assets watcher saw change.</summary>
+    public static event Action<IReadOnlyList<string>>? ScriptsChangedOnDisk;
 
     // ---------------- UI helpers ----------------
 
@@ -151,7 +313,90 @@ public sealed partial class ProjectPanel : UserControl
 
     public void Refresh()
     {
+        var expanded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in Roots) CollectExpanded(r, expanded);
+        var selectedPaths = SelectedNodes.Select(n => n.FullPath).ToList();
+        bool firstLoad = Roots.Count == 0 && _expandedBeforeFilter == null;
+
         Roots.Clear();
+        RefreshCore();
+
+        bool filtering = !string.IsNullOrWhiteSpace(FilterText?.Text);
+        if (filtering)
+        {
+            // Remember the unfiltered layout so clearing the filter restores it.
+            _expandedBeforeFilter ??= expanded;
+            foreach (var r in Roots) SetExpandedRecursive(r, true);
+        }
+        else
+        {
+            if (_expandedBeforeFilter != null)
+            {
+                expanded = _expandedBeforeFilter;
+                _expandedBeforeFilter = null;
+            }
+            foreach (var r in Roots)
+            {
+                if (firstLoad && r.Name == "Assets") r.IsExpanded = true;
+                ApplyExpanded(r, expanded);
+            }
+        }
+
+        if (selectedPaths.Count > 0)
+        {
+            var found = new List<ProjectNode>();
+            foreach (var path in selectedPaths)
+            {
+                var full = SafeFullPath(path);
+                foreach (var r in Roots)
+                    if (TryFindNodeByPath(r, full, out var n) && n != null) { found.Add(n); break; }
+            }
+            if (found.Count > 0)
+            {
+                _restoringSelection = true;
+                try
+                {
+                    Tree.SelectedItems?.Clear();
+                    foreach (var n in found) Tree.SelectedItems?.Add(n);
+                }
+                finally { _restoringSelection = false; }
+            }
+        }
+    }
+
+    /// <summary>True while <see cref="Refresh"/> re-selects the same files in the rebuilt tree.</summary>
+    private bool _restoringSelection;
+
+    private HashSet<string>? _expandedBeforeFilter;
+
+    private static void CollectExpanded(ProjectNode n, HashSet<string> into)
+    {
+        if (!n.IsFolder) return;
+        if (n.IsExpanded) into.Add(n.FullPath);
+        foreach (var c in n.Children) CollectExpanded(c, into);
+    }
+
+    private static void ApplyExpanded(ProjectNode n, HashSet<string> expanded)
+    {
+        if (!n.IsFolder) return;
+        if (expanded.Contains(n.FullPath)) n.IsExpanded = true;
+        foreach (var c in n.Children) ApplyExpanded(c, expanded);
+    }
+
+    private static void SetExpandedRecursive(ProjectNode n, bool value)
+    {
+        if (!n.IsFolder) return;
+        n.IsExpanded = value;
+        foreach (var c in n.Children) SetExpandedRecursive(c, value);
+    }
+
+    private static string SafeFullPath(string p)
+    {
+        try { return Path.GetFullPath(p); } catch { return p; }
+    }
+
+    private void RefreshCore()
+    {
 
         var p = ProjectService.Current;
         if (TitleText is not null)
@@ -245,11 +490,39 @@ public sealed partial class ProjectPanel : UserControl
         FilterText.SelectAll();
     }
 
-    private void OnProjectPanelKeyDown(object? sender, KeyEventArgs e)
+    private async void OnProjectPanelKeyDown(object? sender, KeyEventArgs e)
     {
-        if (!e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.Key != Key.F) return;
-        FocusFilterBox();
-        e.Handled = true;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.F)
+        {
+            FocusFilterBox();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Source is TextBox || TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is TextBox)
+            return;
+        if (Tree.SelectedItem is null) return;
+
+        switch (e.Key)
+        {
+            case Key.Delete when e.KeyModifiers == KeyModifiers.None:
+                e.Handled = true;
+                await DeleteSelected();
+                break;
+            case Key.F2 when e.KeyModifiers == KeyModifiers.None:
+                e.Handled = true;
+                await RenameSelected();
+                break;
+            case Key.Enter when e.KeyModifiers == KeyModifiers.None:
+                e.Handled = true;
+                if (SelectedNode is { IsFolder: true } folder) folder.IsExpanded = !folder.IsExpanded;
+                else await OpenSelected();
+                break;
+            case Key.D when e.KeyModifiers == KeyModifiers.Control:
+                e.Handled = true;
+                await DuplicateSelected();
+                break;
+        }
     }
 
     private static void EnsureFolder(string dir)
@@ -742,6 +1015,16 @@ public sealed partial class ProjectPanel : UserControl
 
     private ProjectNode? SelectedNode => Tree.SelectedItem as ProjectNode;
 
+    /// <summary>Selected rows, without rows whose ancestor folder is also selected.</summary>
+    private List<ProjectNode> SelectedNodes
+    {
+        get
+        {
+            var all = Tree?.SelectedItems?.OfType<ProjectNode>().ToList() ?? new List<ProjectNode>();
+            return all.Where(n => !all.Any(o => !ReferenceEquals(o, n) && IsAncestorOf(o, n))).ToList();
+        }
+    }
+
     private string CurrentDirOrFallback(string fallback)
     {
         var sel = SelectedNode;
@@ -821,51 +1104,50 @@ public sealed partial class ProjectPanel : UserControl
         Refresh();
     }
 
+    private List<ProjectNode> EditableSelection()
+        => SelectedNodes.Where(n => n.Parent != null && !string.IsNullOrWhiteSpace(n.FullPath)).ToList();
+
     private async Task DuplicateSelected()
     {
-        var sel = SelectedNode;
-        if (sel is null || string.IsNullOrWhiteSpace(sel.FullPath)) return;
-        try
+        var targets = EditableSelection();
+        if (targets.Count == 0) return;
+        var created = new List<string>();
+        foreach (var sel in targets)
         {
-            if (sel.IsFolder)
+            try { created.Add(ProjectFileOps.Duplicate(sel.FullPath)); }
+            catch (Exception ex)
             {
-                var dst = UniquePath(sel.FullPath, true);
-                CopyDirectory(sel.FullPath, dst);
+                await ShowError($"Duplicate of '{sel.Name}' failed:\n{ex.Message}");
             }
-            else
-            {
-                var dst = UniquePath(sel.FullPath, false);
-                File.Copy(sel.FullPath, dst, overwrite: false);
-            }
-            ProjectService.TouchModified();
-            Refresh();
         }
-        catch (Exception ex)
-        {
-            await ShowError($"Duplicate failed:\n{ex.Message}");
-        }
+        if (created.Count == 0) return;
+        ProjectService.TouchModified();
+        Refresh();
+        TryRevealPath(created[^1]);
     }
 
     private async Task DeleteSelected()
     {
-        var sel = SelectedNode;
-        if (sel is null || string.IsNullOrWhiteSpace(sel.FullPath)) return;
-        var confirm = await AskText("Delete", $"Type DELETE to remove '{sel.Name}'.", "");
-        if (!string.Equals(confirm?.Trim(), "DELETE", StringComparison.Ordinal)) return;
-        try
+        var targets = EditableSelection();
+        if (targets.Count == 0) return;
+        string what = targets.Count == 1 ? $"'{targets[0].Name}'" : $"{targets.Count} items";
+        if (!await Confirm("Delete", $"Move {what} to the Recycle Bin?\nImport settings and .meta sidecars go with them."))
+            return;
+        foreach (var sel in targets)
         {
-            if (sel.IsFolder)
-                Directory.Delete(sel.FullPath, recursive: true);
-            else
-                File.Delete(sel.FullPath);
-            ProjectService.TouchModified();
-            Refresh();
+            try { ProjectFileOps.Delete(sel.FullPath, toRecycleBin: true); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                await ShowError($"Delete of '{sel.Name}' failed:\n{ex.Message}");
+            }
         }
-        catch (Exception ex)
-        {
-            await ShowError($"Delete failed:\n{ex.Message}");
-        }
+        ProjectService.TouchModified();
+        Refresh();
     }
+
+    private Task<bool> Confirm(string title, string message)
+        => EditorDialogs.ConfirmAsync(OwnerWindow, title, message, okText: "Delete");
 
     /// <summary>Project-relative or absolute path — select and expand the Project tree to it.</summary>
     public bool TryRevealPath(string relativeOrAbs)
@@ -942,6 +1224,7 @@ public sealed partial class ProjectPanel : UserControl
 
     private void OnTreeSelectionChanged(object? s, SelectionChangedEventArgs e)
     {
+        if (_restoringSelection) return;
         var node = SelectedNode;
         if (node is null || node.IsFolder) return;
 
@@ -1115,7 +1398,7 @@ public sealed partial class ProjectPanel : UserControl
 
         // Context-menu commands act on SelectedNode, so right-click must select the row under the cursor.
         if (_pressNode != null && e.GetCurrentPoint(Tree).Properties.IsRightButtonPressed
-            && !ReferenceEquals(Tree.SelectedItem, _pressNode))
+            && Tree.SelectedItems?.Contains(_pressNode) != true)
             Tree.SelectedItem = _pressNode;
     }
 

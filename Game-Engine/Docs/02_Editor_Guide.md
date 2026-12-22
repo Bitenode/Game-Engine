@@ -37,7 +37,7 @@ The editor window contains dockable panels distributed across five dock regions:
 - **Physics Layers…** — names layers 0–31 and edits the collision matrix (saved to `ProjectSettings/physics.layers.json`).
 - **Quality Settings…** — quality preset (Low / Medium / High / Ultra / Custom), shadows on/off, shadow resolution cap, max cascades, render scale (0.5–2.0), VSync and target frame rate. Saved to `ProjectSettings/rendering.json` (`"quality"`), applied in Game View and the player. See [04 — Quality Settings](04_Rendering_Pipeline.md#quality-settings).
 - **Audio Mixer…** — group volume/mute; **Save** writes `ProjectSettings/audio.mixer.json` (loaded on project open and player start).
-- **Bake NavMesh** — bakes walkable Terrain / MeshFilter / MeshCollider geometry (skips SpriteRenderer and Tilemap quads; PlanetTerrain is not baked planet-wide). Scene View draws the baked overlay. Play auto-bakes if no mesh exists yet.
+- **Bake NavMesh** — bakes walkable Terrain / MeshFilter / MeshCollider geometry (skips SpriteRenderer and Tilemap quads, objects carrying NavMeshAgent / NavMeshObstacle, and PlanetTerrain planet-wide), removes areas without ceiling clearance for the agent height and erodes the agent radius from edges (see [03 — NavMeshAgent](03_Components_Reference.md#navmeshagent)). Scene View draws the baked overlay. Play auto-bakes if no mesh exists yet.
 
 ### Global shortcuts (main window)
 
@@ -46,13 +46,19 @@ These work when the main editor window has focus (with a project open where note
 | Shortcut | Action |
 |----------|--------|
 | **F1** | **Guide** — in-editor how-to browser (**Help → Guide**, top-bar **Guide**, palette **Help: Guide**). **Basics** / **Advanced** topics with search; content exists only in that window. |
-| **Ctrl+Shift+P** | **Command palette** — fuzzy filter over every command in `CommandRegistry` (editor built-ins such as new panel tabs, save/load scene, compile scripts, plus any commands registered by `EditorExtension` scripts). **Enter** or double-click runs the selection; **Esc** closes; **↓** moves focus from the search box to the list. Matching built-in commands show their global shortcut on the right when one exists. |
-| **Ctrl+P** | **Quick open** — fuzzy search project files under the current project root (`.scene`, `.cs`, `.material`, `.mat`, `.prefab`, `.boneanim`, `.shader`, `.shadergraph`, `.biomegraph`, `.blueprint`, common model extensions, and image/texture types including `.psd` / `.psb`; `bin` / `obj` / `.git` are skipped). **Enter** runs the same dispatcher as Project **Open** (see **Selecting vs opening** under Project Panel): Script Editor for `.cs`, unsaved-scene prompt for `.scene`, Inspector for materials / prefabs / models / textures, dedicated tabs for shaders, biome graphs, blueprints, and bone clips; unhandled types may fall through to the OS default handler. Requires an open project. |
+| **Ctrl+Shift+A** | **Command palette** — fuzzy filter over every command in `CommandRegistry` (editor built-ins such as new panel tabs, save/load scene, compile scripts, plus any commands registered by `EditorExtension` scripts). **Enter** or double-click runs the selection; **Esc** closes; **↓** moves focus from the search box to the list. Matching built-in commands show their global shortcut on the right when one exists. |
+| **Ctrl+O** | **Quick open** — fuzzy search project files under the current project root (`.scene`, `.cs`, `.material`, `.mat`, `.prefab`, `.boneanim`, `.shader`, `.shadergraph`, `.biomegraph`, `.blueprint`, common model extensions, and image/texture types including `.psd` / `.psb`; `bin` / `obj` / `.git` are skipped). **Enter** runs the same dispatcher as Project **Open** (see **Selecting vs opening** under Project Panel): Script Editor for `.cs`, unsaved-scene prompt for `.scene`, Inspector for materials / prefabs / models / textures, dedicated tabs for shaders, biome graphs, blueprints, and bone clips; unhandled types may fall through to the OS default handler. Requires an open project. |
 | **Ctrl+S** | **Save scene** — same as **Project > Save Scene** (silent save when the scene already has a path). Skipped while keyboard focus is in a **TextBox** or **NumericUpDown** on the main editor window so filters and inspector fields keep normal typing. Requires an open project. |
-| **F5** | **Toggle Play / Stop** — if any Game View is playing, stops every Game panel; otherwise starts **Play** on the first Game panel in dock order (left → center → center secondary → right → bottom). Skipped while focus is in a **TextBox** or **NumericUpDown** on the main window. Same behavior as the palette command **Game: Toggle Play / Stop**. Requires an open project. |
+| **Ctrl+Shift+S** | **Save scene as** — always asks for a new path (**Project > Save Scene As…**). |
+| **Ctrl+N** | **New scene** — empty scene (asks to save unsaved changes first; **Project > New Scene**). |
+| **Ctrl+P** | **Toggle Play / Stop** — if any Game View is playing, stops every Game panel; otherwise starts **Play** on the first Game panel in dock order (left → center → center secondary → right → bottom). Skipped while focus is in a **TextBox** or **NumericUpDown** on the main window. Same behavior as the palette command **Game: Toggle Play / Stop**. Requires an open project. |
+| **Ctrl+Shift+P** | **Pause / Resume** the playing Game panels. |
+| **Ctrl+Alt+P** | **Step** one frame while paused. |
+| **F5** | **Enter Play** only. While the game runs, F5 is left to the game; stop with **Ctrl+P**. |
+| **Ctrl+X / C / V / D**, **Delete**, **Ctrl+A**, **F** | Cut / copy / paste / duplicate / delete / select all / frame the scene selection (also under the **Edit** menu). Skipped while typing in a text field. |
 | **Ctrl+Shift+R** | **Reveal selection in Project** — same as the command palette entry **Project: Reveal Selection in Project Panel**. Skipped while focus is in a **TextBox** or **NumericUpDown** on the main window (so inspector numeric fields keep normal typing). Requires an open project. |
 
-The **command palette** (**Ctrl+Shift+P**) also includes **Project: Reveal Selection in Project Panel**, which selects the asset for the current Hierarchy selection in the Project tree (if it maps to a file under the project root).
+The **command palette** (**Ctrl+Shift+A**) also includes **Project: Reveal Selection in Project Panel**, which selects the asset for the current Hierarchy selection in the Project tree (if it maps to a file under the project root).
 
 Built-in palette commands are registered from the main window before `CommandRegistry.SealBuiltins()`; hot-loaded extensions register additional commands afterward, and the palette always reflects the current set when opened.
 
@@ -120,6 +126,7 @@ When an object is selected, colored axis gizmos appear in Scene View (including 
 Click and drag an axis handle to constrain movement/rotation/scale to that axis. Gizmos maintain constant screen size regardless of camera distance.
 
 ### Transform Shortcuts
+- **Tools**: `Q` Hand, `W` Move, `E` Rotate, `R` Scale (while the right mouse button is held these keys fly the camera instead)
 - **Local/World toggle**: `L` (toggles gizmo local-space mode)
 - **Axis lock**: `X`, `Y`, `Z` (press same key again to clear lock)
 - **Precise numeric transform**: `Ctrl+Shift+T`
@@ -139,6 +146,10 @@ Click on an object in the Scene View to select it:
 5. `SelectionService.Set()` updates the Inspector, Hierarchy, and gizmo state
 
 **Overlapping objects:** clicking again at the **same screen pixel** (within a short time window) **cycles** through other objects hit by that ray, so you can reach items behind the front-most mesh without nudging the camera.
+
+**Box (marquee) selection:** with the Move / Rotate / Scale tool, left-drag on empty space to draw a selection rectangle; objects whose origin falls inside it are selected (hold **Ctrl** or **Shift** to add to the current selection). A plain click on empty space clears the selection. **Ctrl+A** selects every visible scene object. Gizmos always pivot on each object's own origin (there is no Pivot/Center toggle).
+
+**Ctrl+Click** toggles an object in the multi-selection. **Ctrl+C / Ctrl+V / Ctrl+D / Delete** copy, paste, duplicate and delete the selection; every one of these is a single undo step.
 
 `F` frames the selected object in Scene View. Framing uses a short smooth camera transition.
 
@@ -457,7 +468,7 @@ Click **"+ Add Component"** to open a hierarchical popup menu. Components are or
 | **Effects** | Decal, ParticleEmitter, PostProcessVolume |
 | **Environment** | Skybox, Terrain, TerrainStreamer, Tree, TreeLOD, VegetationPainter, Water |
 | **Misc** | Any components without a category annotation |
-| **Navigation** | NavMeshAgent |
+| **Navigation** | NavMeshAgent, NavMeshObstacle, OffMeshLink |
 | **Networking** | NetworkAnimator, NetworkIdentity, NetworkTransform, NetworkSyncVars — hosting uses static `Game_Engine.Core.Networking.NetworkManager` (or Standard Assets `ServerHostController` / `NetworkJoinFlow`). Helpers `NetworkGameplayRules`, `NetworkWorldDiagnostics`, `LanDiscovery`, `NetworkLagCompensation` live in the same namespace but are code-only (see [09 — Scene & Project](09_Scene_And_Project_Management.md#networking)). |
 | **Physics** | BoxCollider, CapsuleCollider, CharacterController, MeshCollider, PlayerMovement, Rigidbody, RigidbodyPlayer, TriggerVolume |
 | **Rendering** | Camera, Light, MeshFilter, MeshRenderer, MeshLodGroup, ReflectionProbe, SkinnedMeshRenderer |
@@ -535,7 +546,7 @@ File browser for the project directory with asset management capabilities.
 - **Typed icons & dimmed extensions**: Tree rows show vector icons by asset type (folder, scene, prefab, script, material, texture/image, model/mesh, audio, generic file) with dimmed file extensions and a drop-target highlight when dragging files or folders onto a folder row.
 - **Empty state**: Displays a centered hint when no project is open, no assets exist yet, or a filter matches nothing.
 
-For keyboard-driven access to many of the same file types from anywhere in the editor, use **Quick open** (**Ctrl+P**) on the main window (see **Global shortcuts** under Editor Layout).
+For keyboard-driven access to many of the same file types from anywhere in the editor, use **Quick open** (**Ctrl+O**) on the main window (see **Global shortcuts** under Editor Layout).
 
 ### Selecting vs opening assets
 | Input | Behavior |
@@ -580,9 +591,11 @@ ProjectRoot/
 | **Load additive scene** | Right-click `.scene` > **Load Additive** | Appends that scene's roots; Hierarchy suffixes names with `[SceneName]` |
 | **Unload additive scene** | Right-click `.scene` > **Unload Additive** | Destroys roots loaded from that additive scene |
 | **Reveal in Explorer** | Right-click > Reveal in Explorer | Opens the folder in the OS file manager |
-| **Rename / Duplicate / Delete** | Right-click | Standard file actions |
-| **Refresh** | Right-click > Refresh | Reloads the file tree |
-| **Quick open** | **Ctrl+P** (main window) | Same open dispatcher as double-click (see **Global shortcuts**) |
+| **Rename / Duplicate / Delete** | Right-click, or **F2** / **Ctrl+D** / **Delete** (panel focus) | Duplicate and Delete work on the whole multi-selection (**Ctrl/Shift+click**); Delete asks once and moves the files to the Recycle Bin |
+| **Open / expand** | **Enter** (panel focus) | Opens the selected file or toggles the selected folder |
+| **Refresh** | Right-click > Refresh | Reloads the file tree; expanded folders and the selection are kept |
+| **Auto refresh** | Automatic (toggle in **Edit → Preferences**) | Files changed outside the editor refresh the tree, re-import changed textures (materials using them reload) and recompile changed scripts (when not playing) |
+| **Quick open** | **Ctrl+O** (main window) | Same open dispatcher as double-click (see **Global shortcuts**) |
 | **Focus filter** | **Ctrl+F** (panel focus) | Focuses the project filter field |
 | **Move** | Drag a file or folder onto another folder | Moves it and rewrites references (see below) |
 | **Create data asset** | **+** > Create > New Data Asset… | Pick a `DataAsset` type (including compiled scripts); edit it in the Inspector |
@@ -591,7 +604,7 @@ ProjectRoot/
 ### Rename-safe asset references
 Renaming or moving a file or folder in the Project panel rewrites every saved path to it in project text files (scenes, prefabs, materials, `.asset` and other JSON files — forward-slash, backslash, absolute and Assets-relative forms), in objects of the open scene, and the current scene path if the scene itself moved. Similar names (`Textures/A2`, `TexturesOld/…`, `A.png.bak`) are left alone. `.import.json` and `.meta` sidecars move with the asset and are hidden from the listing. Each rename/move is **one undo step** (undo moves it back and rewrites again).
 
-Files moved **outside** the editor are detected on project open and on **Refresh**: the asset database (`ProjectSettings/AssetDatabase.json`) matches files by name, size and content hash and rewrites references. External folder moves are tracked file by file. Duplicate/Delete do not yet carry sidecars.
+Files moved **outside** the editor are detected on project open and on **Refresh**: the asset database (`ProjectSettings/AssetDatabase.json`) matches files by name, size and content hash and rewrites references. External folder moves are tracked file by file. **Duplicate** (**Ctrl+D**) and **Delete** carry sidecars (`.import.json`, `.meta`) with the asset; Delete sends files to the Windows **Recycle Bin** after a confirmation.
 
 ---
 
@@ -605,9 +618,15 @@ Displays log messages from the engine, scripts, and extensions.
 - Toggle the color-coded **Info / Warn / Error / OK / Debug** chips to show or hide severities.
 - Log entries are displayed in a framed, theme-aware list with dimmed timestamps, pill severity badges, subtle row separators, and high-contrast message text in both Light and Dark themes.
 - **Ctrl+L** (while the Console panel or its children have focus) clears the log output, same as **Clear**.
+- Each severity chip shows its message count. History is shared by every Console tab (last 2000 messages), so a tab opened later still shows earlier logs.
+- **Collapse** merges identical messages into one row with a count badge. **Error Pause** pauses Play when an error is logged. Both toggles are remembered (also in **Edit → Preferences**).
+
+### Details, stack traces and context objects
+- Selecting a row opens a details pane with the full message, the context object and the stack trace (warnings, errors and exceptions). **Copy Selected** includes the stack trace.
+- Scripts can pass a context object: `Log.Warning("Missing target", gameObject)`. **Double-clicking** such a row selects and frames that object in the Scene View.
 
 ### Open log location in Script Editor
-- **Double-click** a line that contains a C# path in compiler style (e.g. `C:\path\File.cs(12,5)` or `in File.cs:12`) to open the **Script Editor** at that line (file must exist on disk).
+- **Double-click** a line that contains a C# path in compiler style (e.g. `C:\path\File.cs(12,5)` or `in File.cs:12`), in the message or its stack trace, to open the **Script Editor** at that line (file must exist on disk).
 
 ### Message Types
 | Icon/Color | Level     | Source                           |
@@ -687,8 +706,8 @@ Built-in C# script editor integrated into the editor (default window about **128
 - **Diagnostics strip** — below the editor, live Roslyn diagnostic counts and the first error/warning message when present
 - **Code folding** — fold/unfold supported blocks from gutter fold controls
 - **Minimap** / **Line numbers** / **Wrap** — toolbar or **View** menu; same persisted flags as **Settings** → script editor toggles (`editor_settings.json`)
-- **Compile** — **Build All** compiles all `.cs` files from `Assets/` and `Packages/` (same pipeline as **Scripts: Compile and Reload Extensions** in the **command palette**, **Ctrl+Shift+P**). Scripts also auto-compile on **project open** and before **Play** when sources are newer than the last `EditorScripts_*.dll` — you do not need to open the Script Editor first.
-- **Quick open** (**Ctrl+P**) on the main window — jump to a `.cs` file under the project without browsing the Project panel
+- **Compile** — **Build All** compiles all `.cs` files from `Assets/` and `Packages/` (same pipeline as **Scripts: Compile and Reload Extensions** in the **command palette**, **Ctrl+Shift+A**). Scripts also auto-compile on **project open** and before **Play** when sources are newer than the last `EditorScripts_*.dll` — you do not need to open the Script Editor first.
+- **Quick open** (**Ctrl+O**) on the main window — jump to a `.cs` file under the project without browsing the Project panel
 - **Hot-reload** — recompiles and loads the new assembly into a collectible `AssemblyLoadContext` without restarting the editor
 - **Error display** — compilation errors appear in the Console panel with file path, line number, and error message (double-click to open here)
 - **Multi-file** — all scripts are compiled together into a single DLL (`Builds/EditorScripts_<timestamp>.dll`)
@@ -963,7 +982,7 @@ The Build Settings window configures game packaging and platform targeting (Wind
 - **Scenes in build** — startup scene is first in the list; only scenes listed here are copied to the player `Data/Scenes/` folder.
 - **Platform** — Windows (Avalonia player), **Xbox** (UWP Dev Mode host that launches on console), **Xbox GDK** (native XAudio2 / GameInput / XSAPI when the GDK is installed), Linux, macOS, Android. Xbox family builds are **x64 only**.
 - **Configuration** — Debug or Release for the published player / UWP / GDK host.
-- **Compression** — affects `Assets.dll` zip packing (`None` = store-only, fastest). Does not re-compress already-compressed image/audio/model types.
+- **Compression** — affects `Assets.dll` zip packing on Android and Xbox GDK (`None` = store-only, fastest). Does not re-compress already-compressed image/audio/model types. Windows, macOS and Linux builds ship assets as loose files in `Data/Assets`, so the game starts without unpacking.
 - **Progress** — determinate percent and step text (scripts → assets → UWP or GDK MSBuild).
 - **Assets.dll** — packs **only assets referenced by the scenes in the build list** (material textures and model sidecars included), not the whole `Assets/` tree.
 - **Xbox (after first build)** — **Open in Visual Studio** opens the staged UWP `.sln`. Deploy with Target device **Remote Machine** (signed-in user on the console). FullTrust Avalonia MSIX is not used for Xbox.
@@ -1027,15 +1046,24 @@ Pads use `IInputBackend`: Windows tries **XInput**, then **SDL2**, and initializ
 | **Ctrl+S** | Save scene |
 | **Ctrl+Z** | Undo (global editor undo/redo via `Edit → Undo`, or local undo inside text boxes and graph/script editors) |
 | **Ctrl+Y** / **Ctrl+Shift+Z** | Redo (`Edit → Redo`) |
-| **Ctrl+P** | Quick Open (find any project file) |
-| **Ctrl+Shift+P** | Command palette (includes **Scripts: Compile and Reload Extensions**) |
+| **Ctrl+Shift+S** | Save scene as |
+| **Ctrl+N** | New scene |
+| **Ctrl+O** | Quick Open (find any project file) |
+| **Ctrl+Shift+A** | Command palette (includes **Scripts: Compile and Reload Extensions**) |
 | **Ctrl+Shift+R** | Reveal the selected object's asset in the Project panel |
 | **Ctrl+Shift+B** | Build All scripts (inside the Script Editor window) |
+| **Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+D** | Cut / copy / paste / duplicate selected objects |
+| **Ctrl+A** | Select all scene objects |
 | **Delete** | Delete selected object |
+| **F** | Frame selection |
+| **Q / W / E / R** | Scene View tools: Hand / Move / Rotate / Scale |
 | **F1** | Open the Engine Guide |
-| **F5** | Play / Stop game (ignored while typing in a text box) |
+| **Ctrl+P** | Play / Stop game (ignored while typing in a text box) |
+| **Ctrl+Shift+P** | Pause / Resume |
+| **Ctrl+Alt+P** | Step one frame while paused |
+| **F5** | Enter Play (does nothing while playing, so games can use F5) |
 
-There is no global Pause shortcut — use the **Pause** button in the Game View toolbar (and **Step** while paused). Custom bindings for registered commands live in `ProjectSettings/editor_shortcuts.json`.
+Custom bindings for registered commands live in `ProjectSettings/editor_shortcuts.json`.
 
 ---
 
@@ -1047,7 +1075,9 @@ There is no global Pause shortcut — use the **Pause** button in the Game View 
 | **New Project** | Create a new project folder with structure |
 | **Open Project** | Load an existing project from `project.json` and auto-restore `lastOpenedScenePath` if available |
 | **Project hub…** | Open the welcome hub (create/open projects) |
+| **New Scene** | Start an empty scene (**Ctrl+N**) |
 | **Save Scene** | Save the current scene to `.scene` file (asks for a path only if the scene has never been saved) |
+| **Save Scene As…** | Save the current scene under a new path (**Ctrl+Shift+S**) |
 | **Load Scene** | Open and load a `.scene` file (also updates `lastOpenedScenePath` in `project.json`) |
 | **Recent Scenes** | Reopen a recently used scene in this project |
 | **Autosave** | Toggle autosave and set 1/5/10 minute intervals (per-project) |
@@ -1057,10 +1087,33 @@ There is no global Pause shortcut — use the **Pause** button in the Game View 
 | **Reveal in Explorer** | Open the project folder in Windows Explorer |
 | **Recent** | Open recent/pinned projects and pin/unpin current project |
 
+### Edit Menu
+| Item | Description |
+|------|-------------|
+| **Undo / Redo** | Global editor history (size set in **Preferences**) |
+| **Cut / Copy / Paste / Duplicate / Delete** | Scene selection clipboard operations (all undoable) |
+| **Select All / Frame Selected** | Select every visible scene object / frame the selection in the Scene View |
+| **Play / Stop, Pause / Resume, Step Frame** | Same as **Ctrl+P**, **Ctrl+Shift+P**, **Ctrl+Alt+P** |
+| **Preferences…** | Editor preferences: welcome hub, standard assets, Clear on Play, Error Pause, Console collapse, script editor options, auto-refresh assets, snap increments, undo history size |
+
+### Assets Menu
+| Item | Description |
+|------|-------------|
+| **Create ▸ Folder / C# Script / Material** | Create in the folder selected in the Project panel (or `Assets`) |
+| **Import New Asset…** | Copy files into the selected folder |
+| **Reveal in Explorer** | Show the selected asset (or `Assets`) in Windows Explorer |
+| **Refresh** | Rescan the Project tree from disk |
+
+### GameObject Menu
+| Item | Description |
+|------|-------------|
+| **Create Empty / Create Empty Child** | New empty object at the root / under the selection |
+| **3D Object, Light, Camera, Audio Source, 2D Sprite, UI** | Create preset objects (undoable, selected after creation) |
+
 ### Window Menu
 | Item | Description |
 |------|-------------|
-| **Reset Layout** | Restore default panel arrangement |
+| **Reset Layout** | Restore default panel arrangement (floating panels are docked back first) |
 | **Layout Presets** | Save / load up to three custom layouts (Preset 1–3) |
 | **New ▸** | Open another tab: Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline, Profiler, Shader Editor, Biome Graph, Blueprint (`.blueprint` assets), Extensions Status, plus **Add-on panels** from extensions |
 

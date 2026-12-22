@@ -22,8 +22,20 @@ using Game_Engine.Core.Blueprint;
 
 namespace Game_Engine.Views;
 
-public partial class BlueprintGraphPanel : UserControl
+public partial class BlueprintGraphPanel : UserControl, IUnsavedChangesPanel
 {
+    public bool HasUnsavedChanges => _dirty;
+
+    public string UnsavedDocumentName => string.IsNullOrWhiteSpace(_currentFileAbs)
+        ? "Unsaved blueprint"
+        : $"Blueprint '{System.IO.Path.GetFileName(_currentFileAbs)}'";
+
+    public async System.Threading.Tasks.Task<bool> SaveUnsavedChangesAsync()
+    {
+        await OnSaveAsync();
+        return !_dirty;
+    }
+
     const double NodeW = 190;
     const double HeaderH = 36;
     const double PinSpacing = 18;

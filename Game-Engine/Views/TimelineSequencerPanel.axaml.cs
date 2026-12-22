@@ -38,13 +38,14 @@ public partial class TimelineSequencerPanel : UserControl
 
         ChkLoop.IsCheckedChanged += (_, _) =>
         {
-            if (_timeline != null) _timeline.Loop = ChkLoop.IsChecked == true;
+            if (_timeline != null && _timeline.Loop != (ChkLoop.IsChecked == true))
+                EditTimeline("Loop", () => _timeline.Loop = ChkLoop.IsChecked == true);
         };
         TxtDuration.LostFocus += (_, _) =>
         {
             if (_timeline != null && float.TryParse(TxtDuration.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out float d))
             {
-                _timeline.Duration = Math.Max(0.1f, d);
+                EditTimeline("Duration", () => _timeline.Duration = Math.Max(0.1f, d));
                 SeqCanvas.InvalidateVisual();
             }
         };
@@ -55,8 +56,8 @@ public partial class TimelineSequencerPanel : UserControl
         };
         TxtTimelineName.LostFocus += (_, _) =>
         {
-            if (_timeline != null && !string.IsNullOrWhiteSpace(TxtTimelineName.Text))
-                _timeline.Name = TxtTimelineName.Text;
+            if (_timeline != null && !string.IsNullOrWhiteSpace(TxtTimelineName.Text) && _timeline.Name != TxtTimelineName.Text)
+                EditTimeline("Rename", () => _timeline.Name = TxtTimelineName.Text);
         };
 
         CbGameObject.SelectionChanged += (_, _) =>
@@ -66,15 +67,29 @@ public partial class TimelineSequencerPanel : UserControl
 
         SeqCanvas.Panel = this;
 
-        SelectionService.Changed += () => Dispatcher.UIThread.Post(RefreshGOList);
-        SceneService.Changed += () => Dispatcher.UIThread.Post(RefreshGOList);
-
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         _refreshTimer.Tick += (_, _) => TickUI();
-        _refreshTimer.Start();
+
+        AttachedToVisualTree += (_, _) =>
+        {
+            SelectionService.Changed -= OnSceneOrSelectionChanged;
+            SelectionService.Changed += OnSceneOrSelectionChanged;
+            SceneService.Changed -= OnSceneOrSelectionChanged;
+            SceneService.Changed += OnSceneOrSelectionChanged;
+            _refreshTimer.Start();
+            RefreshGOList();
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            SelectionService.Changed -= OnSceneOrSelectionChanged;
+            SceneService.Changed -= OnSceneOrSelectionChanged;
+            _refreshTimer.Stop();
+        };
 
         RefreshGOList();
     }
+
+    private void OnSceneOrSelectionChanged() => Dispatcher.UIThread.Post(RefreshGOList);
 
     private void TickUI()
     {
@@ -191,6 +206,56 @@ public partial class TimelineSequencerPanel : UserControl
         SceneService.NotifyChanged();
     }
 
+    internal static string SnapshotTimeline(TimelineAsset tl) => System.Text.Json.JsonSerializer.Serialize(tl);
+
+    internal static void RestoreTimeline(TimelineAsset tl, string json)
+    {
+        var copy = System.Text.Json.JsonSerializer.Deserialize<TimelineAsset>(json);
+        if (copy == null) return;
+        tl.Name = copy.Name;
+        tl.Duration = copy.Duration;
+        tl.Loop = copy.Loop;
+        tl.Tracks = copy.Tracks;
+    }
+
+    /// <summary>Run an edit on the current timeline as one snapshot undo step.</summary>
+    internal void EditTimeline(string label, Action mutate)
+    {
+        var tl = _timeline;
+        if (tl == null) { mutate(); return; }
+        var before = SnapshotTimeline(tl);
+        mutate();
+        RecordTimelineChange(tl, before, label);
+    }
+
+    /// <summary>Record the change from <paramref name="before"/> to the timeline's current state (after a drag).</summary>
+    internal void RecordTimelineChange(TimelineAsset tl, string before, string label)
+    {
+        var after = SnapshotTimeline(tl);
+        SceneService.NotifyChanged();
+        if (before == after) return;
+        void Apply(string state)
+        {
+            RestoreTimeline(tl, state);
+            if (!ReferenceEquals(_timeline, tl)) { SceneService.NotifyChanged(); return; }
+            if (_selectedTrackIdx >= tl.Tracks.Count) _selectedTrackIdx = tl.Tracks.Count - 1;
+            SeqCanvas.SelectedTrackIdx = _selectedTrackIdx;
+            RebuildTrackList();
+            SyncHeaderFields();
+            SeqCanvas.InvalidateVisual();
+            SceneService.NotifyChanged();
+        }
+        UndoService.RecordAction($"Timeline: {label}", () => Apply(before), () => Apply(after), executeNow: false);
+    }
+
+    void SyncHeaderFields()
+    {
+        if (_timeline == null) return;
+        TxtTimelineName.Text = _timeline.Name;
+        TxtDuration.Text = _timeline.Duration.ToString("0.##", CultureInfo.InvariantCulture);
+        ChkLoop.IsChecked = _timeline.Loop;
+    }
+
     private void OnAddTrack(object? sender, RoutedEventArgs e)
     {
         if (_timeline == null) return;
@@ -202,10 +267,9 @@ public partial class TimelineSequencerPanel : UserControl
             var mi = new MenuItem { Header = tt.ToString() };
             mi.Click += (_, _) =>
             {
-                _timeline.AddTrack($"{captured} Track", captured);
+                EditTimeline("Add Track", () => _timeline.AddTrack($"{captured} Track", captured));
                 RebuildTrackList();
                 SeqCanvas.InvalidateVisual();
-                SceneService.NotifyChanged();
             };
             menu.Items.Add(mi);
         }
@@ -267,9 +331,8 @@ public partial class TimelineSequencerPanel : UserControl
             };
             muteBtn.Click += (_, _) =>
             {
-                track.Muted = !track.Muted;
+                EditTimeline(track.Muted ? "Unmute Track" : "Mute Track", () => track.Muted = !track.Muted);
                 RebuildTrackList();
-                SceneService.NotifyChanged();
             };
             AvGrid.SetColumn(muteBtn, 2);
             row.Children.Add(muteBtn);
@@ -283,13 +346,12 @@ public partial class TimelineSequencerPanel : UserControl
             };
             delBtn.Click += (_, _) =>
             {
-                _timeline.RemoveTrack(track);
+                EditTimeline("Delete Track", () => _timeline.RemoveTrack(track));
                 if (_selectedTrackIdx >= _timeline.Tracks.Count)
                     _selectedTrackIdx = _timeline.Tracks.Count - 1;
                 SeqCanvas.SelectedTrackIdx = _selectedTrackIdx;
                 RebuildTrackList();
                 SeqCanvas.InvalidateVisual();
-                SceneService.NotifyChanged();
             };
             AvGrid.SetColumn(delBtn, 3);
             row.Children.Add(delBtn);
@@ -474,14 +536,13 @@ public sealed class TimelineSequencerCanvas : Control
         }
 
         var rel = TimelineSequencerPanel.ClipAssetAbsToRel(picked);
-        track.Clips.Add(new TimelineClip
+        EditOrApply("Add Clip", () => track.Clips.Add(new TimelineClip
         {
             StartTime = Math.Max(0f, Playhead),
             Duration = 2f,
             AssetPath = rel
-        });
+        }));
         InvalidateVisual();
-        SceneService.NotifyChanged();
         e.Handled = true;
     }
 
@@ -688,6 +749,7 @@ public sealed class TimelineSequencerCanvas : Control
                 _dragStartX = mx;
                 _dragOrigStart = clip.StartTime;
                 _dragOrigDuration = clip.Duration;
+                _dragBefore = Timeline != null ? TimelineSequencerPanel.SnapshotTimeline(Timeline) : null;
                 e.Handled = true;
                 return;
             }
@@ -700,6 +762,7 @@ public sealed class TimelineSequencerCanvas : Control
                 _dragStartX = mx;
                 _dragOrigStart = clip.StartTime;
                 _dragOrigDuration = clip.Duration;
+                _dragBefore = Timeline != null ? TimelineSequencerPanel.SnapshotTimeline(Timeline) : null;
                 e.Handled = true;
                 return;
             }
@@ -711,6 +774,7 @@ public sealed class TimelineSequencerCanvas : Control
                 _dragStartX = mx;
                 _dragOrigStart = clip.StartTime;
                 _dragOrigDuration = clip.Duration;
+                _dragBefore = Timeline != null ? TimelineSequencerPanel.SnapshotTimeline(Timeline) : null;
                 SelectedTrackIdx = trackIdx;
                 if (Panel != null) Panel._selectedTrackIdx = trackIdx;
                 Panel?.RebuildTrackList();
@@ -775,12 +839,25 @@ public sealed class TimelineSequencerCanvas : Control
         base.OnPointerReleased(e);
         if (_dragging || _scrubbing)
         {
+            if (_dragging && _dragBefore != null && Timeline != null && Panel != null)
+                Panel.RecordTimelineChange(Timeline, _dragBefore,
+                    _resizingLeft || _resizingRight ? "Resize Clip" : "Move Clip");
+            else
+                SceneService.NotifyChanged();
+            _dragBefore = null;
             _dragging = false;
             _resizingLeft = false;
             _resizingRight = false;
             _scrubbing = false;
-            SceneService.NotifyChanged();
         }
+    }
+
+    string? _dragBefore;
+
+    void EditOrApply(string label, Action mutate)
+    {
+        if (Panel != null) Panel.EditTimeline(label, mutate);
+        else { mutate(); SceneService.NotifyChanged(); }
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
@@ -836,9 +913,8 @@ public sealed class TimelineSequencerCanvas : Control
                     EventName = src.EventName,
                     EventData = src.EventData
                 };
-                track.Clips.Add(dup);
+                EditOrApply("Duplicate Clip", () => track.Clips.Add(dup));
                 InvalidateVisual();
-                SceneService.NotifyChanged();
             };
             menu.Items.Add(dupMi);
 
@@ -846,9 +922,8 @@ public sealed class TimelineSequencerCanvas : Control
             int capDel = clipIdx;
             delMi.Click += (_, _) =>
             {
-                track.Clips.RemoveAt(capDel);
+                EditOrApply("Delete Clip", () => track.Clips.RemoveAt(capDel));
                 InvalidateVisual();
-                SceneService.NotifyChanged();
             };
             menu.Items.Add(delMi);
 
@@ -864,9 +939,8 @@ public sealed class TimelineSequencerCanvas : Control
                 StartTime = Math.Max(0, clickTime),
                 Duration = 1f
             };
-            track.Clips.Add(clip);
+            EditOrApply("Add Clip", () => track.Clips.Add(clip));
             InvalidateVisual();
-            SceneService.NotifyChanged();
         };
         menu.Items.Add(addMi);
 
@@ -1032,6 +1106,13 @@ public sealed class TimelineSequencerCanvas : Control
 
         okBtn.Click += (_, _) =>
         {
+            EditOrApply("Edit Clip", ApplyFields);
+            InvalidateVisual();
+            win.Close();
+        };
+
+        void ApplyFields()
+        {
             if (float.TryParse(tbStart.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out float v)) clip.StartTime = Math.Max(0, v);
             if (float.TryParse(tbDur.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) clip.Duration = Math.Max(0.01f, v);
             if (float.TryParse(tbBlendIn.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) clip.BlendIn = Math.Max(0, v);
@@ -1041,11 +1122,7 @@ public sealed class TimelineSequencerCanvas : Control
             if (tbTarget != null) clip.TargetName = tbTarget.Text ?? "";
             if (tbEvtName != null) clip.EventName = tbEvtName.Text ?? "";
             if (tbEvtData != null) clip.EventData = tbEvtData.Text ?? "";
-
-            InvalidateVisual();
-            SceneService.NotifyChanged();
-            win.Close();
-        };
+        }
 
         Window? owner = TopLevel.GetTopLevel(this) as Window;
         if (owner != null)

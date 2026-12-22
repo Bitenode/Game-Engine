@@ -14,10 +14,21 @@ namespace Game_Engine.Core.Audio
     /// </summary>
     public sealed class AudioMixerGroup
     {
-        public string Name { get; set; } = "";
+        string _name = "";
+        AudioMixerGroup? _parent;
+
+        public string Name
+        {
+            get => _name;
+            set { _name = value ?? ""; AudioMixer.BumpStructureVersion(); }
+        }
         public float Volume { get; set; } = 1f;
         public bool Muted { get; set; } = false;
-        public AudioMixerGroup? Parent { get; set; }
+        public AudioMixerGroup? Parent
+        {
+            get => _parent;
+            set { _parent = value; AudioMixer.BumpStructureVersion(); }
+        }
         public List<AudioMixerGroup> Children { get; } = new();
         public List<AudioEffect> Effects { get; } = new();
         private int _effectsVersion;
@@ -48,6 +59,7 @@ namespace Game_Engine.Core.Audio
         {
             var child = new AudioMixerGroup { Name = name, Volume = volume, Parent = this };
             Children.Add(child);
+            AudioMixer.BumpStructureVersion();
             return child;
         }
 
@@ -193,6 +205,16 @@ namespace Game_Engine.Core.Audio
         /// <summary>The master mixer group (root of the hierarchy).</summary>
         public static AudioMixerGroup Master => _master ??= CreateDefaultMixer();
 
+        static int s_structureVersion;
+
+        /// <summary>
+        /// Changes whenever group names, parents or the hierarchy change, so callers can cache <see cref="FindGroup"/> results.
+        /// Groups added directly to <see cref="AudioMixerGroup.Children"/> must call <see cref="BumpStructureVersion"/>.
+        /// </summary>
+        public static int StructureVersion => System.Threading.Volatile.Read(ref s_structureVersion);
+
+        public static void BumpStructureVersion() => System.Threading.Interlocked.Increment(ref s_structureVersion);
+
         public static void EnsureProjectHooks()
         {
             if (_hooksRegistered) return;
@@ -204,6 +226,7 @@ namespace Game_Engine.Core.Audio
         public static void ResetToDefaults()
         {
             _master = CreateDefaultMixer();
+            BumpStructureVersion();
         }
 
         public static string? GetSettingsPathForCurrentProject()

@@ -3,5 +3,16 @@
         xmlns:local="clr-namespace:Game_Engine"
         x:Class="Game_Engine.PlayerRoot"
         Background="Black">
-    <local:PlayerView x:Name="View" />
+    <Grid>
+        <local:PlayerView x:Name="View" />
+        <Border x:Name="ErrorPanel" IsVisible="False" Background="#E0101010"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                MaxWidth="720" Padding="24" CornerRadius="6" BorderBrush="#C04040" BorderThickness="1">
+            <StackPanel Spacing="10">
+                <TextBlock x:Name="ErrorTitle" Text="The game could not start" FontSize="20" FontWeight="SemiBold" Foreground="#FF8080" />
+                <TextBlock x:Name="ErrorText" TextWrapping="Wrap" Foreground="White" />
+                <TextBlock x:Name="ErrorLogPath" TextWrapping="Wrap" Foreground="#A0A0A0" FontSize="12" />
+            </StackPanel>
+        </Border>
+    </Grid>
 </UserControl>

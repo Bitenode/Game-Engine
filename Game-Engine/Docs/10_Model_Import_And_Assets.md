@@ -73,6 +73,10 @@ Scene Graph (ready to use)
 ### Binary Mesh Import Cache (`MeshImportCache`)
 To make scene reloads fast without re-running Assimp on every launch, `ModelImporter.LoadModelMeshParts()` checks a versioned binary cache (`GEMC` v1) stored in `<ProjectRoot>/Library/Cache/Meshes/` (or `%LOCALAPPDATA%/GameEngine/MeshCache/` when no project is open). Each cache entry is keyed by a SHA-256 hash of the normalized model path, file size, UTC last-write timestamp, Assimp post-processing flags, and cache format version, and stores all mesh geometry buffers (vertices, normals, UV0/UV2, triangle/line indices, bone weights/indices, and optional shared skeleton). Corrupt or stale cache files are automatically deleted and regenerated from Assimp.
 
+**Cooked meshes in builds.** With **Pre-import meshes and compress textures** on in Build Settings, every model in the build is imported once in the editor and shipped in this format under `Data/Cooked/Meshes/`, listed in `Data/Cooked/manifest.json` by project-relative path with the source's SHA-256 hash, size and import flags (`Core/Importers/CookedAssets.cs`). The player checks the manifest before its local cache: a matching entry is loaded without running Assimp, and anything that does not match (different size or flags, unreadable cooked file, newer manifest version) falls back to importing the source. See [12 — Build Settings](12_Build_Settings.md#asset-cooking).
+
+**Import failures in the editor** are logged once per model file as a Console warning (`[Import] Model '<path>' could not be loaded for the scene; its mesh stays empty. ...`), instead of the model silently appearing empty.
+
 ---
 
 ## Resulting Hierarchy
@@ -364,11 +368,13 @@ Procedural meshes support dynamic tessellation based on screen-space size:
 ### Renames and moves
 Renaming or moving assets in the Project panel rewrites all references to them (scenes, prefabs, materials, data assets, other JSON, the open scene) and carries `.import.json` / `.meta` sidecars along, as one undo step. Moves made in Explorer are detected on project open or **Refresh** (name + size + content hash). When a missing path matches several same-named files, `AssetPathRemap` picks the candidate with the longest matching folder suffix and logs a warning listing all candidates. See [Editor Guide — Rename-safe asset references](02_Editor_Guide.md#rename-safe-asset-references).
 
+`AssetDatabase` keeps path and GUID indexes in memory, so lookups do not scan the database. The scan on project open runs on a worker thread (`AssetDatabase.RefreshInBackground`); references to files moved outside the editor are rewritten afterwards on the engine thread, including the open scene.
+
 ---
 
 ## Project Panel File Operations
 
-Single-click **materials**, **prefabs**, **models**, and **images** previews them in the Inspector. **Double-click** (or context **Open**, or **Ctrl+P** Quick open) dispatches to the correct editor tab or Inspector mode. See [Editor Guide — Selecting vs opening assets](02_Editor_Guide.md#selecting-vs-opening-assets).
+Single-click **materials**, **prefabs**, **models**, and **images** previews them in the Inspector. **Double-click** (or context **Open**, or **Ctrl+O** Quick open) dispatches to the correct editor tab or Inspector mode. See [Editor Guide — Selecting vs opening assets](02_Editor_Guide.md#selecting-vs-opening-assets).
 
 | Action                    | How                                      | Opens With |
 |---------------------------|------------------------------------------|------------|

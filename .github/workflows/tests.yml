@@ -9,10 +9,13 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
+# Directory.Build.props suppresses the CS86xx nullable warnings globally on purpose
+# (hundreds of pre-existing ones); don't add -warnaserror for them here.
+
 jobs:
   build-and-test:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
@@ -40,6 +43,8 @@ jobs:
         run: |
           dotnet restore Game-Engine/Game_Engine.csproj
           dotnet restore Engine.Tests/Engine.Tests.csproj
+          dotnet restore Engine.Player/Engine.Player.csproj
+          dotnet restore Engine.Player.Tests/Engine.Player.Tests.csproj
 
       - name: Build editor
         run: dotnet build Game-Engine/Game_Engine.csproj -c Debug --no-restore
@@ -47,8 +52,40 @@ jobs:
       - name: Build tests
         run: dotnet build Engine.Tests/Engine.Tests.csproj -c Debug --no-restore
 
-      - name: Run tests
-        run: dotnet test Engine.Tests/Engine.Tests.csproj -c Debug --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults
+      - name: Run tests (with coverage)
+        run: dotnet test Engine.Tests/Engine.Tests.csproj -c Debug --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults --collect:"XPlat Code Coverage"
+
+      - name: Run player tests (PLAYER define, with coverage)
+        run: dotnet test Engine.Player.Tests/Engine.Player.Tests.csproj -c Debug --no-restore --logger "trx;LogFileName=player-test-results.trx" --results-directory TestResults --collect:"XPlat Code Coverage"
+
+      - name: Build editor (Release)
+        run: dotnet build Game-Engine/Game_Engine.csproj -c Release --no-restore
+
+      - name: Build player (Release)
+        run: dotnet build Engine.Player/Engine.Player.csproj -c Release -f net9.0 --no-restore
+
+      - name: Publish player (win-x64, self-contained)
+        run: dotnet publish Engine.Player/Engine.Player.csproj -c Release -f net9.0-windows -r win-x64 --self-contained -o artifacts/player
+
+      - name: Upload player
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-player-win-x64
+          path: artifacts/player
+          if-no-files-found: error
+
+      # Engine.Player.exe is a WinExe: the shell doesn't wait for it, so use Start-Process -Wait.
+      - name: Player headless smoke
+        if: hashFiles('Engine.Tests/Fixtures/SmokeBuild/Data/build.json') != ''
+        continue-on-error: false
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'artifacts/player/Engine.Player.exe').Path
+          $cfg = (Resolve-Path 'Engine.Tests/Fixtures/SmokeBuild/Data/build.json').Path
+          $p = Start-Process -FilePath $exe -ArgumentList @('--smoke', "`"$cfg`"") -Wait -PassThru -NoNewWindow
+          Write-Host "Engine.Player --smoke exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "Player smoke run failed with exit code $($p.ExitCode)" }
 
       - name: Upload test results
         if: always()
@@ -57,3 +94,32 @@ jobs:
           name: test-results
           path: TestResults/*.trx
           if-no-files-found: ignore
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: TestResults/**/coverage.cobertura.xml
+          if-no-files-found: ignore
+
+  format:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Check formatting (non-blocking)
+        run: dotnet format Game-Engine/Game_Engine.csproj --verify-no-changes --verbosity minimal

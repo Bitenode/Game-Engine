@@ -126,6 +126,80 @@ public static class SceneManager
     private static readonly Dictionary<string, string> _additivePaths = new(StringComparer.OrdinalIgnoreCase);
 
     private static string? _currentSceneName;
+    private static readonly List<GameObject> _dontDestroy = new();
+
+    /// <summary>Hierarchy label used for objects kept alive with <see cref="DontDestroyOnLoad"/>.</summary>
+    public const string DontDestroyOnLoadSceneName = "DontDestroyOnLoad";
+
+    /// <summary>
+    /// Keep the root object of <paramref name="go"/> (and its whole hierarchy) alive across Single-mode scene loads
+    /// for the rest of the play session. Its components are not destroyed or re-awoken by the load.
+    /// </summary>
+    public static void DontDestroyOnLoad(GameObject? go)
+    {
+        if (go == null) return;
+        var root = go;
+        while (root.Parent != null) root = root.Parent;
+        if (!ReferenceEquals(root, go))
+            Log.Warning($"[SceneManager] DontDestroyOnLoad only works on root objects; keeping root '{root.Name}'.");
+        lock (s_lock)
+        {
+            if (!_dontDestroy.Contains(root)) _dontDestroy.Add(root);
+        }
+        root.LoadedFromScene = DontDestroyOnLoadSceneName;
+    }
+
+    /// <summary>Roots currently kept alive with <see cref="DontDestroyOnLoad"/>.</summary>
+    public static IReadOnlyList<GameObject> DontDestroyOnLoadObjects
+    {
+        get { lock (s_lock) return _dontDestroy.ToArray(); }
+    }
+
+    /// <summary>Pull persistent roots out of the scene before a Single load tears it down.</summary>
+    static List<GameObject>? DetachPersistentRoots()
+    {
+        List<GameObject>? kept = null;
+        lock (s_lock)
+        {
+            for (int i = _dontDestroy.Count - 1; i >= 0; i--)
+            {
+                var go = _dontDestroy[i];
+                if (!SceneService.Root.Contains(go)) { _dontDestroy.RemoveAt(i); continue; }
+                (kept ??= new List<GameObject>()).Add(go);
+            }
+        }
+        if (kept == null) return null;
+        kept.Reverse();
+        foreach (var go in kept) SceneService.DetachRoot(go);
+        return kept;
+    }
+
+    /// <summary>Put persistent roots back and re-register components whose static registries the load cleared.</summary>
+    static void ReattachPersistentRoots(List<GameObject>? kept)
+    {
+        if (kept == null) return;
+        foreach (var go in kept)
+        {
+            SceneService.ReattachRoot(go);
+            ReRegister(go);
+        }
+    }
+
+    static void ReRegister(GameObject go)
+    {
+        if (!go.Enabled) return;
+        foreach (var b in go.Behaviors)
+        {
+            if (!b.IsActiveAndEnabled) continue;
+            if (b is Component.Light || b is Component.UI.Canvas || b is Component.PostProcessVolume)
+            {
+                try { b.OnDisable(); b.OnEnable(); }
+                catch (Exception ex) { Log.Warning($"[SceneManager] Re-register {b.GetType().Name} failed: {ex.Message}"); }
+            }
+        }
+        foreach (var child in go.Children)
+            ReRegister(child);
+    }
 
     /// <summary>The name of the currently loaded primary scene (without path or extension), or null.</summary>
     public static string? CurrentSceneName => _currentSceneName;
@@ -263,10 +337,8 @@ public static class SceneManager
         {
             try
             {
-                string json = SceneSerialization.ReadSceneJson(resolved);
-                op.SetProgress(0.5f);
-
-                SceneDTO dto = SceneSerialization.ParseSceneJson(json);
+                op.SetProgress(0.25f);
+                SceneDTO dto = SceneSerialization.ReadAndParseScene(resolved);
                 op.ParsedDto = dto;
                 op.SetProgress(0.9f);
                 op.IsParsedReady = true;
@@ -438,16 +510,21 @@ public static class SceneManager
         {
             if (load.Mode == SceneLoadMode.Single)
             {
+                // Parse before tearing down the current scene: a corrupt file must not leave the game empty.
+                var parsed = SceneSerialization.ReadAndParseScene(load.Path);
+
                 lock (s_lock)
                 {
                     _additiveScenes.Clear();
                     _additivePaths.Clear();
                 }
 
+                var kept = DetachPersistentRoots();
             callOnDestroyAll();
             clearRegistries();
 
-                SceneService.LoadFromFile(load.Path);
+                SceneService.LoadFromParsedDto(parsed, load.Path);
+                ReattachPersistentRoots(kept);
 
             rebuildCaches();
             callAwakeStart();
@@ -500,10 +577,12 @@ public static class SceneManager
                     _additivePaths.Clear();
                 }
 
+                var kept = DetachPersistentRoots();
                 callOnDestroyAll();
                 clearRegistries();
 
                 SceneService.LoadFromParsedDto(dto, op.ScenePath);
+                ReattachPersistentRoots(kept);
 
                 rebuildCaches();
                 callAwakeStart();
@@ -696,6 +775,7 @@ public static class SceneManager
             _pendingUnloads.Clear();
             _additiveScenes.Clear();
             _additivePaths.Clear();
+            _dontDestroy.Clear();
         }
         _currentSceneName = null;
         SaveSystem.SaveManager.CancelPendingLoads();

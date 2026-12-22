@@ -158,44 +158,92 @@ namespace Game_Engine.Core
 
         public const int CurrentSceneVersion = 2;
 
+        /// <summary>Upgrade steps for older scene files (register with <see cref="FormatMigrations.Register"/>).</summary>
+        public static readonly FormatMigrations Migrations = new("Scene", CurrentSceneVersion);
+
         // ---------------- Public API ----------------
-        public static void SaveScene(string path, IEnumerable<GameObject> root)
+        /// <summary>
+        /// Write the scene. Returns the path actually written: a file saved by a newer engine is never
+        /// overwritten, the scene goes to a sibling copy instead (see <see cref="FormatVersionGuard"/>).
+        /// </summary>
+        public static string SaveScene(string path, IEnumerable<GameObject> root)
+        {
+            var json = SerializeSceneJson(root);
+            var target = FormatVersionGuard.ResolveSavePath(path, CurrentSceneVersion, "Scene");
+            AtomicFile.WriteAllTextAtomic(target, json);
+            return target;
+        }
+
+        /// <summary>Scene file JSON for <paramref name="root"/> (used for scene files and recovery copies).</summary>
+        public static string SerializeSceneJson(IEnumerable<GameObject> root)
         {
             var dto = new SceneDTO
             {
                 Version = CurrentSceneVersion,
                 Root = root.Where(go => go != null && !go.IsRuntimeGenerated).Select(ToDTO).ToList()
             };
-
-            AtomicFile.WriteAllTextAtomic(path, JsonSerializer.Serialize(dto, _json));
+            return JsonSerializer.Serialize(dto, _json);
         }
 
         public static List<GameObject> LoadScene(string path)
-        {
-            var json = ReadSceneJson(path);
-            var dto = ParseSceneJson(json);
-            return InstantiateScene(dto);
-        }
+            => InstantiateScene(ReadAndParseScene(path));
 
         /// <summary>Read raw scene JSON text from disk (safe to call on a background thread).</summary>
         internal static string ReadSceneJson(string path)
             => AtomicFile.ReadAllTextWithBackupFallback(path);
 
+        /// <summary>
+        /// Read and parse a scene file (safe on a background thread). A file that exists but does not parse
+        /// falls back to its <c>.bak</c> copy, and <see cref="AtomicFile.BackupRecovered"/> tells the user.
+        /// </summary>
+        internal static SceneDTO ReadAndParseScene(string path)
+        {
+            var json = ReadSceneJson(path);
+            try
+            {
+                return ParseSceneJson(json, path);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or NotSupportedException)
+            {
+                var bak = path + ".bak";
+                if (File.Exists(bak))
+                {
+                    try
+                    {
+                        var dto = ParseSceneJson(File.ReadAllText(bak), path);
+                        AtomicFile.ReportBackupRecovery(path, $"the scene file could not be read ({ex.Message})");
+                        return dto;
+                    }
+                    catch (Exception bakEx)
+                    {
+                        Log.Warning($"[SceneSerialization] Backup '{Path.GetFileName(bak)}' is unreadable too: {bakEx.Message}");
+                    }
+                }
+                throw new InvalidDataException($"Scene '{Path.GetFileName(path)}' is corrupt and could not be loaded: {ex.Message}", ex);
+            }
+        }
+
         /// <summary>Parse raw scene JSON into a <see cref="SceneDTO"/> (safe to call on a background thread).</summary>
-        internal static SceneDTO ParseSceneJson(string json)
+        internal static SceneDTO ParseSceneJson(string json, string? sourcePath = null)
         {
             var dto = JsonSerializer.Deserialize<SceneDTO>(json, _json);
             if (dto == null) throw new InvalidDataException("Scene file is empty or invalid.");
             if (dto.Version > CurrentSceneVersion)
             {
-                Log.Warning($"[SceneSerialization] Scene file has format version {dto.Version} (supported: {CurrentSceneVersion}). Attempting to load anyway.");
+                FormatVersionGuard.NoteLoaded(sourcePath, dto.Version, CurrentSceneVersion, "Scene");
             }
+            else if (Migrations.NeedsMigration(dto.Version))
+            {
+                dto = JsonSerializer.Deserialize<SceneDTO>(Migrations.MigrateJson(json, dto.Version), _json)
+                      ?? throw new InvalidDataException("Scene migration produced no data.");
+            }
+            dto.Root ??= new List<GameObjectDTO>();
             return dto;
         }
 
         /// <summary>Instantiate <see cref="GameObject"/> hierarchies from a parsed <see cref="SceneDTO"/> (main thread).</summary>
         internal static List<GameObject> InstantiateScene(SceneDTO dto)
-            => dto.Root.Select(FromDTO).ToList();
+            => dto.Root.Where(r => r != null).Select(FromDTO).ToList();
 
         // ---------------- GameObject/Behavior mapping ----------------
         /// <summary>
@@ -242,6 +290,29 @@ namespace Game_Engine.Core
         {
             var dto = includeAll ? ToDTOFull(go) : ToDTO(go);
             return JsonSerializer.Serialize(dto, _json);
+        }
+
+        /// <summary>Parse once, instantiate many times with <see cref="InstantiateGameObjectDto"/> (prefab spawn cache).</summary>
+        internal static GameObjectDTO? ParseGameObjectJson(string json)
+            => JsonSerializer.Deserialize<GameObjectDTO>(json, _json);
+
+        /// <summary>Build a new hierarchy from a parsed DTO. The DTO is only read, so it can be reused.</summary>
+        internal static GameObject InstantiateGameObjectDto(GameObjectDTO dto)
+        {
+            var go = FromDTO(dto);
+            UnshareTransformVectors(go);
+            return go;
+        }
+
+        // FromDTO assigns the DTO's Vector3 instances to the Transform; copies must not share them.
+        static void UnshareTransformVectors(GameObject go)
+        {
+            var t = go.Transform;
+            t.Position = new Vector3(t.Position.X, t.Position.Y, t.Position.Z);
+            t.Rotation = new Vector3(t.Rotation.X, t.Rotation.Y, t.Rotation.Z);
+            t.Scale = new Vector3(t.Scale.X, t.Scale.Y, t.Scale.Z);
+            foreach (var child in go.Children)
+                UnshareTransformVectors(child);
         }
 
         /// <summary>Deserialize a single GameObject hierarchy from JSON (via the DTO pipeline).</summary>
@@ -374,6 +445,9 @@ namespace Game_Engine.Core
 
         static BehaviorDTO BehaviorToDTO(Behavior behavior)
         {
+            if (behavior is MissingBehavior missing)
+                return missing.ToOriginalDto();
+
             var type = behavior.GetType();
             var props = GetPersistableProps(type);
 
@@ -428,21 +502,22 @@ namespace Game_Engine.Core
             var comma = aqn.IndexOf(',');
             var fullName = comma > 0 ? aqn.Substring(0, comma).Trim() : aqn;
 
-            var latest = ScriptTypeReload.TryResolveLatestType(fullName);
-            if (latest != null) return latest;
+            // Restricted Mode: never pull in project script assemblies (on-disk EditorScripts included).
+            if (!ProjectTrust.IsRestricted)
+            {
+                var latest = ScriptTypeReload.TryResolveLatestType(fullName);
+                if (latest != null) return latest;
+            }
 
             var playerType = ScriptTypeReload.FindPlayerScriptType(fullName);
             if (playerType != null) return playerType;
 
             var t = Type.GetType(aqn, false);
-            if (t != null) return t;
+            if (t != null && !IsProjectScriptAssembly(t.Assembly)) return t;
 
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
-                var asmName = asm.GetName().Name;
-                if (asmName != null &&
-                    asmName.StartsWith("EditorScripts_", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                if (IsProjectScriptAssembly(asm)) continue;
                 try
                 {
                     t = asm.GetType(fullName, false);
@@ -451,37 +526,182 @@ namespace Game_Engine.Core
                 catch { }
             }
 
-            return null;
+            return ResolveMovedType(fullName);
         }
 
-        static void RestoreBehavior(GameObject go, BehaviorDTO dto)
+        static bool IsProjectScriptAssembly(Assembly asm)
         {
-            if (string.IsNullOrWhiteSpace(dto.Type)) return;
+            var asmName = asm.GetName().Name;
+            return asmName != null && asmName.StartsWith("EditorScripts_", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static readonly object s_movedLock = new();
+        static Dictionary<string, Type>? s_movedTypes;
+        static string? s_movedTypesKey;
+
+        /// <summary>Types that declare <see cref="MovedFromAttribute"/> for <paramref name="oldFullName"/>.</summary>
+        static Type? ResolveMovedType(string oldFullName)
+        {
+            var candidates = new List<Assembly>();
+            var coreName = typeof(Behavior).Assembly.GetName().Name;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (asm.IsDynamic || IsProjectScriptAssembly(asm)) continue;
+                if (asm == typeof(Behavior).Assembly) { candidates.Add(asm); continue; }
+                try
+                {
+                    if (asm.GetReferencedAssemblies().Any(r => string.Equals(r.Name, coreName, StringComparison.OrdinalIgnoreCase)
+                                                               || string.Equals(r.Name, "Game_Engine", StringComparison.OrdinalIgnoreCase)))
+                        candidates.Add(asm);
+                }
+                catch { }
+            }
+            if (!ProjectTrust.IsRestricted && ScriptTypeReload.LatestEditorScripts != null)
+                candidates.Add(ScriptTypeReload.LatestEditorScripts);
+            candidates.AddRange(ScriptTypeReload.PlayerScriptAssemblies);
+
+            var key = string.Join("|", candidates.Select(a => a.FullName));
+            lock (s_movedLock)
+            {
+                if (s_movedTypes == null || s_movedTypesKey != key)
+                {
+                    var map = new Dictionary<string, Type>(StringComparer.Ordinal);
+                    foreach (var asm in candidates)
+                    {
+                        Type?[] types;
+                        try { types = asm.GetTypes(); }
+                        catch (ReflectionTypeLoadException rtle) { types = rtle.Types; }
+                        catch { continue; }
+                        foreach (var type in types)
+                        {
+                            if (type == null) continue;
+                            foreach (var attr in type.GetCustomAttributes<MovedFromAttribute>(false))
+                                if (!string.IsNullOrWhiteSpace(attr.OldFullName))
+                                    map[attr.OldFullName.Trim()] = type;
+                        }
+                    }
+                    s_movedTypes = map;
+                    s_movedTypesKey = key;
+                }
+                return s_movedTypes.TryGetValue(oldFullName, out var hit) ? hit : null;
+            }
+        }
+
+        static readonly HashSet<string> s_warnedMissingTypes = new(StringComparer.Ordinal);
+        static readonly HashSet<string> s_warnedUnknownKeys = new(StringComparer.Ordinal);
+
+        static MissingBehavior AddMissingPlaceholder(GameObject go, BehaviorDTO dto, string reason)
+        {
+            var placeholder = new MissingBehavior(dto, reason);
+            placeholder.SetEnabledSilent(false);
+            go.AddBehaviorForDeserialization(placeholder);
+            bool first;
+            lock (s_warnedMissingTypes) first = s_warnedMissingTypes.Add(dto.Type ?? "");
+            if (first)
+                Log.Warning($"[SceneSerialization] Missing script '{placeholder.MissingTypeDisplayName}' on '{go.Name}' ({reason}). "
+                            + "Kept as a placeholder: its data is preserved on save and it is restored when the type is available again.");
+            return placeholder;
+        }
+
+        /// <summary>
+        /// Replace every <see cref="MissingBehavior"/> under <paramref name="roots"/> whose type now resolves
+        /// (e.g. after a script compile) with the real component, at the same position. Returns how many came back.
+        /// </summary>
+        public static int RebindMissingBehaviors(IEnumerable<GameObject> roots)
+        {
+            if (roots == null) return 0;
+            int restoredCount = 0;
+            var stack = new Stack<GameObject>();
+            foreach (var r in roots.ToList())
+                if (r != null) stack.Push(r);
+
+            while (stack.Count > 0)
+            {
+                var go = stack.Pop();
+                foreach (var c in go.Children) stack.Push(c);
+
+                for (int i = 0; i < go.Behaviors.Count; i++)
+                {
+                    if (go.Behaviors[i] is not MissingBehavior missing) continue;
+                    var type = ResolveType(missing.MissingTypeName);
+                    if (type == null || !typeof(Behavior).IsAssignableFrom(type) || typeof(Component.Transform).IsAssignableFrom(type))
+                        continue;
+
+                    go.RemoveBehavior(missing);
+                    var restored = RestoreBehavior(go, missing.OriginalDto);
+                    if (restored == null)
+                    {
+                        go.Behaviors.Insert(i, missing);
+                        missing.gameObject = go;
+                        continue;
+                    }
+                    int at = go.Behaviors.IndexOf(restored);
+                    if (at >= 0 && at != i) go.Behaviors.Move(at, i);
+                    if (restored is not MissingBehavior)
+                    {
+                        restoredCount++;
+                        if (go.PrefabOverrides.Count > 0) Prefab.ApplyOverrides(go);
+                    }
+                }
+            }
+
+            if (restoredCount > 0)
+            {
+                lock (s_warnedMissingTypes) s_warnedMissingTypes.Clear();
+                Log.Info($"[SceneSerialization] Restored {restoredCount} component(s) whose scripts were missing.");
+                SceneService.NotifyChanged();
+            }
+            return restoredCount;
+        }
+
+        static Behavior? RestoreBehavior(GameObject go, BehaviorDTO dto)
+        {
+            if (string.IsNullOrWhiteSpace(dto.Type)) return null;
 
             var type = ResolveType(dto.Type);
-            if (type == null) return;
-            if (!typeof(Behavior).IsAssignableFrom(type)) return;
-            if (typeof(Component.Transform).IsAssignableFrom(type)) return;
+            if (type == null)
+                return AddMissingPlaceholder(go, dto, ProjectTrust.IsRestricted ? "Restricted Mode: project scripts are not loaded" : "type not found");
+            if (!typeof(Behavior).IsAssignableFrom(type))
+                return AddMissingPlaceholder(go, dto, $"'{type.FullName}' is no longer a component");
+            if (typeof(Component.Transform).IsAssignableFrom(type)) return null;
 
             Behavior instance = null;
+            string? createError = null;
             try { instance = Activator.CreateInstance(type) as Behavior; }
             catch (Exception ex)
             {
-                Log.Warning($"[SceneSerialization] Failed to instantiate behavior '{type.FullName}' on '{go.Name}': {ex.Message}");
+                createError = (ex as TargetInvocationException)?.InnerException?.Message ?? ex.Message;
+                Log.Warning($"[SceneSerialization] Failed to instantiate behavior '{type.FullName}' on '{go.Name}': {createError}");
             }
-            if (instance == null) return;
+            if (instance == null)
+                return AddMissingPlaceholder(go, dto, "constructor failed" + (createError != null ? ": " + createError : ""));
 
             // Do not use AddBehavior(): it calls OnEnable() before persisted properties exist.
             go.AddBehaviorForDeserialization(instance);
 
             // ---------- Apply persisted [Persist] properties ----------
             // OrdinalIgnoreCase: JSON may use different casing for keys than C# property names.
-            var props = GetPersistableProps(type).ToDictionary(p => p.Name, p => p, StringComparer.OrdinalIgnoreCase);
+            var persistable = GetPersistableProps(type).ToList();
+            var props = persistable.ToDictionary(p => p.Name, p => p, StringComparer.OrdinalIgnoreCase);
+            var formerNames = new Dictionary<string, PropertyInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in persistable)
+                foreach (var a in p.GetCustomAttributes<FormerlySerializedAsAttribute>(true))
+                    if (!string.IsNullOrWhiteSpace(a.OldName) && !props.ContainsKey(a.OldName))
+                        formerNames.TryAdd(a.OldName, p);
             if (dto.Properties != null)
             {
                 foreach (var kv in dto.Properties)
                 {
-                    if (!props.TryGetValue(kv.Key, out var pi)) continue;
+                    if (!props.TryGetValue(kv.Key, out var pi))
+                    {
+                        if (!formerNames.TryGetValue(kv.Key, out pi))
+                        {
+                            NoteUnknownKey(type, kv.Key);
+                            continue;
+                        }
+                        if (dto.Properties.Keys.Any(k => string.Equals(k, pi.Name, StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                    }
                     try
                     {
                         var converted = ConvertPersisted(kv.Value, pi.PropertyType);
@@ -492,9 +712,11 @@ namespace Game_Engine.Core
                             pi.SetValue(instance, converted);
                         if (converted is Events.EngineEvent ev) ev.Owner = go;
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // ignore a single bad property to keep the rest loading
+                        // A single bad property must not stop the rest from loading.
+                        WarnOnce("bad|" + type.FullName + "." + pi.Name,
+                            $"[SceneSerialization] Could not restore '{type.Name}.{pi.Name}' (first seen on '{go.Name}'): {ex.Message}");
                     }
                 }
             }
@@ -694,15 +916,36 @@ namespace Game_Engine.Core
             // Single OnEnable for enabled components (skipped during AddBehaviorForDeserialization).
             if (instance.Enabled)
             {
-                try { instance.OnEnable(); }
+                try { instance.__RefreshEnableState(); }
                 catch (Exception ex)
                 {
                     Log.Warning($"[SceneSerialization] OnEnable failed for '{type.Name}' on '{go.Name}': {ex.Message}");
                 }
             }
+            return instance;
         }
 
+        /// <summary>
+        /// A saved key that no [Persist] property (or [FormerlySerializedAs] name) claims. Read through the
+        /// raw DTO by the texture/model post-passes when it ends in "Path" or is ModelPartIndex.
+        /// </summary>
+        static void NoteUnknownKey(Type type, string key)
+        {
+            if (key.EndsWith("Path", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, "ModelPartIndex", StringComparison.OrdinalIgnoreCase)
+                || key is "gameObject" or "Parent" or "Children" or "Transform")
+                return;
+            WarnOnce("key|" + type.FullName + "." + key,
+                $"[SceneSerialization] Saved field '{key}' has no matching [Persist] property on '{type.Name}'; its value is ignored "
+                + "and will be dropped on the next save. If it was renamed, add [FormerlySerializedAs(\"" + key + "\")] to the new property.");
+        }
 
+        static void WarnOnce(string key, string message)
+        {
+            bool first;
+            lock (s_warnedUnknownKeys) first = s_warnedUnknownKeys.Add(key);
+            if (first) Log.Warning(message);
+        }
 
 
 

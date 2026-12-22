@@ -105,7 +105,8 @@ public static class ComponentCatalog
             .SelectMany(LoadableTypes)
             .Where(t => t is { IsClass: true, IsAbstract: false }
                         && typeof(Behavior).IsAssignableFrom(t)
-                        && t != typeof(CoreTransform))
+                        && t != typeof(CoreTransform)
+                        && t != typeof(MissingBehavior))
             .Cast<Type>()
             .ToList();
         _builtInFingerprint = fingerprint;

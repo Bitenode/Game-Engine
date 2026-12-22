@@ -18,6 +18,10 @@ public sealed class ReflectionProbe : Behavior
         public bool NeedsCapture { get; set; } = true;
         public bool HasCaptured { get; set; }
         public int FrameCounter { get; set; }
+        /// <summary>Cubemap storage is RGBA16F.</summary>
+        public bool IsHdr { get; set; }
+        /// <summary>RGBA16F cubemap faces were not framebuffer-complete on this context; stay on RGBA8.</summary>
+        public bool HdrUnsupported { get; set; }
     }
 
     public static readonly List<ReflectionProbe> ActiveProbes = new(4);
@@ -35,6 +39,20 @@ public sealed class ReflectionProbe : Behavior
 
     /// <summary>When Baked, capture once when scene loads; Realtime refreshes periodically.</summary>
     [Persist] public int RealtimeRefreshFrames { get; set; } = 60;
+
+    /// <summary>World-axis-aligned influence / projection box size, centered on the probe plus <see cref="BoxOffset"/>.</summary>
+    [Persist] public SN.Vector3 BoxSize { get; set; } = new(20f, 20f, 20f);
+
+    [Persist] public SN.Vector3 BoxOffset { get; set; } = SN.Vector3.Zero;
+
+    /// <summary>Parallax-correct reflections against the box (rooms / interiors). Only applies to pixels inside the box.</summary>
+    [Persist] public bool BoxProjection { get; set; }
+
+    /// <summary>Distance outside the box over which this probe fades out when blending with a second probe.</summary>
+    [Persist] public float BlendDistance { get; set; } = 2f;
+
+    /// <summary>Capture into an RGBA16F cubemap (linear HDR); falls back to RGBA8 where float targets are unsupported.</summary>
+    [Persist] public bool Hdr { get; set; } = true;
 
     /// <summary>First allocated GPU cubemap across active GL contexts (for Inspector display).</summary>
     [HideInInspector]
@@ -129,13 +147,56 @@ public sealed class ReflectionProbe : Behavior
     {
         var state = _gpuStates.GetOrCreateValue(gl);
         int size = System.Math.Clamp(Resolution, 16, 512);
-        if (state.Cubemap != null && state.Cubemap.Width == size) return state;
+        bool hdr = Hdr && !state.HdrUnsupported;
+        if (state.Cubemap != null && state.Cubemap.Width == size && state.IsHdr == hdr) return state;
         state.Cubemap?.Dispose();
         state.Cubemap = new GPUTexture(gl);
-        state.Cubemap.CreateCubemapRgba8(size);
+        if (hdr) state.Cubemap.CreateCubemapRgba16f(size);
+        else state.Cubemap.CreateCubemapRgba8(size);
+        state.IsHdr = hdr;
         state.NeedsCapture = true;
         state.HasCaptured = false;
         return state;
+    }
+
+    /// <summary>Called when an RGBA16F cubemap cannot be rendered to on <paramref name="gl"/>: reallocate as RGBA8.</summary>
+    public ProbeGpuState FallBackToLdr(GL gl)
+    {
+        var state = _gpuStates.GetOrCreateValue(gl);
+        state.HdrUnsupported = true;
+        return EnsureGpuResources(gl);
+    }
+
+    /// <summary>World-space box and capture position.</summary>
+    public void GetWorldBox(out SN.Vector3 boxMin, out SN.Vector3 boxMax, out SN.Vector3 probePos)
+    {
+        var worldMat = gameObject != null ? SceneGraphUtil.AccumulateWorld(gameObject) : SN.Matrix4x4.Identity;
+        probePos = new SN.Vector3(worldMat.M41, worldMat.M42, worldMat.M43);
+        var half = SN.Vector3.Abs(BoxSize) * 0.5f;
+        var center = probePos + BoxOffset;
+        boxMin = center - half;
+        boxMax = center + half;
+    }
+
+    /// <summary>1 inside the box, fading linearly to 0 at <paramref name="blendDistance"/> outside (mirrors <c>EnvInfluence</c> in GLSL).</summary>
+    public static float Influence(SN.Vector3 p, SN.Vector3 boxMin, SN.Vector3 boxMax, float blendDistance)
+    {
+        var outside = SN.Vector3.Max(SN.Vector3.Max(boxMin - p, p - boxMax), SN.Vector3.Zero);
+        float d = System.MathF.Max(outside.X, System.MathF.Max(outside.Y, outside.Z));
+        return 1f - System.Math.Clamp(d / System.MathF.Max(blendDistance, 0.001f), 0f, 1f);
+    }
+
+    /// <summary>Weight of the second probe when blending two (mirrors <c>SampleReflectionProbes</c> in GLSL).</summary>
+    public static float BlendWeight(float influence0, float influence1)
+        => influence1 / System.MathF.Max(influence0 + influence1, 1e-4f);
+
+    /// <summary>Selection score: boxes containing <paramref name="p"/> win, then nearer / stronger probes.</summary>
+    public static float SelectionScore(float intensity, SN.Vector3 p, SN.Vector3 boxMin, SN.Vector3 boxMax, SN.Vector3 probePos)
+    {
+        var outside = SN.Vector3.Max(SN.Vector3.Max(boxMin - p, p - boxMax), SN.Vector3.Zero);
+        float boxD2 = outside.LengthSquared();
+        float centerD2 = SN.Vector3.DistanceSquared(p, probePos);
+        return intensity / (1f + boxD2 * 0.05f + centerD2 * 0.002f);
     }
 
     public bool ShouldRefreshRealtime(GL gl)
@@ -149,23 +210,34 @@ public sealed class ReflectionProbe : Behavior
         return true;
     }
 
-    /// <summary>Pick strongest captured probe near the camera for <paramref name="gl"/> (world-space distance falloff).</summary>
+    /// <summary>Pick strongest captured probe near the camera for <paramref name="gl"/> (box containment, then distance falloff).</summary>
     public static ReflectionProbe? GetBestForPosition(SN.Vector3 worldCam, GL gl)
+        => GetBestTwoForPosition(worldCam, gl, out _);
+
+    /// <summary>Best and second-best captured probes for <paramref name="worldCam"/> on <paramref name="gl"/>.</summary>
+    public static ReflectionProbe? GetBestTwoForPosition(SN.Vector3 worldCam, GL gl, out ReflectionProbe? second)
     {
         ReflectionProbe? best = null;
-        float bestScore = -1f;
+        second = null;
+        float bestScore = -1f, secondScore = -1f;
         foreach (var p in ActiveProbes)
         {
             if (p is not { IsActiveAndEnabled: true, gameObject: not null }) continue;
             if (!p._gpuStates.TryGetValue(gl, out var state) || state.Cubemap == null || !state.HasCaptured) continue;
-            var worldMat = SceneGraphUtil.AccumulateWorld(p.gameObject);
-            var c = new SN.Vector3(worldMat.M41, worldMat.M42, worldMat.M43);
-            float d2 = SN.Vector3.DistanceSquared(worldCam, c);
-            float score = p.Intensity / (1f + d2 * 0.002f);
+            if (p.Intensity <= 0.001f) continue;
+            p.GetWorldBox(out var bmin, out var bmax, out var pos);
+            float score = SelectionScore(p.Intensity, worldCam, bmin, bmax, pos);
             if (score > bestScore)
             {
+                second = best;
+                secondScore = bestScore;
                 bestScore = score;
                 best = p;
+            }
+            else if (score > secondScore)
+            {
+                secondScore = score;
+                second = p;
             }
         }
         return best;

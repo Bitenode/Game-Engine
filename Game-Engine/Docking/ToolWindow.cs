@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 
 namespace Game_Engine.Docking;
@@ -7,6 +8,10 @@ public sealed class ToolWindow : Window
 {
     private readonly Action _onUserClose;
     private bool _suppress;
+    private bool _closeApproved;
+
+    /// <summary>Asked before a user close; returning false keeps the window open.</summary>
+    public Func<Task<bool>>? CanUserClose { get; set; }
 
     public ToolWindow(string title, Control content, Action onUserClose)
     {
@@ -14,6 +19,19 @@ public sealed class ToolWindow : Window
         Content = content;
         _onUserClose = onUserClose;
         Width = 600; Height = 400;
+
+        Closing += async (_, e) =>
+        {
+            if (_suppress || _closeApproved || CanUserClose == null) return;
+            // The main window already asked about every panel before shutting down.
+            if (e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown
+                or WindowCloseReason.OwnerWindowClosing)
+                return;
+            e.Cancel = true;
+            if (!await CanUserClose()) return;
+            _closeApproved = true;
+            Close();
+        };
 
         Closed += (_, __) =>
         {

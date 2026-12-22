@@ -52,23 +52,80 @@ namespace Game_Engine.Core.Component
         [Persist] public float Lifetime { get; set; } = 0f;       // 0 = infinite
         [Persist] public float FadeOutTime { get; set; } = 1f;    // fade out over last N seconds
 
+        /// <summary>
+        /// Project onto the scene depth inside a Width×Height×Depth box (alpha blended; opacity, lifetime and
+        /// angle fade apply per pixel). Off, or where the view target has no depth texture, the flat quad is drawn.
+        /// </summary>
+        [Persist] public bool Projected
+        {
+            get => _projected;
+            set { if (_projected != value) { _projected = value; SyncRendererFlags(); } }
+        }
+        private bool _projected = true;
+
         // ── Runtime ──
         private float _age;
         private bool _meshBuilt;
         private string? _loadedTexPath;   // track which texture we loaded
 
+        /// <summary>Decal texture shared through the path cache (null = solid color).</summary>
+        public Texture2D? LoadedTexture { get; private set; }
+
         /// <summary>Current opacity including fade-out.</summary>
-        public float EffectiveOpacity
+        public float EffectiveOpacity => ComputeOpacity(Opacity, Lifetime, _age, FadeOutTime);
+
+        /// <summary>Opacity after the lifetime fade-out (<paramref name="lifetime"/> &lt;= 0 = infinite).</summary>
+        public static float ComputeOpacity(float opacity, float lifetime, float age, float fadeOutTime)
         {
-            get
-            {
-                if (Lifetime <= 0f) return Opacity;
-                float remaining = Lifetime - _age;
-                if (remaining <= 0f) return 0f;
-                if (remaining < FadeOutTime)
-                    return Opacity * (remaining / FadeOutTime);
-                return Opacity;
-            }
+            if (lifetime <= 0f) return opacity;
+            float remaining = lifetime - age;
+            if (remaining <= 0f) return 0f;
+            if (fadeOutTime > 0f && remaining < fadeOutTime)
+                return opacity * (remaining / fadeOutTime);
+            return opacity;
+        }
+
+        /// <summary>
+        /// Opacity multiplier for a surface whose normal makes cosine <paramref name="facing"/> with the projection
+        /// axis: 1 within <paramref name="angleFadeDeg"/>, then linear to 0 at 90° (mirrors <c>Decal.frag.glsl</c>).
+        /// </summary>
+        public static float AngleFadeFactor(float facing, float angleFadeDeg)
+        {
+            if (angleFadeDeg <= 0.01f) return 1f;
+            float limit = MathF.Cos(Math.Clamp(angleFadeDeg, 0f, 90f) * MathF.PI / 180f);
+            facing = Math.Clamp(MathF.Abs(facing), 0f, 1f);
+            if (limit <= 1e-4f || facing >= limit) return 1f;
+            return facing / limit;
+        }
+
+        /// <summary>
+        /// Box (unit cube → world) for the projected pass, the UV axis (0 = local XY / project along Z,
+        /// 1 = local XZ / project along Y) and the world projection axis.
+        /// </summary>
+        public bool TryGetProjector(out SN.Matrix4x4 boxToWorld, out int projAxis, out SN.Vector3 worldAxis)
+        {
+            boxToWorld = SN.Matrix4x4.Identity;
+            projAxis = Projection == DecalProjection.Forward ? 0 : 1;
+            worldAxis = SN.Vector3.UnitZ;
+            if (gameObject == null) return false;
+            float depth = MathF.Max(Depth, 0.01f);
+            var size = projAxis == 0
+                ? new SN.Vector3(Width, Height, depth)
+                : new SN.Vector3(Width, depth, Height);
+            if (MathF.Abs(size.X) < 1e-5f || MathF.Abs(size.Y) < 1e-5f || MathF.Abs(size.Z) < 1e-5f) return false;
+            var world = SceneGraphUtil.AccumulateWorld(gameObject);
+            boxToWorld = SN.Matrix4x4.CreateScale(size) * world;
+            var axis = SN.Vector3.TransformNormal(projAxis == 0 ? SN.Vector3.UnitZ : SN.Vector3.UnitY, world);
+            if (axis.LengthSquared() < 1e-12f) return false;
+            worldAxis = SN.Vector3.Normalize(axis);
+            return true;
+        }
+
+        void SyncRendererFlags()
+        {
+            if (gameObject == null) return;
+            var mr = GetComponent<MeshRenderer>();
+            if (mr != null) mr.DrawnByDecalPass = _projected;
         }
 
         // ── Registry ──
@@ -119,6 +176,7 @@ namespace Game_Engine.Core.Component
         {
             _meshBuilt = false;
             _loadedTexPath = null;   // force texture reload
+            ClearTextureCache();
             BuildDecalMesh();
             ApplyDecalMaterial();
             SceneService.NotifyChanged();
@@ -260,65 +318,29 @@ namespace Game_Engine.Core.Component
                 BaseColor = Avalonia.Media.Color.FromArgb(255, 255, 255, 255)
             };
 
-            // Load the decal texture if a path is set
-            if (!string.IsNullOrWhiteSpace(TexturePath))
+            LoadedTexture = GetCachedTexture(TexturePath);
+            if (LoadedTexture != null)
             {
-                try
+                mat.Textures.Add(new RuntimeTexSlot
                 {
-                    string? absPath = ResolveTexturePath(TexturePath);
-                    if (absPath != null && System.IO.File.Exists(absPath))
-                    {
-                        var tex = Texture2D.FromFile(absPath);
-                        if (tex != null)
-                        {
-                            mat.Textures.Add(new RuntimeTexSlot
-                            {
-                                Texture = tex,
-                                Usage = "Albedo",
-                                SourcePath = TexturePath
-                            });
-                        }
-                    }
-                }
-                catch (Exception ex) { Log.Warning($"[Decal] Failed to load texture: {ex.Message}"); }
+                    Texture = LoadedTexture,
+                    Usage = "Albedo",
+                    SourcePath = TexturePath
+                });
             }
 
             mr.Material = mat;
             mr.DoubleSided = true;
+            mr.CastShadows = false;
+            mr.DrawnByDecalPass = _projected;
             ApplyDecalAppearance();
         }
 
-        /// <summary>Resolve a texture path the same way other importers do.</summary>
-        static string? ResolveTexturePath(string path)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return null;
-            if (System.IO.Path.IsPathRooted(path) && System.IO.File.Exists(path)) return path;
+        /// <summary>Shared texture for <paramref name="path"/> (see <see cref="TexturePathCache"/>).</summary>
+        public static Texture2D? GetCachedTexture(string? path) => TexturePathCache.Get(path);
 
-            var root = ProjectService.Current?.RootPath;
-            if (!string.IsNullOrEmpty(root))
-            {
-                var candidate = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, path));
-                if (System.IO.File.Exists(candidate)) return candidate;
-
-                candidate = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, "Assets", path));
-                if (System.IO.File.Exists(candidate)) return candidate;
-
-                // Search Assets by filename
-                var assetsDir = System.IO.Path.Combine(root, "Assets");
-                if (System.IO.Directory.Exists(assetsDir))
-                {
-                    try
-                    {
-                        var found = System.IO.Directory.GetFiles(assetsDir, System.IO.Path.GetFileName(path), System.IO.SearchOption.AllDirectories);
-                        if (found.Length > 0) return found[0];
-                    }
-                    catch { }
-                }
-            }
-
-            if (System.IO.File.Exists(path)) return System.IO.Path.GetFullPath(path);
-            return null;
-        }
+        /// <summary>Drop cached textures (e.g. after re-importing an image).</summary>
+        public static void ClearTextureCache() => TexturePathCache.Clear();
 
         /// <summary>
         /// Spawn a decal at a hit point facing the given normal.

@@ -39,7 +39,7 @@ Github Engine/
 
 ### Android, MSIX / Store, and Xbox from Build Settings
 
-- **Asset packing** — `Data/Assets.dll` includes **only files referenced by the scenes in the build list** (plus material textures and common model sidecars), not the entire project `Assets/` folder. A Main Menu–only build therefore stays small; unused GB of models/textures are left out. The player caches extracted assets across launches.
+- **Asset packing** — a build includes **only files referenced by the scenes in the build list** (plus material textures and common model sidecars), not the entire project `Assets/` folder. A Main Menu–only build therefore stays small; unused GB of models/textures are left out. Windows, macOS and Linux builds copy them as loose files to `Data/Assets` (a rebuild skips unchanged files and removes ones no longer used), so the player reads them in place and starts immediately. Android and Xbox GDK pack them into `Data/Assets.dll`, which the player unpacks once into a cache (progress shows in the window title).
 - **Dedicated server** — Build Settings **Player Settings → Dedicated Server / Headless** writes `RunDedicatedServer.bat` / `.sh` next to the published player. Those scripts launch `Engine.Player --dedicated` (existing dedicated CLI).
 - **Android** — OpenAL playback needs a native OpenAL library (`libopenal.so`). If the device cannot open an OpenAL device, the player logs an error instead of failing silently. Clip decode on Android is 16-bit PCM WAV; other formats log an error. Build Settings runs `dotnet publish` on `Engine.Player.Android` with `-f net9.0-android35.0`. The Android host currently pins **Avalonia 11.3.11** (desktop/editor use **Avalonia 12** on .NET 9); **Avalonia.Android 12.x requires .NET 10** (`net10.0-android36.0`) — upgrade the Android TFM and packages after installing the .NET 10 SDK. Game `Data` is zipped and passed as **`Data.zip`** in the APK **assets**; the player extracts it on first launch (see `Engine.Player.Android` and player `Program.cs` for asset loading). Install the [.NET Android workload](https://learn.microsoft.com/dotnet/mobile/get-started) (`dotnet workload install android`). Release APK signing: set keystore properties as in [Avalonia Android deployment](https://docs.avaloniaui.net/docs/deployment/android).
 - **Windows MSIX / Microsoft Store** — The `Engine.Player` project includes **`Properties/Package.appxmanifest`** for packaged desktop identity. Publishing with **`net9.0-windows10.0.19041.0`** produces a layout suitable for **MSIX** / Store tooling (Visual Studio “Packaging” or `dotnet publish` with Windows App SDK / Windows packaging projects). The editor build panel should use the same output folder conventions as the CLI (`publish/` under the player project, plus copied `Data/`). Replace placeholder `Assets/` tiles and set a valid package **identity** publisher before Store submission.
@@ -83,7 +83,7 @@ Full click path + log grab: [`Engine.Player.XboxUwp/README.md`](../../Engine.Pla
 
 **3D on console:** the host creates an ANGLE ES 3 context on a `SwapChainPanel`. Ship **release** ANGLE (`libEGL.dll` / `libGLESv2.dll` from `vcpkg install angle:x64-uwp-rel` with a release overlay triplet—see the Xbox UWP README) plus release `z.dll` and the MSVC UWP CRT DLLs in `native/x64`. With App type **Game** you get full GPU / ~5 GB. The first screen prints `GL_VERSION` and `GL_RENDERER`. 3D play continues only when that string is OpenGL ES 3.0 on a hardware Direct3D11 renderer.
 
-Assets are staged loose under `Data/Assets` (not a zip) by `Core/Editor/XboxContentStager.cs`. Build-time `.dds` sidecars are BC1/BC3 only and are made for material textures. Audio is WAV/MP3 via AudioGraph. Pads use `Windows.Gaming.Input`. Ogg is not decoded on the console.
+Assets are staged loose under `Data/Assets` (not a zip) by `Core/Editor/XboxContentStager.cs`. Build-time `.dds` sidecars are BC1/BC3 only and are made for material textures. Audio is WAV/MP3 via AudioGraph. Pads use `Windows.Gaming.Input`. Ogg is decoded with NVorbis to a temporary WAV before AudioGraph plays it.
 
 The player writes `LocalState\player.log` (engine log, failed asset and script loads, scene load times, and `FrameProfile` timing summaries). After Deploy + Game type: launch once until `FrameProfile` lines appear, then download via Device Portal → File explorer → package `LocalState\player.log` (PC sideload: `%LOCALAPPDATA%\Packages\<family>\LocalState\player.log`). Linked shader binaries are cached in `LocalCache\Shaders` (keys include the ANGLE DLL stamp); only the first launch after a shader or ANGLE swap pays the full compile.
 
@@ -116,7 +116,46 @@ Retail certification still needs ID@Xbox (or managed partner) credentials; the r
 
 It also reads the **project's player scripts**. A string literal that names a file or folder under `Assets/` is packed, including the joined literals of a `Path.Combine(root, "Assets", "Game", "Data", "Items.json")` and a bare file name such as `"Items.json"`. This is how data a script loads by path (item catalogs, icon folders, audio folders) reaches the build. A path assembled from variables at run time cannot be detected; name its folder in a literal.
 
-A scene path that is absolute and outside the project is reported in the collector result: Xbox builds copy that file to `Data/Assets/_external` and rewrite the staged scene. At run time, `Core/AssetPathRemap.cs` maps an absolute path that does not exist to the same file under the player's Assets folder.
+A scene path that is absolute and outside the project is reported in the collector result. Every target (desktop, Android, Xbox UWP and GDK) packs that file at `_external/...` (inside `Assets.dll`, or `Data/Assets/_external` for Xbox) and rewrites the staged scene to name it (`Core/Editor/BuildContentStager.StageScenes`). At run time, `Core/AssetPathRemap.cs` maps an absolute path that does not exist to the same file under the player's Assets folder. Document-like files a script or data file names are followed too: `.json`, `.txt`, `.csv`, `.xml`, `.yaml`/`.yml`, `.ini`, `.cfg`, `.md`, `.tsv` and `.dat` (`BuildAssetCollector.FollowedDocumentExtensions`).
+
+### Build validation
+
+Every build starts with `ProjectValidator.ValidateForBuild`, before anything is written. It checks:
+
+- **Errors:** an empty scene list; two build scenes with the same file name (the player loads scenes by file name, so they cannot be told apart); a scene that is missing, does not parse, or was saved by a newer engine; a component type that does not exist or lives in an editor-only namespace; a project open in Restricted Mode.
+- **Warnings:** files referenced by the scenes or scripts that could not be found (they are not in the build), and extension diagnostics.
+
+Every issue is written to the Console. With **Fail build on validation errors** ticked (the default), a build with errors stops and shows a window listing them. Unticked, the build continues and the list opens in a non-modal window.
+
+### Build steps (desktop)
+
+1. Remove what the previous build left in `Data/` (scenes, project settings, `GameScripts.dll`, `Assets.dll`, cooked data, `build.json`), so a scene or script removed from the project no longer ships.
+2. Compile `GameScripts.dll` (editor-only scripts are excluded; see 06_Scripting_And_Extensibility).
+3. `dotnet publish` Engine.Player with the product metadata (below).
+4. **Player API check:** the scripts are compiled once more against the published `Engine.Player.dll`. A script that uses editor-only engine API fails the build here instead of failing to load in the game. Android and Xbox check against a locally built Engine.Player if one exists; a failure there is only a warning, because that DLL may be out of date.
+5. Copy the assets to `Data/Assets` (desktop) or pack `Assets.dll` (Android, GDK): project files, external files and cooked textures.
+6. Stage scenes (paths rewritten), input bindings and project settings; cook meshes.
+7. Write `build.json`, including SHA-256 `hashes` of `GameScripts.dll` and `Assets.dll`.
+8. Rename the executable and (optionally) sign it.
+
+### Asset cooking
+
+**Pre-import meshes and compress textures** (on by default):
+
+- **Meshes:** each model in the build is imported in the editor and written in the mesh cache format to `Data/Cooked/Meshes/*.gemc`, with `Data/Cooked/manifest.json` keyed by project-relative path. The manifest records the source file's SHA-256 hash, size and import flags. The player loads a cooked mesh only when the source in the build still has the same size and flags, otherwise it imports the raw file. A newer manifest version is ignored. All targets.
+- **Textures:** material textures larger than 512 px get a BC-compressed sidecar `.dds` (BC1/BC3, BC5 for normal maps detected by name; no BC7 so feature-level-10 GPUs work). It ships next to the image, and the renderer's existing sidecar lookup uses it. On desktop, a material-only image that has a `.dds` ships **only** the `.dds` (its `.import.json` is renamed to match); the player resolves the missing image to the `.dds` (`AssetPathRemap.AllowCookedTextureFallback`) and decodes it for CPU-side use. Images also used by terrain, UI, sky or scenes directly keep their source. The compressed files are cached in `<project>/Library/Cooked/Textures`. Desktop and GDK; Android keeps the source images, and Xbox UWP compresses during staging as before.
+- **Navmesh baking** is not part of the build: the runtime has no API to load a baked navmesh.
+
+### Product metadata, icon, executable name, signing
+
+- `Version`, `Product` and `Company` from Player Settings go into the executable's file properties (`-p:Version`, `FileVersion`, `AssemblyVersion` use the first three numeric parts of the version; `InformationalVersion` keeps the full text).
+- **Icon:** a `.ico` path (relative to the project or absolute) is passed as `ApplicationIcon` on Windows. Anything else is a warning and the default icon is used.
+- **Executable name:** after publishing, `Engine.Player.exe` is renamed to the product name (letters, digits, `-`, `_`, `.`). The managed assembly stays `Engine.Player.dll`; the .NET app host finds it by the name embedded at build time, and resource names stay stable. Build and Run and the dedicated-server launchers use the renamed file.
+- **Code signing (optional):** put a `.pfx` path or a certificate SHA-1 thumbprint in **Signing certificate**. The `.pfx` password comes from the `GE_SIGN_PASSWORD` environment variable (it is never saved in `ProjectSettings/build.json`). `signtool.exe` is found on `PATH` or in the Windows 10/11 SDK; files are signed with SHA-256 and an RFC 3161 timestamp. A signing failure is a build warning.
+
+### Integrity check
+
+`build.json` carries `hashes: { "GameScripts.dll": "<sha256>", "Assets.dll": "<sha256>" }`. Before the player extracts or loads anything, `PlayerBootstrap.VerifyIntegrity` recomputes them. A missing or modified file stops the game with a visible error ("The game files are damaged or were modified... Reinstall the game."). Builds without `hashes` (older engines) load as before. This detects corrupted or replaced files; it is not tamper-proofing, since `build.json` itself can be edited.
 
 ---
 
@@ -185,6 +224,8 @@ Both projects build under all configurations.
 | `SkiaSharp` | `4.151.1` | Image | 2D image decoding (PNG, JPG, BMP). Android player pins `3.119.2` |
 | `Microsoft.CodeAnalysis.CSharp` | `5.9.0` | Scripting | Roslyn C# compiler for runtime script compilation |
 | `NAudio` | `3.0.1` | Audio | Audio playback / decode backend |
+| `NVorbis` | `0.10.5` | Audio | Managed OGG Vorbis decoder (all players) |
+| `NLayer` | `3.1.0` | Audio | Managed MP3 decoder (non-Windows players, fallback on Windows) |
 | `System.Reactive` | `7.0.0` | Reactive | Observable-based event programming |
 | `AutoConstructor` | `5.6.0` | Codegen | Source generator for constructor boilerplate |
 
@@ -338,6 +379,8 @@ Same as the editor project **except**:
 | AssimpNet 4.1.0 | |
 | SkiaSharp 4.151.1 | |
 | NAudio 3.0.1 | |
+| NVorbis 0.10.5 | |
+| NLayer 3.1.0 | |
 | System.Reactive 7.0.0 | |
 | AutoConstructor 5.6.0 | |
 
@@ -355,6 +398,18 @@ Engine.Player.exe [path/to/build.json]
 3. If neither found, exits with an error message
 
 The `build.json` path is stored in `App.BuildJsonPath` and used to load the game project, scenes, and pre-compiled script assemblies.
+
+**Per-game data folder:** the player reads `company` and `product` from `build.json` and keeps its data in `%LOCALAPPDATA%\<Company>\<Product>\`: `Saves\`, `Logs\` (`player-*.log`, crash minidumps) and `ShaderCache\`. Saves from the old shared folder (`%LOCALAPPDATA%\GameEngine\Saves`) are copied once on first start.
+
+**Startup errors are visible:** a missing `build.json`, damaged game files, or an exception before the window opens shows a message box (and is written to the log). If OpenGL fails to initialise, or the first frame has not rendered after 10 seconds, the window shows an error panel with the log location instead of staying black.
+
+**Headless smoke mode** (CI and quick checks):
+
+```
+Engine.Player.exe --smoke [frames] [--smoke-strict] [path/to/build.json]
+```
+
+Loads `build.json` and the startup scene without a window or GPU, runs `frames` simulation ticks (default 120), prints `[Smoke] OK: ...` or `[Smoke] FAILED ...` and exits with code 0 or 1. It fails when `build.json` is missing, the startup scene does not load, or an exception is thrown; `--smoke-strict` also fails on any logged error. CI runs it against `Engine.Tests/Fixtures/SmokeBuild/Data/build.json`.
 
 ---
 

@@ -3,10 +3,14 @@ using System;
 using System.Collections.Generic;
 using Game_Engine.Core;
 using Game_Engine.Core.Physics;
+using SN = System.Numerics;
 
 namespace Game_Engine.Core.Component
 {
-    /// <summary>Axis-aligned 2D box on the XY plane. Used by <see cref="Physics.Physics2D"/>.</summary>
+    /// <summary>
+    /// 2D box on the XY plane. Follows the world Z rotation: at multiples of 90° it is an axis-aligned box,
+    /// otherwise an oriented box resolved with SAT. Used by <see cref="Physics.Physics2D"/>.
+    /// </summary>
     [ComponentCategory("2D")]
     public sealed class BoxCollider2D : Collider2D
     {
@@ -30,21 +34,35 @@ namespace Game_Engine.Core.Component
             base.OnDisable();
         }
 
-        public override void GetWorldAabbAt(float worldX, float worldY, out float minX, out float minY, out float maxX, out float maxY)
+        void HalfExtents(in Pose2D pose, out float hw, out float hh)
         {
-            var s = Transform?.Scale ?? new Vector3(1, 1, 1);
-            float hw = MathF.Max(0.001f, SizeX * 0.5f * MathF.Abs((float)s.X));
-            float hh = MathF.Max(0.001f, SizeY * 0.5f * MathF.Abs((float)s.Y));
-            float cx = worldX + OffsetX;
-            float cy = worldY + OffsetY;
-            minX = cx - hw; maxX = cx + hw;
-            minY = cy - hh; maxY = cy + hh;
+            hw = MathF.Max(0.001f, SizeX * 0.5f * pose.Scale.X);
+            hh = MathF.Max(0.001f, SizeY * 0.5f * pose.Scale.Y);
         }
 
-        internal override Shape2D GetShapeAt(float worldX, float worldY)
+        internal override Shape2D BuildShape(in Pose2D pose)
         {
-            GetWorldAabbAt(worldX, worldY, out float minX, out float minY, out float maxX, out float maxY);
-            return Shape2D.Box(minX, minY, maxX, maxY);
+            HalfExtents(pose, out float hw, out float hh);
+            var offset = new SN.Vector2(OffsetX, OffsetY);
+            if (pose.IsAxisAligned)
+            {
+                var c = pose.TransformPoint(offset);
+                if (MathF.Abs(pose.Cos) < 1e-4f) (hw, hh) = (hh, hw);
+                return Shape2D.Box(c.X - hw, c.Y - hh, c.X + hw, c.Y + hh);
+            }
+            Span<SN.Vector2> local = stackalloc SN.Vector2[4];
+            local[0] = offset + new SN.Vector2(-hw, -hh);
+            local[1] = offset + new SN.Vector2(hw, -hh);
+            local[2] = offset + new SN.Vector2(hw, hh);
+            local[3] = offset + new SN.Vector2(-hw, hh);
+            return Shape2D.Polygon(ToWorld(pose, local));
+        }
+
+        internal override float UnitInertia()
+        {
+            var pose = GetPose();
+            HalfExtents(pose, out float hw, out float hh);
+            return (hw * hw + hh * hh) / 3f + OffsetX * OffsetX + OffsetY * OffsetY;
         }
     }
 }

@@ -65,16 +65,21 @@ namespace Game_Engine.Views
             Canvas.DoubleTapped += (_, e) => Canvas.HandleDoubleTapped(e.GetPosition(Canvas));
             SmCanvas.Panel = this;
 
-            // Listen for selection changes (both scene hierarchy and scene service)
-            SelectionService.Changed += OnSceneChanged;
-            SceneService.Changed += () => Dispatcher.UIThread.Post(RefreshGameObjectDropdown);
-            SceneService.SceneReplaced += () => Dispatcher.UIThread.Post(() =>
+            AttachedToVisualTree += (_, _) =>
             {
-                _selectedGO = null;
-                _animator = null;
-                _clip = null;
-                _boneClip = null;
-            });
+                SelectionService.Changed -= OnSceneChanged;
+                SelectionService.Changed += OnSceneChanged;
+                SceneService.Changed -= OnSceneGraphChanged;
+                SceneService.Changed += OnSceneGraphChanged;
+                SceneService.SceneReplaced -= OnSceneReplaced;
+                SceneService.SceneReplaced += OnSceneReplaced;
+            };
+            DetachedFromVisualTree += (_, _) =>
+            {
+                SelectionService.Changed -= OnSceneChanged;
+                SceneService.Changed -= OnSceneGraphChanged;
+                SceneService.SceneReplaced -= OnSceneReplaced;
+            };
 
             // Preview timer (60 fps)
             _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
@@ -97,6 +102,16 @@ namespace Game_Engine.Views
         {
             Dispatcher.UIThread.Post(RefreshFromSelection);
         }
+
+        private void OnSceneGraphChanged() => Dispatcher.UIThread.Post(RefreshGameObjectDropdown);
+
+        private void OnSceneReplaced() => Dispatcher.UIThread.Post(() =>
+        {
+            _selectedGO = null;
+            _animator = null;
+            _clip = null;
+            _boneClip = null;
+        });
 
         public void RefreshFromSelection()
         {
@@ -711,12 +726,66 @@ namespace Game_Engine.Views
             // If recording and we have a clip, add keyframe
             if (_isRecording && _clip != null)
             {
-                // Ensure track exists
-                if (!_clip.Tracks.ContainsKey(path))
-                    _clip.SetKey(path, 0f, val);
-                _clip.SetKey(path, _playheadTime, val);
+                var clip = _clip;
+                EditClipWithUndo(clip, "Record Keyframe", () =>
+                {
+                    // Ensure track exists
+                    if (!clip.Tracks.ContainsKey(path))
+                        clip.SetKey(path, 0f, val);
+                    clip.SetKey(path, _playheadTime, val);
+                });
                 Canvas.InvalidateVisual();
             }
+        }
+
+        // ── Keyframe undo (snapshot of every track; clips are small) ──
+
+        internal static Dictionary<string, List<AnimKeyframe>> SnapshotTracks(AnimationClip clip)
+        {
+            var copy = new Dictionary<string, List<AnimKeyframe>>(clip.Tracks.Count);
+            foreach (var (path, keys) in clip.Tracks)
+                copy[path] = new List<AnimKeyframe>(keys);
+            return copy;
+        }
+
+        internal static void RestoreTracks(AnimationClip clip, Dictionary<string, List<AnimKeyframe>> snapshot)
+        {
+            clip.Tracks.Clear();
+            foreach (var (path, keys) in snapshot)
+                clip.Tracks[path] = new List<AnimKeyframe>(keys);
+        }
+
+        internal static bool TracksEqual(Dictionary<string, List<AnimKeyframe>> a, Dictionary<string, List<AnimKeyframe>> b)
+        {
+            if (a.Count != b.Count) return false;
+            foreach (var (path, keys) in a)
+            {
+                if (!b.TryGetValue(path, out var other) || other.Count != keys.Count) return false;
+                for (int i = 0; i < keys.Count; i++)
+                {
+                    var x = keys[i]; var y = other[i];
+                    if (x.Time != y.Time || x.Value != y.Value || x.Interpolation != y.Interpolation
+                        || x.InTangent != y.InTangent || x.OutTangent != y.OutTangent)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>Run a keyframe edit on <paramref name="clip"/> as one undo step.</summary>
+        internal void EditClipWithUndo(AnimationClip clip, string label, Action mutate)
+        {
+            var before = SnapshotTracks(clip);
+            mutate();
+            var after = SnapshotTracks(clip);
+            if (TracksEqual(before, after)) return;
+            void Apply(Dictionary<string, List<AnimKeyframe>> state)
+            {
+                RestoreTracks(clip, state);
+                RefreshTrackList();
+                Canvas.InvalidateVisual();
+            }
+            UndoService.RecordAction(label, () => Apply(before), () => Apply(after), executeNow: false);
         }
 
         private void OnTransformValueKeyDown(object? sender, KeyEventArgs e)
@@ -747,12 +816,16 @@ namespace Game_Engine.Views
             }
 
             // Read current transform values and add keyframes
-            foreach (var axis in new[] { "X", "Y", "Z" })
+            var keyClip = _clip;
+            EditClipWithUndo(keyClip, $"Key {groupPath}", () =>
             {
-                string fullPath = $"{groupPath}.{axis}";
-                float val = ReadTransformValue(fullPath);
-                _clip.SetKey(fullPath, _playheadTime, val);
-            }
+                foreach (var axis in new[] { "X", "Y", "Z" })
+                {
+                    string fullPath = $"{groupPath}.{axis}";
+                    float val = ReadTransformValue(fullPath);
+                    keyClip.SetKey(fullPath, _playheadTime, val);
+                }
+            });
 
             RefreshTrackList();
             Canvas.InvalidateVisual();
@@ -1417,7 +1490,8 @@ namespace Game_Engine.Views
             // If recording, add a keyframe
             if (_isRecording && _clip != null)
             {
-                _clip.SetKey(path, _playheadTime, val);
+                var clip = _clip;
+                EditClipWithUndo(clip, "Record Keyframe", () => clip.SetKey(path, _playheadTime, val));
                 Canvas.InvalidateVisual();
             }
         }
@@ -1502,15 +1576,17 @@ namespace Game_Engine.Views
             var owner = TopLevel.GetTopLevel(this) as Window;
             if (owner != null) await dialog.ShowDialog(owner);
 
-            foreach (var item in list.SelectedItems ?? Array.Empty<object>())
+            var trackClip = _clip;
+            var picked = (list.SelectedItems ?? Array.Empty<object>()).OfType<string>().ToList();
+            EditClipWithUndo(trackClip, "Add Track", () =>
             {
-                if (item is string propPath)
+                foreach (var propPath in picked)
                 {
                     // Add a default keyframe at t=0 with current value
                     float val = _animator?.ReadPropertyValue(propPath) ?? 0f;
-                    _clip.SetKey(propPath, 0f, val);
+                    trackClip.SetKey(propPath, 0f, val);
                 }
-            }
+            });
 
             RefreshTrackList();
             Canvas.InvalidateVisual();
@@ -1939,7 +2015,8 @@ namespace Game_Engine.Views
         public void RecordKeyframe(string path, float value)
         {
             if (!_isRecording || _clip == null) return;
-            _clip.SetKey(path, _playheadTime, value);
+            var clip = _clip;
+            EditClipWithUndo(clip, "Record Keyframe", () => clip.SetKey(path, _playheadTime, value));
             Canvas.InvalidateVisual();
         }
     }
@@ -1957,6 +2034,8 @@ namespace Game_Engine.Views
         private float _pixelsPerSecond = 150f;
         private int _dragKeyTrack = -1;
         private int _dragKeyIdx = -1;
+        private AnimationClip? _dragKeyClip;
+        private Dictionary<string, List<AnimKeyframe>>? _dragKeyBefore;
         private bool _draggingPlayhead;
         private Point _lastMouse;
 
@@ -2424,13 +2503,22 @@ namespace Game_Engine.Views
                             {
                                 _dragKeyTrack = i;
                                 _dragKeyIdx = k;
+                                _dragKeyClip = clip;
+                                _dragKeyBefore = AnimationPanel.SnapshotTracks(clip);
                                 InvalidateVisual();
                                 e.Handled = true;
 
                                 // Right-click to delete
                                 if (e.GetCurrentPoint(this).Properties.IsRightButtonPressed)
                                 {
-                                    clip.RemoveKey(tracks[i], keys[k].Time);
+                                    _dragKeyClip = null;
+                                    _dragKeyBefore = null;
+                                    var track = tracks[i];
+                                    float keyTime = keys[k].Time;
+                                    if (Panel != null)
+                                        Panel.EditClipWithUndo(clip, "Delete Keyframe", () => clip.RemoveKey(track, keyTime));
+                                    else
+                                        clip.RemoveKey(track, keyTime);
                                     _dragKeyTrack = -1;
                                     _dragKeyIdx = -1;
                                     Panel?.RefreshTrackList();
@@ -2507,6 +2595,16 @@ namespace Game_Engine.Views
             _draggingPlayhead = false;
             _dragKeyTrack = -1;
             _dragKeyIdx = -1;
+            if (_dragKeyClip != null && _dragKeyBefore != null && Panel != null)
+            {
+                var before = _dragKeyBefore;
+                var clip = _dragKeyClip;
+                var after = AnimationPanel.SnapshotTracks(clip);
+                AnimationPanel.RestoreTracks(clip, before);
+                Panel.EditClipWithUndo(clip, "Move Keyframe", () => AnimationPanel.RestoreTracks(clip, after));
+            }
+            _dragKeyClip = null;
+            _dragKeyBefore = null;
 
             if (_dragEvent != null)
             {
@@ -2579,7 +2677,11 @@ namespace Game_Engine.Views
                 {
                     float time = XToTime((float)pos.X);
                     float value = Panel?.CurrentAnimator?.ReadPropertyValue(tracks[trackIdx]) ?? 0f;
-                    clip.SetKey(tracks[trackIdx], time, value);
+                    var track = tracks[trackIdx];
+                    if (Panel != null)
+                        Panel.EditClipWithUndo(clip, "Add Keyframe", () => clip.SetKey(track, time, value));
+                    else
+                        clip.SetKey(track, time, value);
                     InvalidateVisual();
                 }
             }

@@ -208,10 +208,18 @@ public sealed class EditorCommandPaletteWindow : Window
 
     private static readonly Dictionary<string, string> BuiltinShortcutHints = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["editor.commandPalette"] = "Ctrl+Shift+P",
-        ["editor.quickOpen"] = "Ctrl+P",
+        ["editor.commandPalette"] = "Ctrl+Shift+A",
+        ["editor.quickOpen"] = "Ctrl+O",
         ["editor.project.saveScene"] = "Ctrl+S",
-        ["editor.game.togglePlay"] = "F5",
+        ["editor.project.saveSceneAs"] = "Ctrl+Shift+S",
+        ["editor.game.togglePlay"] = "Ctrl+P",
+        ["editor.game.pause"] = "Ctrl+Shift+P",
+        ["editor.game.step"] = "Ctrl+Alt+P",
+        ["editor.edit.undo"] = "Ctrl+Z",
+        ["editor.edit.redo"] = "Ctrl+Y",
+        ["editor.edit.duplicate"] = "Ctrl+D",
+        ["editor.edit.selectAll"] = "Ctrl+A",
+        ["editor.edit.frameSelected"] = "F",
         ["editor.revealInProject"] = "Ctrl+Shift+R",
     };
 

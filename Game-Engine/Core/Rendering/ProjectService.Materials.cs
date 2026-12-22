@@ -144,10 +144,8 @@ namespace Game_Engine.Core
                 using var doc = JsonDocument.Parse(json);
                 var rootEl = doc.RootElement;
 
-                if (rootEl.TryGetProperty("version", out var verEl) && verEl.TryGetInt32(out int matVer) && matVer > MaterialAsset.CurrentFormatVersion)
-                {
-                    Log.Warning($"[Material] '{Path.GetFileName(abs)}' has format version {matVer} (supported: {MaterialAsset.CurrentFormatVersion}). Attempting to load anyway.");
-                }
+                if (rootEl.TryGetProperty("version", out var verEl) && verEl.TryGetInt32(out int matVer))
+                    Game_Engine.Core.IO.FormatVersionGuard.NoteLoaded(abs, matVer, MaterialAsset.CurrentFormatVersion, "Material");
 
                 // ---------- construct runtime Material ----------
                 var m = new Material();
@@ -487,7 +485,8 @@ namespace Game_Engine.Core
                 jw.Flush();
             }
 
-            Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(absPath, System.Text.Encoding.UTF8.GetString(ms.ToArray()));
+            var target = Game_Engine.Core.IO.FormatVersionGuard.ResolveSavePath(absPath, MaterialAsset.CurrentFormatVersion, "Material");
+            Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(target, System.Text.Encoding.UTF8.GetString(ms.ToArray()));
             InvalidateCachedMaterial(absPath);
             TouchModified();
         }

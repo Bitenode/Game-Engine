@@ -37,18 +37,22 @@ namespace Game_Engine.Core.Rendering
         {
             var json = Game_Engine.Core.IO.AtomicFile.ReadAllTextWithBackupFallback(absPath);
             var asset = JsonSerializer.Deserialize<MaterialAsset>(json, s_json);
-            if (asset != null && asset.Version > CurrentFormatVersion)
-            {
-                Log.Warning($"[MaterialAsset] '{Path.GetFileName(absPath)}' has format version {asset.Version} (supported: {CurrentFormatVersion}). Attempting to load anyway.");
-            }
+            if (asset != null
+                && !Game_Engine.Core.IO.FormatVersionGuard.NoteLoaded(absPath, asset.Version, CurrentFormatVersion, "MaterialAsset")
+                && Migrations.NeedsMigration(asset.Version))
+                asset = JsonSerializer.Deserialize<MaterialAsset>(Migrations.MigrateJson(json, asset.Version), s_json) ?? asset;
             return asset;
         }
 
+        /// <summary>Upgrade steps for older .material files.</summary>
+        public static readonly Game_Engine.Core.IO.FormatMigrations Migrations = new("MaterialAsset", CurrentFormatVersion);
+
         public static void Save(string absPath, MaterialAsset m)
         {
-            if (m.Version <= 0) m.Version = CurrentFormatVersion;
+            var target = Game_Engine.Core.IO.FormatVersionGuard.ResolveSavePath(absPath, CurrentFormatVersion, "MaterialAsset");
+            if (m.Version <= 0 || m.Version > CurrentFormatVersion) m.Version = CurrentFormatVersion;
             var json = JsonSerializer.Serialize(m, s_json);
-            Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(absPath, json);
+            Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(target, json);
         }
     }
 }

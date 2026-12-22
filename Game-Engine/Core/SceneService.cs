@@ -181,6 +181,8 @@ namespace Game_Engine.Core
             _root.Clear();
             foreach (var go in items) _root.Add(go);
             _root.CollectionChanged += OnRootChanged;
+            if (RuntimeLifecycle.IsPlaying)
+                foreach (var go in new List<GameObject>(_root)) RuntimeLifecycle.OnAttached(go);
             RaiseChanged(markDirty: true);
         }
 
@@ -221,17 +223,17 @@ namespace Game_Engine.Core
                 if (additive.Contains(go)) continue;
                 roots.Add(go);
             }
-            SceneSerialization.SaveScene(path, roots);
+            var written = SceneSerialization.SaveScene(path, roots);
             SceneManager.SaveLoadedAdditiveScenes();
-            _currentScenePath = path;
+            _currentScenePath = written;
             SetDirty(false);
         }
 
         /// <summary>Load a JSON scene file and replace the current root.</summary>
         public static void LoadFromFile(string path)
         {
-            var json = SceneSerialization.ReadSceneJson(path);
-            var dto = SceneSerialization.ParseSceneJson(json);
+            // Parse before touching the open scene: a corrupt file must leave it intact.
+            var dto = SceneSerialization.ReadAndParseScene(path);
             LoadFromParsedDto(dto, path);
         }
 
@@ -262,8 +264,7 @@ namespace Game_Engine.Core
         /// <summary>Load a JSON scene file additively, appending its root objects to the current scene.</summary>
         public static List<GameObject> LoadAdditiveFromFile(string path)
         {
-            var json = SceneSerialization.ReadSceneJson(path);
-            var dto = SceneSerialization.ParseSceneJson(json);
+            var dto = SceneSerialization.ReadAndParseScene(path);
             return LoadAdditiveFromParsedDto(dto);
         }
 
@@ -280,6 +281,8 @@ namespace Game_Engine.Core
                 foreach (var go in loaded)
                     _root.Add(go);
                 _root.CollectionChanged += OnRootChanged;
+                if (RuntimeLifecycle.IsPlaying)
+                    foreach (var go in loaded) RuntimeLifecycle.OnAttached(go);
 
                 MaterialRebind.RepairScene();
                 RebuildVegetation(loaded);
@@ -322,7 +325,38 @@ namespace Game_Engine.Core
 
 
         private static void OnRootChanged(object? sender, NotifyCollectionChangedEventArgs e)
-            => RaiseChanged(markDirty: true);
+        {
+            if (RuntimeLifecycle.IsPlaying && e.NewItems != null
+                && (e.Action == NotifyCollectionChangedAction.Add || e.Action == NotifyCollectionChangedAction.Replace))
+            {
+                foreach (var item in e.NewItems)
+                    if (item is GameObject go) RuntimeLifecycle.OnAttached(go);
+            }
+            RaiseChanged(markDirty: true);
+        }
+
+        /// <summary>Lifecycle teardown for an object that is not attached to the scene (no-op for already destroyed components).</summary>
+        public static void DestroyDetached(GameObject go)
+        {
+            if (go == null) return;
+            DestroyBehaviorsRecursive(go);
+        }
+
+        /// <summary>Remove a root object from the scene without destroying it (DontDestroyOnLoad carry-over).</summary>
+        internal static bool DetachRoot(GameObject go)
+        {
+            _root.CollectionChanged -= OnRootChanged;
+            try { return _root.Remove(go); }
+            finally { _root.CollectionChanged += OnRootChanged; }
+        }
+
+        internal static void ReattachRoot(GameObject go)
+        {
+            if (_root.Contains(go)) return;
+            _root.CollectionChanged -= OnRootChanged;
+            try { _root.Add(go); }
+            finally { _root.CollectionChanged += OnRootChanged; }
+        }
 
         static int _pendingRaise;
         static int _pendingMarkDirty;

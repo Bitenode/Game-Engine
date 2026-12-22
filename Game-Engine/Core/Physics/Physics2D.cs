@@ -8,24 +8,30 @@ using SN = System.Numerics;
 namespace Game_Engine.Core.Physics
 {
     /// <summary>
-    /// Simple XY-plane physics for <see cref="Rigidbody2D"/>, <see cref="BoxCollider2D"/>,
-    /// <see cref="CircleCollider2D"/> and <see cref="Tilemap"/> collision tiles.
-    /// <see cref="Step"/> is the single per-fixed-step entry point: integrate velocities → move and resolve
-    /// each body → detect trigger overlaps → raise Enter/Stay/Exit callbacks on both GameObjects.
+    /// XY-plane physics for <see cref="Rigidbody2D"/>, every <see cref="Collider2D"/> shape, <see cref="Joint2D"/>s
+    /// and <see cref="Tilemap"/> collision tiles. <see cref="Step"/> is the single per-fixed-step entry point:
+    /// integrate velocities → solve joints → move and resolve each body (impulses with friction/bounciness, mass-split
+    /// correction between dynamic bodies) → detect trigger overlaps → raise Enter/Stay/Exit callbacks on both GameObjects.
     /// Honors <see cref="Time.IsFrozen"/>, GameObject layers, body masks and the physics collision matrix.
     /// </summary>
     public static class Physics2D
     {
         public static SN.Vector2 Gravity { get; set; } = new SN.Vector2(0f, -18f);
 
+        /// <summary>Contacts approaching slower than this (u/s) do not bounce, so resting bodies settle.</summary>
+        public static float BounceThreshold { get; set; } = 1f;
+
         /// <summary>A contact from the previous step stays alive (OnCollisionStay2D) while the shapes are within this gap.</summary>
         const float ContactSkin = 0.01f;
         const int MaxTileIterations = 8;
+        const float Deg2Rad = MathF.PI / 180f;
+        const float Rad2Deg = 180f / MathF.PI;
 
         static readonly List<Rigidbody2D> s_bodies = new(16);
         static readonly List<Collider2D> s_colliders = new(32);
         static readonly List<Collider2D> s_triggers = new(8);
         static readonly List<Contact2D> s_contactScratch = new(8);
+        static readonly HashSet<PairKey> s_jointIgnoredPairs = new();
 
         static Dictionary<PairKey, ContactRecord> s_prevCollisions = new();
         static Dictionary<PairKey, ContactRecord> s_curCollisions = new();
@@ -77,7 +83,13 @@ namespace Game_Engine.Core.Physics
             s_curTriggers.Clear();
 
             for (int i = 0; i < s_bodies.Count; i++)
-                Simulate(s_bodies[i], dt);
+                IntegrateVelocity(s_bodies[i], dt);
+
+            Joint2DSolver.Solve(dt);
+            CollectJointIgnoredPairs();
+
+            for (int i = 0; i < s_bodies.Count; i++)
+                MoveAndResolve(s_bodies[i], dt);
 
             DetectTriggers();
             DispatchEvents();
@@ -87,20 +99,38 @@ namespace Game_Engine.Core.Physics
         public static SN.Vector2 MoveAndSlide(Collider2D self, SN.Vector2 delta, int collisionMask = -1)
         {
             if (self?.gameObject == null) return SN.Vector2.Zero;
-            var p = self.gameObject.Transform.Position;
-            float x = (float)p.X + delta.X;
-            float y = (float)p.Y + delta.Y;
-            ResolveBody(self, ref x, ref y, collisionMask, null);
-            self.gameObject.Transform.Position = new Vector3(x, y, p.Z);
+            var t = self.gameObject.Transform;
+            var p = t.WorldPosition;
+            float x = p.X + delta.X;
+            float y = p.Y + delta.Y;
+            ResolveBody(self, ref x, ref y, collisionMask, null, null);
+            SetWorldXY(t, x, y);
             return new SN.Vector2(x, y);
         }
 
-        static void Simulate(Rigidbody2D body, float dt)
+        /// <summary>Sets the world XY of <paramref name="t"/>; root objects keep their exact (double) Z.</summary>
+        internal static void SetWorldXY(Transform t, float x, float y)
         {
-            var go = body.gameObject;
-            if (go == null) return;
+            if (t.Parent == null)
+            {
+                var p = t.Position;
+                t.Position = new Vector3(x, y, p.Z);
+                return;
+            }
+            var w = t.WorldPosition;
+            t.WorldPosition = new SN.Vector3(x, y, w.Z);
+        }
+
+        static Collider2D? SimulatedCollider(Rigidbody2D body)
+        {
+            if (body.gameObject == null) return null;
             var col = body.Collider;
-            if (col == null || !col.IsActiveAndEnabled) return;
+            return col != null && col.IsActiveAndEnabled ? col : null;
+        }
+
+        static void IntegrateVelocity(Rigidbody2D body, float dt)
+        {
+            if (SimulatedCollider(body) == null) return;
 
             if (!body.IsKinematic)
             {
@@ -113,14 +143,37 @@ namespace Game_Engine.Core.Physics
                 float drag = Math.Clamp(body.Drag, 0f, 1f);
                 v *= 1f - drag * dt;
                 body.Velocity = v;
+
+                if (!body.FreezeRotation)
+                {
+                    float invI = 1f / body.Inertia;
+                    float w = body.AngularVelocity * Deg2Rad;
+                    w += body.PendingTorque * invI * dt + body.PendingAngularImpulse * invI;
+                    w *= 1f - Math.Clamp(body.AngularDrag, 0f, 1f) * dt;
+                    body.AngularVelocity = w * Rad2Deg;
+                }
             }
             body.PendingForce = SN.Vector2.Zero;
             body.PendingImpulse = SN.Vector2.Zero;
+            body.PendingTorque = 0f;
+            body.PendingAngularImpulse = 0f;
+            body.StepVelocity = body.Velocity;
+        }
 
-            var preVelocity = body.Velocity;
-            var p = go.Transform.Position;
-            float x = (float)p.X + body.VelocityX * dt;
-            float y = (float)p.Y + body.VelocityY * dt;
+        static void MoveAndResolve(Rigidbody2D body, float dt)
+        {
+            var col = SimulatedCollider(body);
+            if (col == null) return;
+            var go = body.gameObject!;
+            var t = go.Transform;
+
+            if (!body.FreezeRotation && body.AngularVelocity != 0f)
+                Rigidbody2D.SetWorldAngle(t, body.Rotation + body.AngularVelocity * dt);
+
+            var preVelocity = body.StepVelocity;
+            var p = t.WorldPosition;
+            float x = p.X + body.VelocityX * dt;
+            float y = p.Y + body.VelocityY * dt;
 
             body.IsGrounded = false;
             body.IsTouchingCeiling = false;
@@ -129,26 +182,129 @@ namespace Game_Engine.Core.Physics
             if (!col.IsTrigger)
             {
                 s_contactScratch.Clear();
-                ResolveBody(col, ref x, ref y, body.CollisionLayerMask, s_contactScratch);
-                KeepAlivePreviousContacts(col, x, y, body.CollisionLayerMask, s_contactScratch);
+                ResolveBody(col, ref x, ref y, body.CollisionLayerMask, s_contactScratch, body);
+                KeepAlivePreviousContacts(col, x, y, body.CollisionLayerMask, s_contactScratch, body);
 
-                var vel = body.Velocity;
                 for (int i = 0; i < s_contactScratch.Count; i++)
                 {
                     var n = s_contactScratch[i].Normal;
                     if (n.Y > 0.5f) body.IsGrounded = true;
                     else if (n.Y < -0.5f) body.IsTouchingCeiling = true;
                     if (MathF.Abs(n.X) > 0.5f) body.IsTouchingWall = true;
-                    float vn = SN.Vector2.Dot(vel, n);
-                    if (vn < 0f) vel -= vn * n;
-                }
-                body.Velocity = vel;
-
-                for (int i = 0; i < s_contactScratch.Count; i++)
                     RecordCollision(col, go, preVelocity, s_contactScratch[i]);
+                }
+
+                var pivot = new SN.Vector2(x, y);
+                for (int i = 0; i < s_contactScratch.Count; i++)
+                    ApplyContactImpulse(body, col, pivot, s_contactScratch[i]);
             }
 
-            go.Transform.Position = new Vector3(x, y, p.Z);
+            SetWorldXY(t, x, y);
+        }
+
+        static void CollectJointIgnoredPairs()
+        {
+            s_jointIgnoredPairs.Clear();
+            foreach (var j in Joint2D.All)
+            {
+                if (j.EnableCollision || !Joint2DSolver.TryGetBodies(j, out var a, out var b) || b == null) continue;
+                if (a.gameObject is { } ga && b.gameObject is { } gb)
+                    s_jointIgnoredPairs.Add(new PairKey(ga, gb));
+            }
+        }
+
+        static bool IgnoredByJoint(GameObject? a, GameObject? b)
+            => s_jointIgnoredPairs.Count > 0 && a != null && b != null && s_jointIgnoredPairs.Contains(new PairKey(a, b));
+
+        // ─────────────────────────────────────────────────────────────── Contact response
+
+        static float Cross(SN.Vector2 a, SN.Vector2 b) => a.X * b.Y - a.Y * b.X;
+        static SN.Vector2 Perp(float w, SN.Vector2 r) => new(-w * r.Y, w * r.X);
+
+        /// <summary>
+        /// Removes the approaching normal velocity (with restitution) and applies Coulomb friction. Static/kinematic
+        /// contacts only change this body; dynamic pairs exchange momentum by inverse mass (and inertia when rotating).
+        /// </summary>
+        static void ApplyContactImpulse(Rigidbody2D body, Collider2D col, SN.Vector2 pivot, in Contact2D c)
+        {
+            var n = c.Normal;
+            var otherMat = c.Other != null ? c.Other.Material : PhysicsMaterial2D.On(c.Map?.gameObject);
+            PhysicsMaterial2D.Combine(col.Material, otherMat, out float mu, out float e);
+
+            var vA = body.Velocity;
+            float wA = body.AngularVelocity * Deg2Rad;
+            var rA = c.Point - pivot;
+            float invMA = body.InverseMass, invIA = body.InverseInertia;
+
+            var other = c.OtherBody;
+            SN.Vector2 vB = default, rB = default;
+            float wB = 0f, invMB = 0f, invIB = 0f;
+            if (other != null)
+            {
+                vB = other.Velocity;
+                wB = other.AngularVelocity * Deg2Rad;
+                rB = c.Point - other.Position;
+                invMB = other.InverseMass;
+                invIB = other.InverseInertia;
+            }
+
+            var vrel = vA + Perp(wA, rA) - vB - Perp(wB, rB);
+            float vn = SN.Vector2.Dot(vrel, n);
+            if (vn >= 0f) return;
+            float bounce = -vn > BounceThreshold ? e : 0f;
+
+            if (other == null && invIA == 0f)
+            {
+                // Static contact without rotation: direct velocity change (kinematic bodies too). With no material
+                // this is exactly the legacy "remove the normal component" rule.
+                var v = vA - (1f + bounce) * vn * n;
+                if (mu > 0f)
+                {
+                    var vt = v - SN.Vector2.Dot(v, n) * n;
+                    float vtl = vt.Length();
+                    if (vtl > 1e-6f) v -= vt / vtl * MathF.Min(vtl, mu * (1f + bounce) * -vn);
+                }
+                body.Velocity = v;
+                return;
+            }
+
+            float rnA = Cross(rA, n), rnB = Cross(rB, n);
+            float k = invMA + invMB + invIA * rnA * rnA + invIB * rnB * rnB;
+            if (k <= 1e-12f) return;
+            float j = -(1f + bounce) * vn / k;
+            vA += n * (j * invMA);
+            wA += invIA * rnA * j;
+            vB -= n * (j * invMB);
+            wB -= invIB * rnB * j;
+
+            if (mu > 0f)
+            {
+                vrel = vA + Perp(wA, rA) - vB - Perp(wB, rB);
+                var vt = vrel - SN.Vector2.Dot(vrel, n) * n;
+                float vtl = vt.Length();
+                if (vtl > 1e-6f)
+                {
+                    var tan = vt / vtl;
+                    float rtA = Cross(rA, tan), rtB = Cross(rB, tan);
+                    float kt = invMA + invMB + invIA * rtA * rtA + invIB * rtB * rtB;
+                    if (kt > 1e-12f)
+                    {
+                        float jt = MathF.Max(-vtl / kt, -mu * j);
+                        vA += tan * (jt * invMA);
+                        wA += invIA * rtA * jt;
+                        vB -= tan * (jt * invMB);
+                        wB -= invIB * rtB * jt;
+                    }
+                }
+            }
+
+            body.Velocity = vA;
+            if (invIA > 0f) body.AngularVelocity = wA * Rad2Deg;
+            if (other != null)
+            {
+                other.Velocity = vB;
+                if (invIB > 0f) other.AngularVelocity = wB * Rad2Deg;
+            }
         }
 
         // ─────────────────────────────────────────────────────────────── Resolution
@@ -156,12 +312,23 @@ namespace Game_Engine.Core.Physics
         struct Contact2D
         {
             public Collider2D? Other;
+            /// <summary>Set when the other side is a dynamic body that shares the response (mass-based).</summary>
+            public Rigidbody2D? OtherBody;
             public Tilemap? Map;
             public SN.Vector2 Normal;
             public SN.Vector2 Point;
         }
 
-        static void ResolveBody(Collider2D self, ref float x, ref float y, int mask, List<Contact2D>? contacts)
+        /// <summary>The other collider's body when both sides are dynamic and it is that body's simulated collider.</summary>
+        static Rigidbody2D? DynamicPartner(Rigidbody2D? self, Collider2D other)
+        {
+            if (self == null || self.IsKinematic) return null;
+            var rb = other.AttachedRigidbody;
+            if (rb == null || ReferenceEquals(rb, self) || !rb.IsDynamic) return null;
+            return ReferenceEquals(rb.Collider, other) ? rb : null;
+        }
+
+        static void ResolveBody(Collider2D self, ref float x, ref float y, int mask, List<Contact2D>? contacts, Rigidbody2D? body)
         {
             var selfGo = self.gameObject;
             int myLayer = selfGo?.Layer ?? 0;
@@ -181,13 +348,34 @@ namespace Game_Engine.Core.Physics
                 if (selfGo != null && ReferenceEquals(other.gameObject, selfGo)) continue;
                 int otherLayer = other.gameObject?.Layer ?? 0;
                 if (!PhysicsLayerMask.PassesCollision(mask, myLayer, otherLayer)) continue;
+                if (IgnoredByJoint(selfGo, other.gameObject)) continue;
 
                 var os = other.GetShape();
-                if (!Shape2D.Penetration(shape, os, out var n, out float depth)) continue;
-                x += n.X * depth;
-                y += n.Y * depth;
-                shape = self.GetShapeAt(x, y);
-                contacts?.Add(new Contact2D { Other = other, Normal = n, Point = os.ClosestPoint(shape.Center) });
+                var partner = DynamicPartner(body, other);
+                int iterations = os.Kind == Shape2DKind.Chain ? MaxTileIterations : 1;
+                for (int iter = 0; iter < iterations; iter++)
+                {
+                    if (!Shape2D.Penetration(shape, os, out var n, out float depth)) break;
+                    if (partner != null)
+                    {
+                        float invA = body!.InverseMass, invB = partner.InverseMass;
+                        float share = invA / (invA + invB);
+                        x += n.X * depth * share;
+                        y += n.Y * depth * share;
+                        var pt = partner.Transform;
+                        var op = pt.WorldPosition;
+                        float pushB = depth * (1f - share);
+                        SetWorldXY(pt, op.X - n.X * pushB, op.Y - n.Y * pushB);
+                        os = other.GetShape();
+                    }
+                    else
+                    {
+                        x += n.X * depth;
+                        y += n.Y * depth;
+                    }
+                    shape = self.GetShapeAt(x, y);
+                    contacts?.Add(new Contact2D { Other = other, OtherBody = partner, Normal = n, Point = os.ClosestPoint(shape.SupportPoint(-n)) });
+                }
             }
         }
 
@@ -200,7 +388,7 @@ namespace Game_Engine.Core.Physics
                 x += n.X * depth;
                 y += n.Y * depth;
                 shape = self.GetShapeAt(x, y);
-                contacts?.Add(new Contact2D { Map = map, Normal = n, Point = tile.ClosestPoint(shape.Center) });
+                contacts?.Add(new Contact2D { Map = map, Normal = n, Point = tile.ClosestPoint(shape.SupportPoint(-n)) });
             }
         }
 
@@ -252,12 +440,12 @@ namespace Game_Engine.Core.Physics
             normal = default;
             point = default;
             if (!DeepestTile(map, shape, out var tile, out normal, out _)) return false;
-            point = tile.ClosestPoint(shape.Center);
+            point = tile.ClosestPoint(shape.SupportPoint(-normal));
             return true;
         }
 
         /// <summary>Contacts from the last step that are still touching (within <see cref="ContactSkin"/>) stay alive without penetration.</summary>
-        static void KeepAlivePreviousContacts(Collider2D col, float x, float y, int mask, List<Contact2D> contacts)
+        static void KeepAlivePreviousContacts(Collider2D col, float x, float y, int mask, List<Contact2D> contacts, Rigidbody2D? body)
         {
             if (s_prevCollisions.Count == 0) return;
             var inflated = col.GetShapeAt(x, y).Inflate(ContactSkin);
@@ -280,9 +468,16 @@ namespace Game_Engine.Core.Physics
                 {
                     if (!other.IsActiveAndEnabled || other.IsTrigger) continue;
                     if (!PhysicsLayerMask.PassesCollision(mask, myLayer, other.gameObject?.Layer ?? 0)) continue;
+                    if (IgnoredByJoint(col.gameObject, other.gameObject)) continue;
                     var os = other.GetShape();
                     if (Shape2D.Penetration(inflated, os, out var n, out _))
-                        contacts.Add(new Contact2D { Other = other, Normal = n, Point = os.ClosestPoint(inflated.Center) });
+                        contacts.Add(new Contact2D
+                        {
+                            Other = other,
+                            OtherBody = DynamicPartner(body, other),
+                            Normal = n,
+                            Point = os.ClosestPoint(inflated.SupportPoint(-n)),
+                        });
                 }
             }
         }
@@ -504,7 +699,8 @@ namespace Game_Engine.Core.Physics
             => CheckShape(Shape2D.Box(minX, minY, maxX, maxY), layerMask, QueryTriggerInteraction.Ignore);
 
         /// <summary>
-        /// Casts a ray on the XY plane against box/circle colliders and tilemap collision tiles.
+        /// Casts a ray on the XY plane against every 2D collider shape (rotated boxes, polygons, capsules, edges
+        /// included) and tilemap collision tiles.
         /// Returns the closest hit; the result converts to <c>false</c> when nothing was hit.
         /// </summary>
         public static RaycastHit2D Raycast(SN.Vector2 origin, SN.Vector2 direction, float distance = float.PositiveInfinity,

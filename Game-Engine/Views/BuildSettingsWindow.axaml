@@ -323,6 +323,11 @@
                 <TextBox x:Name="VersionBox" Width="140" Text="1.0.0" PlaceholderText="1.0.0"/>
               </StackPanel>
               <StackPanel Classes="form-row">
+                <TextBlock Classes="label" Text="Icon (.ico)"/>
+                <TextBox x:Name="IconPathBox" Width="260" PlaceholderText="Assets/Icon.ico (Windows)"
+                         ToolTip.Tip="Windows executable icon. Path is absolute or relative to the project folder."/>
+              </StackPanel>
+              <StackPanel Classes="form-row">
                 <TextBlock Classes="label" Text="Rendering"/>
                 <CheckBox x:Name="DeferredRenderingCheck" Content="Deferred shading in Game View (play mode)"
                           ToolTip.Tip="When off, Game View uses forward rendering. Scene View stays forward for editor performance."/>
@@ -372,11 +377,29 @@
                 <TextBlock Classes="label" Text="Compression"/>
                 <ComboBox x:Name="CompressionBox" Width="160"
                           SelectedIndex="0"
-                          ToolTip.Tip="Assets.dll packing. None = store only (fast, best for large asset folders). LZ4/LZMA currently use fast zip deflate.">
+                          ToolTip.Tip="Assets.dll packing for Android and Xbox GDK. Windows, macOS and Linux builds ship assets as loose files in Data/Assets (no unpacking at startup). None = store only; LZ4/LZMA currently use fast zip deflate.">
                   <ComboBoxItem Content="None"/>
                   <ComboBoxItem Content="LZ4"/>
                   <ComboBoxItem Content="LZMA"/>
                 </ComboBox>
+              </StackPanel>
+              <StackPanel Classes="form-row">
+                <TextBlock Classes="label" Text="Cook Assets"/>
+                <CheckBox x:Name="CookAssetsCheck" IsChecked="True"
+                          Content="Pre-import meshes and compress textures"
+                          ToolTip.Tip="Meshes are imported once at build time and textures BC-compressed, so the game loads them without Assimp or runtime encoding. Raw files are still shipped as a fallback."/>
+              </StackPanel>
+              <StackPanel Classes="form-row">
+                <TextBlock Classes="label" Text="Validation"/>
+                <CheckBox x:Name="FailOnErrorsCheck" IsChecked="True"
+                          Content="Fail build on validation errors"
+                          ToolTip.Tip="The project is validated before every build. Errors (missing scripts, unreadable scenes, duplicate scene names) stop the build when checked; warnings never do."/>
+              </StackPanel>
+              <StackPanel Classes="form-row">
+                <TextBlock Classes="label" Text="Code Signing"/>
+                <TextBox x:Name="SignCertBox" Width="300"
+                         PlaceholderText="Certificate .pfx path or sha1 thumbprint (optional)"
+                         ToolTip.Tip="When set, the Windows executable is signed with signtool. A .pfx password is read from the GE_SIGN_PASSWORD environment variable."/>
               </StackPanel>
             </StackPanel>
           </Border>

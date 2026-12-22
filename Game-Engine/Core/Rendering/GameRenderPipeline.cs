@@ -115,15 +115,17 @@ public static class GameRenderPipeline
         if (res.Depth == null || res.Cache == null) return;
 
         light ??= Light.FindMainLight();
-        if (!ProjectQualitySettings.Current.ShouldRenderShadows(light)) return;
-        ApplyShadowSettings(res, light);
+        bool mainShadows = ProjectQualitySettings.Current.ShouldRenderShadows(light);
+        if (mainShadows) ApplyShadowSettings(res, light);
         float splitLambda = ProjectQualitySettings.ClampSplitLambda(light?.CascadeSplitLambda ?? 0.75f);
 
         res.GpuTimers?.Begin(GpuPass.Shadow);
         try
         {
-            RenderShadowMapsCore(g, res, restoreFb, viewportW, viewportH, in view, in proj, camPos,
-                sunShineDir, lightIsPoint, splitLambda, out shadowFbo, out shadowVP, out activeCsm);
+            if (mainShadows)
+                RenderShadowMapsCore(g, res, restoreFb, viewportW, viewportH, in view, in proj, camPos,
+                    sunShineDir, lightIsPoint, splitLambda, out shadowFbo, out shadowVP, out activeCsm);
+            res.LocalShadows?.Render(res.Depth, res.Cache, in view, in proj, camPos, restoreFb, viewportW, viewportH);
         }
         finally
         {
@@ -424,10 +426,10 @@ public static class GameRenderPipeline
 
         g.BindVertexArray(res.FsQuad.VAO);
         float ssaoIntensity = postSettings != null ? postSettings.SSAOIntensity : 1f;
-        var probePick = ReflectionProbe.GetBestForPosition(camPos, g);
+        // Probes are picked inside RenderDeferredLighting (best two, box-blended per pixel).
         SceneRenderer.RenderDeferredLighting(g, res.DeferredLight, res.FsQuad, res.GBufferFbo, ssaoResult, shadowFbo,
             view, proj, camPos, shadowVP, sunSD, ambient, 0.008f, ssaoIntensity, res.TiledLights, W, H,
-            probePick?.GetCubemap(g), probePick?.Intensity ?? 0f, cascadedShadow);
+            null, 0f, cascadedShadow);
         g.BindVertexArray(0);
 
         res.SceneFbo.Bind();
@@ -651,6 +653,31 @@ public static class GameRenderPipeline
             hdrInput = res.DofOutFbo.IsHdr;
         }
 
+        GPUTexture? bloomTex = null, exposureTex = null;
+        int bloomLevels = 0;
+        if (postSettings != null && res.Bloom != null && !SceneRenderer.IsDiagnosticDebugView)
+        {
+            if (postSettings.BloomEnabled && postSettings.BloomIntensity > 0f && res.BloomShader != null)
+            {
+                // LDR fallback scenes were already Reinhard-mapped in the forward shaders.
+                float thr = hdrInput
+                    ? postSettings.BloomThreshold
+                    : postSettings.BloomThreshold / (MathF.Max(postSettings.BloomThreshold, 0f) + 1f);
+                bloomTex = res.Bloom.RenderBloom(res.BloomShader, res.FsQuad, finalSceneTex, W, H,
+                    thr, postSettings.BloomKnee, postSettings.BloomIterations, out bloomLevels);
+            }
+            if (postSettings.AutoExposureEnabled && hdrInput && res.ExposureShader != null)
+            {
+                exposureTex = res.Bloom.UpdateExposure(res.ExposureShader, res.FsQuad, finalSceneTex, W, H,
+                    postSettings.AutoExposureMin, postSettings.AutoExposureMax, postSettings.AutoExposureKey,
+                    postSettings.AutoExposureSpeedUp, postSettings.AutoExposureSpeedDown);
+            }
+            else
+            {
+                res.Bloom.ResetExposure();
+            }
+        }
+
         // Final PostProcess / Blit -> target framebuffer
         g.BindFramebuffer(FramebufferTarget.Framebuffer, targetFb);
         g.Viewport(0, 0, (uint)outW, (uint)outH);
@@ -659,7 +686,8 @@ public static class GameRenderPipeline
         g.Clear(ClearBufferMask.ColorBufferBit);
         g.BindVertexArray(res.FsQuad.VAO);
         SceneRenderer.ApplyPostProcessing(g, res.PostProcess, finalSceneTex, W, H,
-            postSettings, underwater, time, sceneDepthTex, hdrInput: hdrInput);
+            postSettings, underwater, time, sceneDepthTex, hdrInput: hdrInput,
+            bloomTexture: bloomTex, bloomLevels: bloomLevels, exposureTexture: exposureTex);
         g.BindVertexArray(0);
         g.Enable(EnableCap.DepthTest);
     }

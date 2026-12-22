@@ -42,7 +42,11 @@ namespace Game_Engine.Core
         public static void SetListenerPosition(System.Numerics.Vector3 pos, System.Numerics.Vector3 forward, System.Numerics.Vector3 up)
             => LastListenerPosition = pos;
 
-        public static AudioHandle? Play(string filePath, float volume, float pitch, bool loop, string? mixerGroup = null)
+        /// <summary>Preloading is a no-op: AudioGraph file nodes stream from disk.</summary>
+        public static void Preload(string filePath, Audio.AudioClipLoadMode loadMode = Audio.AudioClipLoadMode.Auto) { }
+
+        public static AudioHandle? Play(string filePath, float volume, float pitch, bool loop, string? mixerGroup = null,
+            Audio.AudioClipLoadMode loadMode = Audio.AudioClipLoadMode.Auto)
         {
             var abs = ResolveAudioPath(filePath);
             if (abs == null) return null;
@@ -167,12 +171,15 @@ namespace Game_Engine.Core
     public sealed class AudioHandle : IDisposable
     {
         readonly AudioFileInputNode _node;
-        bool _disposed;
+        bool _disposed, _paused;
         float _volume = 1f, _pan;
 
         internal AudioHandle(AudioFileInputNode node) { _node = node; Duration = node.Duration; }
 
-        public bool IsPlaying => !_disposed;
+        public bool IsPlaying => !_disposed && !_paused;
+        public bool IsPaused => !_disposed && _paused;
+        public bool IsLoading => false;
+        public bool IsStreaming => true;
         public TimeSpan Duration { get; }
         public float Volume
         {
@@ -190,8 +197,8 @@ namespace Game_Engine.Core
             set { if (!_disposed) _node.LoopCount = value ? null : 0; }
         }
         public float Pan { get => _pan; set => _pan = value; }
-        public void Pause() { if (!_disposed) _node.Stop(); }
-        public void Resume() { if (!_disposed) _node.Start(); }
+        public void Pause() { if (!_disposed) { _paused = true; _node.Stop(); } }
+        public void Resume() { if (!_disposed) { _paused = false; _node.Start(); } }
         public void Stop() => Dispose();
         public void Dispose()
         {

@@ -1674,8 +1674,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             // of reading the files again. The list goes on afterwards.
             copy.AddBehaviorForDeserialization(made);
             made.PostDeserialize();
-            if (made.Enabled)
-                made.OnEnable();
+            made.__RefreshEnableState();
             if (materialPaths != null && made is MeshRenderer listed)
                 listed.MaterialPaths.AddRange(materialPaths);
         }

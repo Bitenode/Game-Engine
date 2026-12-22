@@ -25,8 +25,18 @@ namespace Game_Engine.Core.Component
         // Color tint (used by the renderer for light color)
         [Persist] public Color Color { get; set; } = Colors.White;
 
-        /// <summary>When false on the main light, the shadow pass is skipped and every surface is fully lit.</summary>
+        /// <summary>
+        /// When false on the main light, the shadow pass is skipped and every surface is fully lit.
+        /// Point and spot lights cast shadows through the local shadow atlas, limited by the project's
+        /// Quality Settings (closest/brightest lights win).
+        /// </summary>
         [Persist] public bool CastShadows { get; set; } = true;
+
+        /// <summary>Point/spot shadow depth bias in world units (raise to remove acne, lower to reduce peter-panning).</summary>
+        [Persist] public float ShadowBias { get; set; } = 0.05f;
+
+        /// <summary>Point/spot shadow darkness (0 = no shadow, 1 = fully occluded).</summary>
+        [Persist] public float ShadowStrength { get; set; } = 1f;
 
         // Cascaded Shadow Maps
         /// <summary>Number of shadow map cascades (1-4). Higher = better quality at distance, more draw calls. Capped by the project's Quality Settings.</summary>
@@ -62,32 +72,31 @@ namespace Game_Engine.Core.Component
             for (int i = 0; i < _allLights.Count; i++)
             {
                 var l = _allLights[i];
-                if (l == null || !l.Enabled || l.gameObject == null) continue;
+                if (l == null || !l.IsActiveAndEnabled || l.gameObject == null) continue;
                 firstEnabled ??= l;
                 if (l.Type == LightType.Directional) return l;
             }
             return firstEnabled;
         }
 
-        /// <summary>Get the world-space direction this light points (for directional and spot).</summary>
+        /// <summary>
+        /// Get the world-space direction this light points (for directional and spot). Positive pitch (X) aims down;
+        /// a parent's world rotation is applied on top, so lights parented to rotating objects follow them.
+        /// </summary>
         public System.Numerics.Vector3 GetWorldDirection()
         {
             float yaw = (float)Transform.Rotation.Y * MathF.PI / 180f;
             float pitch = (float)Transform.Rotation.X * MathF.PI / 180f;
-            return new System.Numerics.Vector3(
+            var local = new System.Numerics.Vector3(
                 -MathF.Sin(yaw) * MathF.Cos(pitch),
                 -MathF.Sin(pitch),
                 -MathF.Cos(yaw) * MathF.Cos(pitch));
+            var parent = gameObject?.Parent;
+            return parent != null ? parent.Transform.TransformDirection(local) : local;
         }
 
         /// <summary>Get world-space position. Child lights follow the parent, not the local offset.</summary>
-        public System.Numerics.Vector3 GetWorldPosition()
-        {
-            if (gameObject == null)
-                return new((float)Transform.Position.X, (float)Transform.Position.Y, (float)Transform.Position.Z);
-            var world = Game_Engine.Core.SceneGraphUtil.AccumulateWorld(gameObject);
-            return new(world.M41, world.M42, world.M43);
-        }
+        public System.Numerics.Vector3 GetWorldPosition() => Transform.WorldPosition;
 
         /// <summary>Get light color as a normalized RGB vector.</summary>
         public System.Numerics.Vector3 GetColorRGB()

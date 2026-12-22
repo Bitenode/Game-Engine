@@ -55,7 +55,7 @@ public sealed class TiledLightTextureSystem : IDisposable
         localOut.Clear();
         foreach (var L in Light.AllLights)
         {
-            if (L is not { Enabled: true, gameObject: not null }) continue;
+            if (L is not { IsActiveAndEnabled: true, gameObject: not null }) continue;
             if (L.Type == LightType.Directional)
             {
                 if (dirOut.Count < MaxDirLights)
@@ -150,7 +150,7 @@ public sealed class TiledLightTextureSystem : IDisposable
             float outer = MathF.Cos(Math.Clamp(L.OuterAngle, 1f, 90f) * MathF.PI / 180f);
             lightData[b + 12] = inner;
             lightData[b + 13] = outer;
-            lightData[b + 14] = 0f;
+            lightData[b + 14] = LocalShadowAtlas.ActiveSlotFor(_gl, L);
             lightData[b + 15] = 0f;
         }
 

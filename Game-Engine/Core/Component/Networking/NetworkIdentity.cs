@@ -68,10 +68,18 @@ namespace Game_Engine.Core.Component
             NetworkManager.RegisterObject(this);
         }
 
+        // Deactivating the GameObject (e.g. client interest hiding a proxy) keeps the object registered;
+        // only disabling this component or destroying it unregisters.
         public override void OnDisable()
         {
-            NetworkManager.UnregisterObject(this);
+            if (!Enabled) NetworkManager.UnregisterObject(this);
             base.OnDisable();
+        }
+
+        public override void OnDestroy()
+        {
+            NetworkManager.UnregisterObject(this);
+            base.OnDestroy();
         }
 
         /// <summary>

@@ -81,22 +81,21 @@ namespace Game_Engine.Core.Component.UI
         /// </summary>
         public Rect GetWorldRect(in Rect canvasRect)
         {
-            // Build the parent chain
-            var chain = new System.Collections.Generic.List<RectTransform>(8);
-            var current = this;
-            while (current != null)
-            {
-                chain.Add(current);
-                current = current.gameObject?.Parent?.Behaviors
-                    .OfType<RectTransform>().FirstOrDefault() as RectTransform;
-            }
+            // Evaluate from root to leaf; the chain stops at the first ancestor without a RectTransform.
+            var parent = FindOn(gameObject?.Parent);
+            if (parent == null) return GetRect(in canvasRect);
+            var parentRect = parent.GetWorldRect(in canvasRect);
+            return GetRect(in parentRect);
+        }
 
-            // Evaluate from root to leaf
-            var rect = canvasRect;
-            for (int i = chain.Count - 1; i >= 0; i--)
-                rect = chain[i].GetRect(in rect);
-
-            return rect;
+        /// <summary>First RectTransform on <paramref name="go"/> (null if none). Allocation-free.</summary>
+        public static RectTransform? FindOn(GameObject? go)
+        {
+            if (go == null) return null;
+            var behaviors = go.Behaviors;
+            for (int i = 0; i < behaviors.Count; i++)
+                if (behaviors[i] is RectTransform rt) return rt;
+            return null;
         }
 
         /// <summary>

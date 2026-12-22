@@ -66,6 +66,53 @@ namespace Game_Engine.Core.Component.UI
         private static readonly List<Canvas> _all = new(8);
         public static IReadOnlyList<Canvas> All => _all;
 
+        private static readonly List<Canvas> _screenScratch = new(8);
+        private static readonly List<Canvas> _worldScratch = new(4);
+
+        /// <summary>
+        /// Active Screen Space Overlay / Camera canvases sorted by <see cref="SortOrder"/> (ascending, ties keep
+        /// registration order). The list is reused: read it this frame, do not keep it.
+        /// </summary>
+        public static IReadOnlyList<Canvas> GetScreenSpaceCanvases()
+        {
+            Collect(_screenScratch, worldSpace: false);
+            return _screenScratch;
+        }
+
+        /// <summary>
+        /// Active World Space canvases sorted by <see cref="SortOrder"/> (ascending). Allocation-free; the list
+        /// is reused by the next call, so iterate it immediately.
+        /// </summary>
+        public static IReadOnlyList<Canvas> GetWorldSpaceCanvases()
+        {
+            Collect(_worldScratch, worldSpace: true);
+            return _worldScratch;
+        }
+
+        private static void Collect(List<Canvas> dst, bool worldSpace)
+        {
+            dst.Clear();
+            for (int i = 0; i < _all.Count; i++)
+            {
+                var c = _all[i];
+                if (!c.IsActiveAndEnabled) continue;
+                if (worldSpace ? c.RenderMode == CanvasRenderMode.WorldSpace : c.IsScreenSpace)
+                    dst.Add(c);
+            }
+            // Insertion sort: stable and allocation-free for the handful of canvases a scene has.
+            for (int i = 1; i < dst.Count; i++)
+            {
+                var item = dst[i];
+                int j = i - 1;
+                while (j >= 0 && dst[j].SortOrder > item.SortOrder)
+                {
+                    dst[j + 1] = dst[j];
+                    j--;
+                }
+                dst[j + 1] = item;
+            }
+        }
+
         public override void OnEnable()
         {
             base.OnEnable();
@@ -126,6 +173,56 @@ namespace Game_Engine.Core.Component.UI
             float logHeight = MathF.Log2(viewportHeight / ReferenceResolutionY);
             float logScale = logWidth * (1f - MatchWidthOrHeight) + logHeight * MatchWidthOrHeight;
             return MathF.Pow(2f, logScale);
+        }
+
+        /// <summary>Canvas-pixel rect of a World Space canvas: (0, 0, ReferenceResolutionX, ReferenceResolutionY).</summary>
+        public RectTransform.Rect WorldCanvasRect => new(0, 0, ReferenceResolutionX, ReferenceResolutionY);
+
+        /// <summary>
+        /// Model matrix of a World Space canvas: canvas pixels (origin bottom-left, Y up, Z = 0) to world units.
+        /// Must stay identical to the matrix <c>CanvasRenderer.RenderWorldCanvas</c> draws with.
+        /// </summary>
+        public Matrix4x4 GetWorldSpaceModelMatrix()
+        {
+            var go = gameObject;
+            if (go == null) return Matrix4x4.Identity;
+            var tr = go.Transform;
+            float scaleX = WorldSizeX / ReferenceResolutionX;
+            float scaleY = WorldSizeY / ReferenceResolutionY;
+            static float Deg2Rad(double d) => (float)(Math.PI / 180.0 * d);
+            return Matrix4x4.CreateScale(scaleX, scaleY, 1f)
+                 * Matrix4x4.CreateFromYawPitchRoll(
+                       Deg2Rad(tr.Rotation.Y), Deg2Rad(tr.Rotation.X), Deg2Rad(tr.Rotation.Z))
+                 * Matrix4x4.CreateTranslation((float)tr.Position.X, (float)tr.Position.Y, (float)tr.Position.Z);
+        }
+
+        /// <summary>
+        /// Intersect a world ray with this World Space canvas. On a hit inside the canvas returns the canvas-pixel
+        /// point (same space as <see cref="WorldCanvasRect"/>) and the world distance along the ray. Both faces hit.
+        /// </summary>
+        public bool TryRaycastWorld(System.Numerics.Vector3 rayOrigin, System.Numerics.Vector3 rayDirection,
+            out Vector2 canvasPoint, out float distance)
+            => TryRaycastCanvasPlane(GetWorldSpaceModelMatrix(), ReferenceResolutionX, ReferenceResolutionY,
+                rayOrigin, rayDirection, out canvasPoint, out distance);
+
+        /// <summary>Ray vs. the Z = 0 plane of <paramref name="model"/>, limited to 0..width × 0..height in local units.</summary>
+        public static bool TryRaycastCanvasPlane(in Matrix4x4 model, float width, float height,
+            System.Numerics.Vector3 rayOrigin, System.Numerics.Vector3 rayDirection,
+            out Vector2 canvasPoint, out float distance)
+        {
+            canvasPoint = default;
+            distance = 0f;
+            if (width <= 0f || height <= 0f || !Matrix4x4.Invert(model, out var inv)) return false;
+            var o = System.Numerics.Vector3.Transform(rayOrigin, inv);
+            var d = System.Numerics.Vector3.TransformNormal(rayDirection, inv);
+            if (MathF.Abs(d.Z) < 1e-9f) return false;
+            float s = -o.Z / d.Z;
+            if (s < 0f) return false;
+            var p = o + d * s;
+            if (p.X < 0f || p.X > width || p.Y < 0f || p.Y > height) return false;
+            canvasPoint = new Vector2(p.X, p.Y);
+            distance = s * rayDirection.Length();
+            return true;
         }
     }
 }

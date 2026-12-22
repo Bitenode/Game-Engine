@@ -47,6 +47,12 @@ public static class BuildAssetCollector
         /// path; sky, terrain-layer and UI images are uploaded as plain RGBA.
         /// </summary>
         public HashSet<string> MaterialTextures { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Files also referenced outside a <c>.material</c> (scenes, terrain, UI, folders).</summary>
+        public HashSet<string> NonMaterialFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Why each file is in the build: the first scene, document, script or rule that pulled it in.</summary>
+        public Dictionary<string, string> Reasons { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     private const string ExternalFolder = "_external";
@@ -74,13 +80,44 @@ public static class BuildAssetCollector
 
     private static readonly HashSet<string> DocExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".material", ".prefab", ".biomegraph", ".json", ".shadergraph", ".terrain", ".planet", ".blueprint", ".mtl", ".asset"
+        ".material", ".prefab", ".biomegraph", ".json", ".shadergraph", ".terrain", ".planet", ".blueprint", ".mtl", ".asset",
+        ".timeline", ".dialogue", ".animator", ".controller", ".btree", ".behaviortree", ".anim", ".boneanim", ".mat"
     };
+
+    /// <summary>Document types whose quoted paths are followed (tests / docs).</summary>
+    public static IReadOnlyCollection<string> FollowedDocumentExtensions => DocExtensions;
 
     private static readonly HashSet<string> NeverPacked = new(StringComparer.OrdinalIgnoreCase)
     {
         ".cs", ".meta", ".scene", ".csproj", ".sln", ".dll", ".exe", ".pdb", ".bak"
     };
+
+    /// <summary>
+    /// Text report of what the build ships and why, largest reasons first, then every file with its reason.
+    /// Returns the reasons with their file count and size, largest first.
+    /// </summary>
+    public static List<(string Reason, int Files, long Bytes)> WriteReport(Result result, string reportPath)
+    {
+        static long Size(string f) { try { return new FileInfo(f).Length; } catch { return 0; } }
+        var rows = result.Files.Select(f => (File: f, Reason: result.Reasons.TryGetValue(f, out var r) ? r : "sidecar", Bytes: Size(f))).ToList();
+        var groups = rows.GroupBy(r => r.Reason)
+            .Select(g => (Reason: g.Key, Files: g.Count(), Bytes: g.Sum(x => x.Bytes)))
+            .OrderByDescending(g => g.Bytes).ToList();
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"Build assets: {rows.Count} file(s), {rows.Sum(r => r.Bytes) / (1024.0 * 1024.0):F0} MB");
+        sb.AppendLine();
+        sb.AppendLine("By reason (largest first):");
+        foreach (var g in groups)
+            sb.AppendLine($"  {g.Bytes / (1024.0 * 1024.0),9:F1} MB  {g.Files,6} file(s)  {g.Reason}");
+        sb.AppendLine();
+        sb.AppendLine("Files:");
+        foreach (var r in rows.OrderBy(r => r.Reason, StringComparer.OrdinalIgnoreCase).ThenBy(r => r.File, StringComparer.OrdinalIgnoreCase))
+            sb.AppendLine($"  {r.Bytes / (1024.0 * 1024.0),9:F2} MB  {r.File}  <-  {r.Reason}");
+        Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
+        File.WriteAllText(reportPath, sb.ToString());
+        return groups;
+    }
 
     /// <summary>Absolute paths under Assets that the build scenes need. See <see cref="Collect"/> for the full result.</summary>
     public static IReadOnlyList<string> CollectForScenes(Project proj, IEnumerable<string> scenePaths)
@@ -105,6 +142,7 @@ public static class BuildAssetCollector
         Dictionary<string, List<string>>? byName = null; // file name → every file under Assets with that name
         bool inMaterial = false;                           // the document being read is a .material
         bool planetContentAdded = false;
+        string reason = "";
 
         foreach (var scene in scenes)
             pending.Enqueue(scene);
@@ -112,6 +150,7 @@ public static class BuildAssetCollector
         ScanScripts();
 
         // Data assets and string tables are loaded by path from code (DataAsset.Load, Localization), so ship them all.
+        reason = "data asset / localization table (all are shipped)";
         try
         {
             foreach (var f in Directory.EnumerateFiles(assetsRoot, "*", SearchOption.AllDirectories))
@@ -140,6 +179,7 @@ public static class BuildAssetCollector
             }
 
             bool isScene = sceneSet.Contains(docPath);
+            reason = (isScene ? "scene " : "named in ") + ShortPath(docPath);
             inMaterial = Path.GetExtension(docPath).Equals(".material", StringComparison.OrdinalIgnoreCase);
             foreach (Match m in QuotedFile.Matches(text))
                 Reference(m.Groups[1].Value, isScene);
@@ -256,12 +296,15 @@ public static class BuildAssetCollector
             {
                 if (candidate == null || !Directory.Exists(candidate)) continue;
                 if (!IsUnder(candidate, assetsRoot)) continue; // also rejects the Assets folder itself
+                var outer = reason;
+                reason = $"whole folder \"{stored}\" ({outer})";
                 try
                 {
                     foreach (var f in Directory.EnumerateFiles(candidate, "*", SearchOption.AllDirectories))
                         AddFile(f);
                 }
                 catch { /* best-effort */ }
+                reason = outer;
                 return;
             }
         }
@@ -272,7 +315,9 @@ public static class BuildAssetCollector
             var ext = Path.GetExtension(abs);
             if (NeverPacked.Contains(ext)) return;
             if (inMaterial) result.MaterialTextures.Add(abs);
+            else result.NonMaterialFiles.Add(abs);
             if (!files.Add(abs)) return;
+            result.Reasons.TryAdd(abs, reason);
             // Texture import settings (filter/wrap/mips) live in "<image>.import.json" beside the image.
             if (File.Exists(abs + Game_Engine.Core.Rendering.TextureImportSettings.SidecarSuffix))
                 files.Add(abs + Game_Engine.Core.Rendering.TextureImportSettings.SidecarSuffix);
@@ -291,8 +336,12 @@ public static class BuildAssetCollector
             }
         }
 
+        string ShortPath(string p) => Path.GetRelativePath(rootPath, p).Replace('\\', '/');
+
         void IncludePlanetContent()
         {
+            var outer = reason;
+            reason = $"planet content: all of Biomes/, Animals/ and every shader ({outer})";
             foreach (var folder in new[] { "Biomes", "Animals" })
             {
                 var dir = Path.Combine(assetsRoot, folder);
@@ -306,6 +355,7 @@ public static class BuildAssetCollector
                 foreach (var f in Directory.EnumerateFiles(assetsRoot, pattern, SearchOption.AllDirectories))
                     AddFile(f);
             }
+            reason = outer;
         }
 
         // ---- scripts -----------------------------------------------------------------------
@@ -327,6 +377,7 @@ public static class BuildAssetCollector
 
             foreach (var script in scripts)
             {
+                reason = "string in script " + ShortPath(script);
                 string[] lines;
                 try { lines = File.ReadAllLines(script); }
                 catch { continue; }
@@ -377,6 +428,8 @@ public static class BuildAssetCollector
                 {
                     if (candidate == null || !IsUnder(candidate, assetsRoot)) continue;
                     if (File.Exists(candidate)) { AddFile(candidate); return; }
+                    // "Assets/Foo/" with a trailing slash is a path prefix (StartsWith, string building), not a folder load.
+                    if (value.EndsWith('/') || value.EndsWith('\\')) return;
                     if (Directory.Exists(candidate)) { ReferenceFolder(value); return; }
                 }
                 return;
@@ -572,7 +625,8 @@ public static class BuildAssetCollector
     {
         try
         {
-            var full = Path.GetFullPath(path);
+            // "Assets/" resolves to "...\Assets\", which must not count as inside Assets.
+            var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var prefix = Path.GetFullPath(root)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;

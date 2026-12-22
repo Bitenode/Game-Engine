@@ -16,7 +16,8 @@ A full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalon
 | 3D Import         | AssimpNet                                     | 4.1.0     | FBX, OBJ, glTF 2 / GLB, DAE model loading |
 | Image Loading     | SkiaSharp                                     | 4.151.1 (desktop); 3.119.2 Android | PNG, JPG, BMP texture decoding |
 | Scripting         | Roslyn (Microsoft.CodeAnalysis.CSharp)        | 5.9.0     | Runtime C# compilation and hot-reload      |
-| Audio             | NAudio (Windows) / OpenAL (non-Windows)       | 3.0.1     | Playback, shared mixer, clip cache        |
+| Audio             | NAudio (Windows) / OpenAL (non-Windows)       | 3.0.1     | Playback, shared mixer, clip cache, streaming |
+| Audio decoding    | NVorbis (OGG) / NLayer (MP3 off Windows)      | 0.10.5 / 3.1.0 | Fully managed decoders for every player |
 | Reactive          | System.Reactive                               | 7.0.0     | Event-driven programming patterns          |
 | Code Generation   | AutoConstructor                               | 5.6.0     | Source-generated constructors               |
 
@@ -265,8 +266,8 @@ Game-Engine/
 │   ├── DialogueEditorWindow.cs  # Dialogue tree editor (opened from inspector)
 │   ├── Inspector/               # Inspector helpers (catalog, asset paths, component registry, folds)
 │   ├── HierarchyPanel.axaml.cs  # Scene tree view (name/component filters + collapsible filter strip)
-│   ├── EditorCommandPaletteWindow.cs # Ctrl+Shift+P command palette (CommandRegistry)
-│   ├── EditorQuickOpenWindow.cs # Ctrl+P project file quick open
+│   ├── EditorCommandPaletteWindow.cs # Ctrl+Shift+A command palette (CommandRegistry)
+│   ├── EditorQuickOpenWindow.cs # Ctrl+O project file quick open
 │   ├── ProjectPanel.axaml.cs    # File browser
 │   ├── ConsolePanel.axaml.cs    # Log console
 │   ├── AnimationPanel.axaml.cs  # Animation editor
@@ -386,7 +387,7 @@ The scene is a forest of `GameObject` trees. `SceneService.Root` holds the top-l
 | `ExtensionService` | Discovers, loads, and hot-reloads editor extensions from compiled assemblies using collectible `AssemblyLoadContext` |
 | `CommandRegistry` | Central command registration and invocation system for menus and shortcuts |
 | `AudioManager` | Volume channels (Master/Music/SFX), `AudioSource` registry, listener management, global playback control |
-| `AudioBackend` | Windows: NAudio 3.0.1 — `AudioClipCache` + mixer DSP. Non-Windows player: OpenAL; clips decode wav/ogg/mp3/flac to PCM via `AudioPcmDecoder` (NAudio where available). Mixer groups persist to `ProjectSettings/audio.mixer.json`. |
+| `AudioBackend` | Windows: NAudio 3.0.1 — `AudioClipCache` + mixer DSP. Non-Windows player: OpenAL; clips decode wav/ogg/mp3 to PCM in the background via `AudioDecoders` (NVorbis / NLayer / NAudio where available), long clips stream. Mixer groups persist to `ProjectSettings/audio.mixer.json`. |
 | `Log` | Global logging with severity levels (Info, Warning, Error, Success, Debug); messages appear in the Console panel |
 | `SceneManager` | Runtime scene loading — deferred to next frame, safe tear-down/rebuild, `SceneLoaded` event |
 | `SceneQuery` | Scene search utilities — `FindByName()` (case-insensitive default), `FindByPath()`, `FindBehaviors<T>()`. Traversal skips disabled GameObjects; `FindBehaviors<T>()` only returns behaviors where `IsActiveAndEnabled` is true |

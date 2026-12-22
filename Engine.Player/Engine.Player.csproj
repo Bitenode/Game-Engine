@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net9.0;net9.0-windows10.0.19041.0</TargetFrameworks>
+    <TargetFrameworks>net9.0;net9.0-windows;net9.0-windows10.0.19041.0</TargetFrameworks>
     <Nullable>enable</Nullable>
     <NoWarn>$(NoWarn);CS8618;CS8600;CS8601;CS8602;CS8603;CS8604;CS8619;CS8620;CS8622;CS8625;CS1570;CS0169;CS0414</NoWarn>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -20,6 +20,11 @@
 
   <PropertyGroup Condition="'$(TargetFramework)'=='net9.0'">
     <RuntimeIdentifiers>win-x64;win-arm64;osx-x64;osx-arm64;linux-x64;linux-arm64</RuntimeIdentifiers>
+  </PropertyGroup>
+  <!-- Windows desktop (unpackaged) player. NAudio only ships WaveOut (NAudio.WinMM) for Windows TFMs. -->
+  <PropertyGroup Condition="'$(TargetFramework)'=='net9.0-windows'">
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <DefineConstants>$(DefineConstants);WINDOWS</DefineConstants>
   </PropertyGroup>
   <PropertyGroup Condition="'$(TargetFramework)'=='net9.0-windows10.0.19041.0'">
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
@@ -44,11 +49,6 @@
   <!-- Player-specific define so shared Core files can #if !PLAYER -->
   <PropertyGroup>
     <DefineConstants>$(DefineConstants);PLAYER</DefineConstants>
-  </PropertyGroup>
-
-  <!-- Unpackaged Windows publish (net9.0 + win-* RID) also uses NAudio. -->
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' AND $(RuntimeIdentifier.StartsWith('win'))">
-    <DefineConstants>$(DefineConstants);WINDOWS</DefineConstants>
   </PropertyGroup>
 
   <!-- Android host lives in Engine.Player.Android; keep stubs out of desktop builds -->
@@ -78,6 +78,8 @@
     <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.1" />
 
     <PackageReference Include="NAudio" Version="3.0.1" />
+    <PackageReference Include="NVorbis" Version="0.10.5" />
+    <PackageReference Include="NLayer" Version="3.1.0" />
 
     <PackageReference Include="BCnEncoder.Net" Version="2.3.0" />
     <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="14.16.0" />

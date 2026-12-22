@@ -85,15 +85,59 @@ public static class TransformUtil
         return c;
     }
 
-    /// S * R * T (matches your SceneView order)
-    public static SN.Matrix4x4 WorldFromTransform(Transform t)
+    /// Local S * R * T (matches SceneView order). Cached on the transform.
+    public static SN.Matrix4x4 WorldFromTransform(Transform t) => t.LocalMatrix;
+
+    /// <summary>
+    /// Closed-form inverse of <see cref="SN.Quaternion.CreateFromYawPitchRoll"/>: returns Euler degrees
+    /// (pitch=X, yaw=Y, roll=Z) in the convention of <see cref="Transform.Rotation"/>.
+    /// </summary>
+    public static Vector3 EulerDegreesFromQuaternion(SN.Quaternion q)
     {
-        var s = SN.Matrix4x4.CreateScale((float)t.Scale.X, (float)t.Scale.Y, (float)t.Scale.Z);
-        var r = t.TryGetExplicitRotationMatrix(out var explicitR)
-            ? explicitR
-            : SN.Matrix4x4.CreateFromQuaternion(t.GetRotationQuaternion());
-        var tr = SN.Matrix4x4.CreateTranslation((float)t.Position.X, (float)t.Position.Y, (float)t.Position.Z);
-        return s * r * tr;
+        var e = EulerRadiansFromQuaternion(q);
+        const double r2d = 180.0 / Math.PI;
+        return new Vector3(e.X * r2d, e.Y * r2d, e.Z * r2d);
+    }
+
+    /// <summary>Same as <see cref="EulerDegreesFromQuaternion"/> in radians (X=pitch, Y=yaw, Z=roll).</summary>
+    public static SN.Vector3 EulerRadiansFromQuaternion(SN.Quaternion q)
+    {
+        if (q.LengthSquared() < 1e-12f) return SN.Vector3.Zero;
+        var m = SN.Matrix4x4.CreateFromQuaternion(SN.Quaternion.Normalize(q));
+        // Row-vector M = Rz(roll) * Rx(pitch) * Ry(yaw): M32 = -sin(pitch).
+        float sp = Math.Clamp(-m.M32, -1f, 1f);
+        float pitch = MathF.Asin(sp);
+        float yaw, roll;
+        if (MathF.Abs(sp) < 0.99999f)
+        {
+            yaw = MathF.Atan2(m.M31, m.M33);
+            roll = MathF.Atan2(m.M12, m.M22);
+        }
+        else
+        {
+            yaw = MathF.Atan2(-m.M13, m.M11);
+            roll = 0f;
+        }
+        return new SN.Vector3(pitch, yaw, roll);
+    }
+
+    /// <summary>Rotation whose -Z axis points along <paramref name="forward"/> with +Y as close to <paramref name="up"/> as possible.</summary>
+    public static SN.Quaternion LookRotation(SN.Vector3 forward, SN.Vector3 up)
+    {
+        if (forward.LengthSquared() < 1e-12f) return SN.Quaternion.Identity;
+        var f = SN.Vector3.Normalize(forward);
+        if (up.LengthSquared() < 1e-12f) up = SN.Vector3.UnitY;
+        var u = SN.Vector3.Normalize(up);
+        if (MathF.Abs(SN.Vector3.Dot(f, u)) > 0.9999f)
+            u = MathF.Abs(f.Y) < 0.9f ? SN.Vector3.UnitY : SN.Vector3.UnitZ;
+        var right = SN.Vector3.Normalize(SN.Vector3.Cross(f, u));
+        var trueUp = SN.Vector3.Cross(right, f);
+        var m = new SN.Matrix4x4(
+            right.X, right.Y, right.Z, 0f,
+            trueUp.X, trueUp.Y, trueUp.Z, 0f,
+            -f.X, -f.Y, -f.Z, 0f,
+            0f, 0f, 0f, 1f);
+        return SN.Quaternion.Normalize(SN.Quaternion.CreateFromRotationMatrix(m));
     }
 
     /// <summary>

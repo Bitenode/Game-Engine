@@ -190,10 +190,13 @@
 						<MenuItem Header="_Open Project..."  x:Name="MI_OpenProject"/>
 						<MenuItem Header="Project _hub…"     x:Name="MI_WelcomeHub"/>
 						<Separator/>
+						<MenuItem Header="_New Scene" x:Name="MI_NewScene" InputGesture="Ctrl+N" IsEnabled="False"/>
 						<MenuItem Header="_Save Scene"
 								  x:Name="MI_SaveScene"
 								  IsEnabled="False"
+								  InputGesture="Ctrl+S"
 								  Click="OnMenuSaveScene_Click" />
+						<MenuItem Header="Save Scene _As…" x:Name="MI_SaveSceneAs" InputGesture="Ctrl+Shift+S" IsEnabled="False"/>
 						<MenuItem Header="_Load Scene"
 								  x:Name="MI_LoadScene"
 								  IsEnabled="False"
@@ -223,6 +226,58 @@
 					<MenuItem Header="_Edit" x:Name="MI_EditRoot">
 						<MenuItem Header="_Undo" x:Name="MI_EditUndo" InputGesture="Ctrl+Z" IsEnabled="False"/>
 						<MenuItem Header="_Redo" x:Name="MI_EditRedo" InputGesture="Ctrl+Y" IsEnabled="False"/>
+						<Separator/>
+						<MenuItem Header="Cu_t"            x:Name="MI_EditCut"       InputGesture="Ctrl+X"/>
+						<MenuItem Header="_Copy"           x:Name="MI_EditCopy"      InputGesture="Ctrl+C"/>
+						<MenuItem Header="_Paste"          x:Name="MI_EditPaste"     InputGesture="Ctrl+V"/>
+						<MenuItem Header="_Duplicate"      x:Name="MI_EditDuplicate" InputGesture="Ctrl+D"/>
+						<MenuItem Header="De_lete"         x:Name="MI_EditDelete"    InputGesture="Delete"/>
+						<Separator/>
+						<MenuItem Header="Select _All"     x:Name="MI_EditSelectAll" InputGesture="Ctrl+A"/>
+						<MenuItem Header="_Frame Selected" x:Name="MI_EditFrame"     InputGesture="F"/>
+						<Separator/>
+						<MenuItem Header="Play / Stop"     x:Name="MI_EditPlay"      InputGesture="Ctrl+P"/>
+						<MenuItem Header="Pause / Resume"  x:Name="MI_EditPause"     InputGesture="Ctrl+Shift+P"/>
+						<MenuItem Header="Step Frame"      x:Name="MI_EditStep"      InputGesture="Ctrl+Alt+P"/>
+						<Separator/>
+						<MenuItem Header="Pr_eferences…"   x:Name="MI_Preferences"/>
+					</MenuItem>
+
+					<MenuItem Header="_Assets" x:Name="MI_AssetsRoot">
+						<MenuItem Header="_Create">
+							<MenuItem Header="Folder"     x:Name="MI_AssetCreateFolder"/>
+							<MenuItem Header="C# Script"  x:Name="MI_AssetCreateScript"/>
+							<MenuItem Header="Material"   x:Name="MI_AssetCreateMaterial"/>
+						</MenuItem>
+						<MenuItem Header="_Import New Asset…"  x:Name="MI_AssetImport"/>
+						<MenuItem Header="_Reveal in Explorer" x:Name="MI_AssetReveal"/>
+						<MenuItem Header="Re_fresh"            x:Name="MI_AssetRefresh"/>
+					</MenuItem>
+
+					<MenuItem Header="_GameObject" x:Name="MI_GameObjectRoot">
+						<MenuItem Header="Create _Empty"       Tag="Empty"/>
+						<MenuItem Header="Create Empty _Child" x:Name="MI_GoEmptyChild"/>
+						<MenuItem Header="_3D Object">
+							<MenuItem Header="Cube"     Tag="Cube"/>
+							<MenuItem Header="Sphere"   Tag="Sphere"/>
+							<MenuItem Header="Plane"    Tag="Plane"/>
+							<MenuItem Header="Quad"     Tag="Quad"/>
+							<MenuItem Header="Cone"     Tag="Cone"/>
+							<MenuItem Header="Cylinder" Tag="Cylinder"/>
+						</MenuItem>
+						<MenuItem Header="_Light">
+							<MenuItem Header="Directional Light" Tag="Directional Light"/>
+							<MenuItem Header="Point Light"       Tag="Point Light"/>
+							<MenuItem Header="Spot Light"        Tag="Spot Light"/>
+						</MenuItem>
+						<MenuItem Header="_Camera"       Tag="Camera"/>
+						<MenuItem Header="_Audio Source" Tag="Audio Source"/>
+						<MenuItem Header="2D _Sprite"    Tag="Sprite"/>
+						<MenuItem Header="_UI">
+							<MenuItem Header="Canvas" Tag="Canvas"/>
+							<MenuItem Header="Text"   Tag="Text"/>
+							<MenuItem Header="Button" Tag="Button"/>
+						</MenuItem>
 					</MenuItem>
 
 					<MenuItem Header="_Window" x:Name="MI_WindowRoot">
@@ -343,7 +398,7 @@
 		<Border x:Name="WorkspaceBackdrop"
 				Background="{DynamicResource SystemControlPageBackgroundChromeLowBrush}"
 				Padding="6">
-			<Grid>
+			<Grid x:Name="MainDockGrid">
 				<Grid.ColumnDefinitions>
 					<ColumnDefinition Width="280"/>
 					<ColumnDefinition Width="6"/>
@@ -364,7 +419,7 @@
 				<GridSplitter Classes="editor-splitter editor-splitter-v" Grid.Row="0" Grid.Column="1" ResizeDirection="Columns"/>
 
 				<!-- Center documents (split: Scene + Game) -->
-				<Grid Grid.Row="0" Grid.Column="2">
+				<Grid x:Name="CenterSplitGrid" Grid.Row="0" Grid.Column="2">
 					<Grid.ColumnDefinitions>
 						<ColumnDefinition Width="*"/>
 						<ColumnDefinition Width="6"/>

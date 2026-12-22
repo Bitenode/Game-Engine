@@ -45,18 +45,22 @@ namespace Game_Engine.Core.Rendering
         {
             var json = Game_Engine.Core.IO.AtomicFile.ReadAllTextWithBackupFallback(absPath);
             var asset = JsonSerializer.Deserialize<ShaderAsset>(json, s_json);
-            if (asset != null && asset.Version > CurrentFormatVersion)
-            {
-                Log.Warning($"[ShaderAsset] '{Path.GetFileName(absPath)}' has format version {asset.Version} (supported: {CurrentFormatVersion}). Attempting to load anyway.");
-            }
+            if (asset != null
+                && !Game_Engine.Core.IO.FormatVersionGuard.NoteLoaded(absPath, asset.Version, CurrentFormatVersion, "ShaderAsset")
+                && Migrations.NeedsMigration(asset.Version))
+                asset = JsonSerializer.Deserialize<ShaderAsset>(Migrations.MigrateJson(json, asset.Version), s_json) ?? asset;
             return asset;
         }
 
+        /// <summary>Upgrade steps for older .shader files.</summary>
+        public static readonly Game_Engine.Core.IO.FormatMigrations Migrations = new("ShaderAsset", CurrentFormatVersion);
+
         public static void Save(string absPath, ShaderAsset sa)
         {
-            if (sa.Version <= 0) sa.Version = CurrentFormatVersion;
+            var target = Game_Engine.Core.IO.FormatVersionGuard.ResolveSavePath(absPath, CurrentFormatVersion, "ShaderAsset");
+            if (sa.Version <= 0 || sa.Version > CurrentFormatVersion) sa.Version = CurrentFormatVersion;
             var json = JsonSerializer.Serialize(sa, s_json);
-            Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(absPath, json);
+            Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(target, json);
         }
     }
 }

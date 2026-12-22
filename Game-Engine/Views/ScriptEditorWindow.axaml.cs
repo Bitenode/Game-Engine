@@ -1033,6 +1033,11 @@ public partial class ScriptEditorWindow : Window
 
     private static Task<(int files, int typesLoaded)> RunCompileProjectScriptsAsync(Action<string>? statusSink, bool allowEmpty = false)
     {
+        if (ProjectTrust.IsRestricted)
+        {
+            Log.Warning("[Trust] Restricted Mode: project scripts are not compiled. Run 'Project: Trust Project' from the command palette to enable them.");
+            return Task.FromResult((0, 0));
+        }
         return Task.Run(() =>
         {
             var roots = CandidateScriptRoots().ToList();

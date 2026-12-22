@@ -111,6 +111,15 @@ namespace Game_Engine.Core
             }
         }
 
+        /// <summary>Forget the decoded pixels for <paramref name="path"/> so the next <see cref="FromFile"/> re-reads the file.</summary>
+        public static bool EvictFromFileCache(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            var key = ResolveExisting(path) ?? path;
+            lock (s_fromFileLock)
+                return s_fromFileCache.Remove(key);
+        }
+
         /// <summary>
         /// Decode without keeping the pixels in the shared cache. Build steps read hundreds of images
         /// once each, and caching them would hold all of that in the editor's memory.
@@ -126,6 +135,8 @@ namespace Game_Engine.Core
         static Texture2D LoadFromFileUncached(string path)
         {
             string ext = Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".dds")
+                return DecodeDds(path);
 
 #if XBOX_UWP
             // The Xbox build converts Photoshop grass cards to a PNG beside the original path.
@@ -205,6 +216,34 @@ namespace Game_Engine.Core
             return new Texture2D((int)img.Width, (int)img.Height, rgba, Path.GetFullPath(path));
         }
 #endif
+
+        /// <summary>
+        /// CPU pixels of a cooked BCn <c>.dds</c> (top mip). The GPU upload still uses the compressed blocks;
+        /// these pixels serve alpha checks and CPU-side readers. BC5 stores only X/Y, so Z is rebuilt.
+        /// </summary>
+        static Texture2D DecodeDds(string path)
+        {
+            BCnEncoder.Shared.ImageFiles.DdsFile dds;
+            using (var fs = File.OpenRead(path))
+                dds = BCnEncoder.Shared.ImageFiles.DdsFile.Load(fs);
+            var decoder = new BCnEncoder.Decoder.BcDecoder();
+            var format = decoder.GetFormat(dds);
+            var pixels = decoder.Decode(dds);
+            int width = (int)dds.header.dwWidth, height = (int)dds.header.dwHeight;
+            var rgba = new byte[width * height * 4];
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(pixels.AsSpan(0, width * height)).CopyTo(rgba);
+            if (format == BCnEncoder.Shared.CompressionFormat.Bc5)
+            {
+                for (int i = 0; i < rgba.Length; i += 4)
+                {
+                    float x = rgba[i] / 127.5f - 1f, y = rgba[i + 1] / 127.5f - 1f;
+                    float z = MathF.Sqrt(MathF.Max(0f, 1f - x * x - y * y));
+                    rgba[i + 2] = (byte)Math.Clamp((int)MathF.Round((z + 1f) * 127.5f), 0, 255);
+                    rgba[i + 3] = 255;
+                }
+            }
+            return new Texture2D(width, height, rgba, Path.GetFullPath(path));
+        }
 
         static Texture2D DecodeTga(byte[] data, string debugPath)
         {

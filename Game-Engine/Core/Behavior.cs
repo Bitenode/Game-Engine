@@ -47,22 +47,66 @@ namespace Game_Engine.Core
                 if (Set(ref _enabled, value))
                 {
                     if (_enabled)
-                    {
                         EnsureRequiredComponents();      // still enforced on enable
-                        SafeCall(OnEnable, nameof(OnEnable));
-                        if (LogLifecycle) LogDebug("Enabled");
-                    }
-                    else
-                    {
-                        StopAllCoroutinesAndInvokes();
-                        SafeCall(OnDisable, nameof(OnDisable));
-                        if (LogLifecycle) LogDebug("Disabled");
-                    }
+                    __RefreshEnableState();
                     SceneService.NotifyChanged();
                     EnabledChanged?.Invoke(this, _enabled);
                 }
             }
         }
+
+        /// <summary>True between OnEnable and the matching OnDisable.</summary>
+        bool _enableNotified;
+        bool _enabledBeforeDestroy = true;
+
+        /// <summary>
+        /// Bring OnEnable/OnDisable in line with <see cref="IsActiveAndEnabled"/>. During Play, a component that
+        /// becomes active on a GameObject in the scene is also awoken (once) and queued for Start.
+        /// </summary>
+        internal void __RefreshEnableState() => RefreshEnableState(null);
+
+        internal void RefreshEnableState(bool? liveInScene, bool? goActive = null)
+        {
+            bool want = !_destroyed && _enabled && (goActive ?? gameObject?.IsActiveInHierarchy ?? true);
+            if (want == _enableNotified) return;
+
+            if (want)
+            {
+                bool live = RuntimeLifecycle.IsPlaying && gameObject != null
+                    && (liveInScene ?? RuntimeLifecycle.IsLive(gameObject));
+                if (live && !_awoken)
+                {
+                    __Awake();
+                    // Awake may disable or destroy this component.
+                    if (_destroyed || !_enabled || _enableNotified) return;
+                }
+                // Built off-scene during Play (Instantiate, new GameObject): OnEnable waits for Awake on attach.
+                else if (!live && !_awoken && RuntimeLifecycle.IsPlaying && gameObject != null && !gameObject.IsInScene)
+                    return;
+                _enableNotified = true;
+                SafeCall(OnEnable, nameof(OnEnable));
+                if (LogLifecycle) LogDebug("Enabled");
+                if (live && !_started) RuntimeLifecycle.QueueStart(this);
+            }
+            else
+            {
+                _enableNotified = false;
+                StopAllCoroutinesAndInvokes();
+                SafeCall(OnDisable, nameof(OnDisable));
+                if (LogLifecycle) LogDebug("Disabled");
+            }
+        }
+
+        /// <summary>Re-attach after <see cref="__OnDestroy"/> (undo of a component removal re-inserts the same instance).</summary>
+        internal void __ReviveIfDestroyed()
+        {
+            if (!_destroyed) return;
+            _destroyed = false;
+            _enabled = _enabledBeforeDestroy;
+        }
+
+        internal bool IsAwake => _awoken;
+        internal bool HasStarted => _started;
 
         /// <summary>
         /// Set Enabled without firing OnEnable/OnDisable, SceneService.NotifyChanged, or EnabledChanged.
@@ -104,7 +148,9 @@ namespace Game_Engine.Core
         [Persist] public bool LogLifecycle { get; set; } = false;
 
         public Transform Transform => gameObject?.Transform ?? new Transform();
-        public bool IsActiveAndEnabled => Enabled && (gameObject?.IsActiveInHierarchy ?? true);
+
+        /// <summary>Enabled, not destroyed, and its GameObject plus every ancestor is enabled. Systems should gate on this.</summary>
+        public bool IsActiveAndEnabled => _enabled && !_destroyed && (gameObject?.IsActiveInHierarchy ?? true);
         public event Action<Behavior, bool>? EnabledChanged;
 
         // -- Runtime lifecycle (engine drives these internal calls) ------------------
@@ -166,12 +212,14 @@ namespace Game_Engine.Core
             StopAllCoroutinesAndInvokes();
             // Ensure OnDisable runs before OnDestroy so that components
             // can clean up static registries (e.g., PostProcessVolume._volumes).
-            if (_enabled)
+            if (_enableNotified)
             {
-                _enabled = false;
+                _enableNotified = false;
                 SafeCall(OnDisable, nameof(OnDisable));
                 if (LogLifecycle) LogDebug("Disabled (via Destroy)");
             }
+            _enabledBeforeDestroy = _enabled;
+            _enabled = false;
             EventBus.UnsubscribeAll(this);
             SafeCall(OnDestroy, nameof(OnDestroy));
             if (LogLifecycle) LogDebug("OnDestroy");
@@ -180,12 +228,9 @@ namespace Game_Engine.Core
         internal void __RestoreAfterUndoDelete(bool wasEnabled)
         {
             _destroyed = false;
-            if (wasEnabled && !_enabled)
-            {
-                _enabled = true;
-                SafeCall(OnEnable, nameof(OnEnable));
-                if (LogLifecycle) LogDebug("Restored (via Undo)");
-            }
+            if (wasEnabled) _enabled = true;
+            __RefreshEnableState();
+            if (LogLifecycle && _enableNotified) LogDebug("Restored (via Undo)");
         }
 
         // -- Overridable ------------------------------------------------------------
@@ -195,8 +240,9 @@ namespace Game_Engine.Core
         public virtual void Update() { }
         public virtual void FixedUpdate() { }
         public virtual void LateUpdate() { }
-        public virtual void OnEnable() { }
-        public virtual void OnDisable() { }
+        // Bookkeeping here keeps direct OnEnable()/OnDisable() calls (deserializers, prefab code) in sync.
+        public virtual void OnEnable() { _enableNotified = true; }
+        public virtual void OnDisable() { _enableNotified = false; }
         public virtual void OnDestroy() { }
 
         /// <summary>
@@ -267,9 +313,49 @@ namespace Game_Engine.Core
         static void SafeCall(Action call, string where) { try { call(); } catch (Exception ex) { Log.Error(ex, where); } }
 
         // -------- QoL ----------------------------------------------------------
-        protected T? GetComponent<T>() where T : Behavior => gameObject?.Behaviors?.OfType<T>().FirstOrDefault();
+        /// <summary>First component of type <typeparamref name="T"/> (class or interface) on this GameObject, or null.</summary>
+        public T? GetComponent<T>() where T : class => gameObject?.GetComponent<T>();
+        public bool TryGetComponent<T>(out T? component) where T : class
+        {
+            component = GetComponent<T>();
+            return component != null;
+        }
+        public List<T> GetComponents<T>() where T : class => gameObject?.GetComponents<T>() ?? new List<T>();
+        public T? GetComponentInChildren<T>(bool includeInactive = false) where T : class => gameObject?.GetComponentInChildren<T>(includeInactive);
+        public List<T> GetComponentsInChildren<T>(bool includeInactive = false) where T : class
+            => gameObject?.GetComponentsInChildren<T>(includeInactive) ?? new List<T>();
+        public T? GetComponentInParent<T>() where T : class => gameObject?.GetComponentInParent<T>();
+
+        /// <summary>Add a component to this GameObject. During Play it gets Awake + OnEnable now and Start before its first Update.</summary>
+        public T AddComponent<T>() where T : Behavior, new()
+            => gameObject?.AddComponent<T>() ?? throw new InvalidOperationException("Component is not attached to a GameObject.");
+
+        public bool CompareTag(string tag) => gameObject?.CompareTag(tag) ?? false;
+
         protected T GetComponentRequired<T>() where T : Behavior => GetComponent<T>() ?? throw new InvalidOperationException($"{typeof(T).Name} not found on {gameObject?.Name ?? "<null>"}");
         protected bool HasComponent<T>() where T : Behavior => GetComponent<T>() != null;
+
+        // -------- Object-style statics (callable unqualified from scripts) -----
+        /// <summary>Destroy a GameObject and its children (OnDisable/OnDestroy run recursively).</summary>
+        public static void Destroy(GameObject? go) => GameObject.Destroy(go);
+        /// <summary>Destroy after <paramref name="delaySeconds"/> of scaled time.</summary>
+        public static void Destroy(GameObject? go, float delaySeconds) => GameObject.Destroy(go, delaySeconds);
+        /// <summary>Remove a component (OnDisable then OnDestroy).</summary>
+        public static void Destroy(Behavior? component) => GameObject.Destroy(component);
+
+        public static GameObject? Instantiate(GameObject original) => GameObject.Instantiate(original);
+        public static GameObject? Instantiate(GameObject original, GameObject? parent) => GameObject.Instantiate(original, parent);
+        public static GameObject? Instantiate(GameObject original, System.Numerics.Vector3 position, System.Numerics.Quaternion rotation, GameObject? parent = null)
+            => GameObject.Instantiate(original, position, rotation, parent);
+        public static GameObject? Instantiate(Prefab prefab, System.Numerics.Vector3 position, System.Numerics.Quaternion rotation, GameObject? parent = null)
+            => prefab?.Instantiate(position, rotation, parent);
+
+        public static T? FindObjectOfType<T>(bool includeInactive = false) where T : class => GameObject.FindObjectOfType<T>(includeInactive);
+        public static List<T> FindObjectsOfType<T>(bool includeInactive = false) where T : class => GameObject.FindObjectsOfType<T>(includeInactive);
+
+        /// <summary>Keep the root of <paramref name="go"/> alive across Single-mode scene loads.</summary>
+        public static void DontDestroyOnLoad(GameObject? go) => SceneManager.DontDestroyOnLoad(go);
+
         protected T GetOrAddComponent<T>() where T : Behavior, new()
         {
             var c = GetComponent<T>();

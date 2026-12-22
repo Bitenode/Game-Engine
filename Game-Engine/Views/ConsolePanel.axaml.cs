@@ -1,7 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Collections.Specialized;
 using System.Linq;
+using System.Text;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -9,35 +10,41 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Avalonia;
 using Game_Engine.Core;
+using Game_Engine.Core.Editor;
 
 namespace Game_Engine.Views;
 
 public partial class ConsolePanel : UserControl
 {
-    public ObservableCollection<LogItem> AllLogs { get; } = new();
-    public ObservableCollection<LogItem> VisibleLogs { get; } = new();
+    public ObservableCollection<ConsoleRow> VisibleLogs { get; } = new();
 
     // The console shares the UI thread with the game loop. Rebuilding the whole
     // visible list per log line made every message cost O(n) layout work, so appends
     // are incremental, the buffer is capped, and autoscroll is coalesced per tick.
-    const int MaxRetainedLogs = 2000;
-    const int TrimBatch = 250;
     bool _scrollQueued;
-
-    private static readonly object InstancesLock = new();
-    private static readonly System.Collections.Generic.List<ConsolePanel> Instances = new();
+    bool _countsQueued;
+    readonly Dictionary<(LogSeverity, string), ConsoleRow> _collapsed = new();
 
     public ConsolePanel()
     {
         InitializeComponent();
         DataContext = this;
+        ConsoleLogStore.EnsureHooked();
 
-        lock (InstancesLock)
-            Instances.Add(this);
+        AttachedToVisualTree += (_, __) =>
+        {
+            ConsoleLogStore.Appended -= AppendLog;
+            ConsoleLogStore.Appended += AppendLog;
+            ConsoleLogStore.Reset -= RebuildVisibleLogs;
+            ConsoleLogStore.Reset += RebuildVisibleLogs;
+            ChkCollapse.IsChecked = EditorSettings.ConsoleCollapse;
+            ChkErrorPause.IsChecked = EditorSettings.ConsoleErrorPause;
+            RebuildVisibleLogs();
+        };
         DetachedFromVisualTree += (_, __) =>
         {
-            lock (InstancesLock)
-                Instances.Remove(this);
+            ConsoleLogStore.Appended -= AppendLog;
+            ConsoleLogStore.Reset -= RebuildVisibleLogs;
         };
 
         Input.KeyUp += Input_OnKeyUp;
@@ -61,39 +68,41 @@ public partial class ConsolePanel : UserControl
         ChkError.IsCheckedChanged += (_, __) => RebuildVisibleLogs();
         ChkSuccess.IsCheckedChanged += (_, __) => RebuildVisibleLogs();
         ChkDebug.IsCheckedChanged += (_, __) => RebuildVisibleLogs();
+        ChkCollapse.IsCheckedChanged += (_, __) =>
+        {
+            bool on = ChkCollapse.IsChecked == true;
+            if (EditorSettings.ConsoleCollapse == on) return;
+            EditorSettings.ConsoleCollapse = on;
+            SaveSettingsQuietly();
+            RebuildVisibleLogs();
+        };
+        ChkErrorPause.IsCheckedChanged += (_, __) =>
+        {
+            bool on = ChkErrorPause.IsChecked == true;
+            if (EditorSettings.ConsoleErrorPause == on) return;
+            EditorSettings.ConsoleErrorPause = on;
+            SaveSettingsQuietly();
+        };
 
+        List.SelectionChanged += (_, __) => UpdateDetails();
         List.DoubleTapped += OnListDoubleTapped;
-
-        Log.Logged += OnLogged;
 
         RebuildVisibleLogs();
         Log.Info("Console ready. Type 'help' for commands. Double-click a line with a .cs path to open the editor.");
     }
 
+    static void SaveSettingsQuietly()
+    {
+        try { EditorSettings.Save(); } catch { /* best effort */ }
+    }
+
     /// <summary>Clear all stored lines (e.g. when entering play mode).</summary>
     public static void ClearAllPanels()
     {
-        Dispatcher.UIThread.Post(() =>
-        {
-            lock (InstancesLock)
-            {
-                foreach (var p in Instances.ToArray())
-                    p.ClearAllLocal();
-            }
-        });
+        Dispatcher.UIThread.Post(ConsoleLogStore.Clear);
     }
 
-    void ClearAllLocal()
-    {
-        AllLogs.Clear();
-        VisibleLogs.Clear();
-    }
-
-    void ClearConsoleContent()
-    {
-        AllLogs.Clear();
-        RebuildVisibleLogs();
-    }
+    void ClearConsoleContent() => ConsoleLogStore.Clear();
 
     private void OnConsolePanelKeyDown(object? sender, KeyEventArgs e)
     {
@@ -102,32 +111,33 @@ public partial class ConsolePanel : UserControl
         e.Handled = true;
     }
 
-    private void OnLogged(object? sender, LogItem e)
-    {
-        if (!Dispatcher.UIThread.CheckAccess())
-            Dispatcher.UIThread.Post(() => AppendLog(e), DispatcherPriority.Background);
-        else
-            AppendLog(e);
-    }
+    bool Collapse => ChkCollapse.IsChecked == true;
 
     void AppendLog(LogItem item)
     {
-        if (AllLogs.Count >= MaxRetainedLogs)
-        {
-            for (int i = 0; i < TrimBatch && AllLogs.Count > 0; i++)
-            {
-                var old = AllLogs[0];
-                AllLogs.RemoveAt(0);
-                if (VisibleLogs.Count > 0 && ReferenceEquals(VisibleLogs[0], old))
-                    VisibleLogs.RemoveAt(0);
-            }
-        }
-
-        AllLogs.Add(item);
+        QueueCountsUpdate();
         if (!PassesFilter(item))
             return;
 
-        VisibleLogs.Add(item);
+        if (Collapse)
+        {
+            var key = ConsoleRow.CollapseKey(item);
+            if (_collapsed.TryGetValue(key, out var existing))
+            {
+                existing.Count++;
+                existing.Item = item;
+                if (ReferenceEquals(List.SelectedItem, existing)) UpdateDetails();
+                return;
+            }
+            var row = new ConsoleRow(item);
+            _collapsed[key] = row;
+            VisibleLogs.Add(row);
+        }
+        else
+        {
+            VisibleLogs.Add(new ConsoleRow(item));
+        }
+
         if (ChkAutoScroll.IsChecked != true || _scrollQueued)
             return;
 
@@ -160,19 +170,105 @@ public partial class ConsolePanel : UserControl
 
     void RebuildVisibleLogs()
     {
+        var selected = (List.SelectedItem as ConsoleRow)?.Item;
         VisibleLogs.Clear();
-        foreach (var item in AllLogs)
+        _collapsed.Clear();
+        bool collapse = Collapse;
+        ConsoleRow? reselect = null;
+        foreach (var item in ConsoleLogStore.Items)
         {
-            if (PassesFilter(item))
-                VisibleLogs.Add(item);
+            if (!PassesFilter(item)) continue;
+            ConsoleRow row;
+            if (collapse)
+            {
+                var key = ConsoleRow.CollapseKey(item);
+                if (_collapsed.TryGetValue(key, out var existing))
+                {
+                    existing.Count++;
+                    existing.Item = item;
+                    row = existing;
+                }
+                else
+                {
+                    row = new ConsoleRow(item);
+                    _collapsed[key] = row;
+                    VisibleLogs.Add(row);
+                }
+            }
+            else
+            {
+                row = new ConsoleRow(item);
+                VisibleLogs.Add(row);
+            }
+            if (selected != null && ReferenceEquals(item, selected)) reselect = row;
         }
+        if (reselect != null) List.SelectedItem = reselect;
+        UpdateCounts();
+        UpdateDetails();
+    }
+
+    void QueueCountsUpdate()
+    {
+        if (_countsQueued) return;
+        _countsQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _countsQueued = false;
+            UpdateCounts();
+        }, DispatcherPriority.Background);
+    }
+
+    void UpdateCounts()
+    {
+        ChkInfo.Content = $"Info {ConsoleLogStore.Count(LogSeverity.Info)}";
+        ChkWarn.Content = $"Warn {ConsoleLogStore.Count(LogSeverity.Warning)}";
+        ChkError.Content = $"Error {ConsoleLogStore.Count(LogSeverity.Error)}";
+        ChkSuccess.Content = $"OK {ConsoleLogStore.Count(LogSeverity.Success)}";
+        ChkDebug.Content = $"Debug {ConsoleLogStore.Count(LogSeverity.Debug)}";
+    }
+
+    void UpdateDetails()
+    {
+        if (List.SelectedItem is not ConsoleRow row)
+        {
+            DetailsHost.IsVisible = false;
+            DetailsText.Text = "";
+            return;
+        }
+        DetailsHost.IsVisible = true;
+        DetailsText.Text = FormatDetails(row);
+    }
+
+    internal static string FormatDetails(ConsoleRow row)
+    {
+        var li = row.Item;
+        var sb = new StringBuilder();
+        sb.Append('[').Append(li.Timestamp.ToString("HH:mm:ss")).Append("] ").Append(li.Severity);
+        if (row.Count > 1) sb.Append("  ×").Append(row.Count);
+        sb.AppendLine();
+        sb.AppendLine(li.Message);
+        if (li.ContextName != null)
+            sb.AppendLine().Append("Context: ").Append(li.ContextName)
+              .AppendLine(li.Context != null ? "  (double-click to select)" : "  (destroyed)");
+        if (!string.IsNullOrWhiteSpace(li.StackTrace))
+            sb.AppendLine().AppendLine("Stack trace:").Append(li.StackTrace!.TrimEnd());
+        return sb.ToString();
     }
 
     private void OnListDoubleTapped(object? sender, TappedEventArgs e)
     {
-        if (List.SelectedItem is not LogItem li) return;
+        if (List.SelectedItem is not ConsoleRow row) return;
+        var li = row.Item;
+        if (li.Context is { } go && SceneEditOps.IsInScene(go))
+        {
+            SelectionService.Set(go);
+            SelectionService.RequestFrame(go);
+            e.Handled = true;
+            return;
+        }
         var win = this.GetVisualRoot() as Window;
-        if (ConsoleLogNavigation.TryOpenFromMessage(li.Message ?? "", win))
+        if (ConsoleLogNavigation.TryOpenFromMessage(li.Message ?? "", win)
+            || (li.StackTrace != null && ConsoleLogNavigation.TryOpenFromMessage(li.StackTrace, win)))
             e.Handled = true;
     }
 
@@ -214,8 +310,7 @@ public partial class ConsolePanel : UserControl
                 break;
 
             case "clear":
-                AllLogs.Clear();
-                RebuildVisibleLogs();
+                ClearConsoleContent();
                 break;
 
             case "log":
@@ -246,8 +341,11 @@ public partial class ConsolePanel : UserControl
 
     private async void CopySelectedLine()
     {
-        if (List.SelectedItem is not LogItem li) return;
+        if (List.SelectedItem is not ConsoleRow row) return;
+        var li = row.Item;
         var txt = $"[{li.Timestamp:HH:mm:ss}] [{li.Severity}] {li.Message}";
+        if (!string.IsNullOrWhiteSpace(li.StackTrace))
+            txt += Environment.NewLine + li.StackTrace!.TrimEnd();
         if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
             await cb.SetTextAsync(txt);
     }

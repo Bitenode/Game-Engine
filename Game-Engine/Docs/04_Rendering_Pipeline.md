@@ -79,6 +79,12 @@ Each frame, both SceneView and GameView execute these passes in order:
 
 Shadow sampling is shared across Standard, Deferred, and Terrain shaders via `Common/Shadows.glsl`. When only a single shadow map is active, the renderer sets `uCascadeCount = 1`, `uShadowVPC[0]` to the single light VP matrix, and `uCascadeSplits[0]` to a large value. Xbox UWP normally binds **two** cascades when `CascadedShadow` is created at init.
 
+### Forward Lights and Local (Point/Spot) Shadows
+- **Forward light list:** the Standard forward shader loops over up to **8** point/spot lights per object (`ForwardLightSelector`, `MaxPerObject = 8`), ranked by influence at the object's bounding sphere (range falloff × spot cone × intensity). Deferred keeps the tiled light textures.
+- **Local shadow atlas:** `LocalShadowAtlas` (one per view, `LocalShadowAtlas.Active`) renders shadow-casting spot lights (1 tile) and point lights (6 cube-face tiles) into a single depth atlas. `LocalShadowPlanner` picks lights by camera distance / intensity within `ProjectQualitySettings.LocalShadowBudget` (tiles per frame, 0 disables); tile size follows the shadow resolution cap (256–4096). Sampling lives in `Common/LocalShadows.glsl` (3×3 PCF, `Light.ShadowBias`, `Light.ShadowStrength`); forward reads the atlas on unit 13, deferred on unit 5 (slot index packed into the tiled light data).
+- `Light.CastShadows` is on by default, so existing point/spot lights start casting once they win an atlas slot; turn it off per light to keep the old look. Game View refreshes local shadows at its throttled shadow rate.
+- Light probes / lightmaps are not part of this pipeline (out of scope).
+
 ---
 
 ## Shaders
@@ -216,8 +222,10 @@ Billboard particle rendering with instanced data.
 - Instancing via uniform arrays (not vertex instancing)
 
 **Fragment shader:**
-- Soft circular particles with alpha falloff from center to edge
+- Soft circular particles with alpha falloff from center to edge (or the emitter texture when bound)
 - `smoothstep` distance-based alpha for soft edges
+- Scene-depth test against `uSceneDepth` (non-overlay emitters)
+- `uPremultiplied` for premultiplied-alpha output, `uLit` for simple lighting (ambient + wrapped sun + the 4 nearest point lights from `LightingGlobals`)
 
 ### PostProcess Shader (PostProcessVert + PostProcessFrag)
 
@@ -232,9 +240,10 @@ Full-screen post-processing composite pass.
 | **SSR** | Screen-space reflections (ray-marched in deferred pipeline) |
 | **TAA** | Temporal anti-aliasing with frame history blend and sharpening |
 | **Depth of Field** | 2-pass separable bokeh DoF (`PostProcess/DepthOfField.frag.glsl`) with focus distance, aperture, focal length, and near/far blur |
-| **Bloom** | Simplified single-pass bloom — bright pixel extraction + Gaussian-like blur |
+| **Bloom** | Multi-level bloom chain (`BloomChain`, `PostProcess/Bloom.frag.glsl`): soft-knee prefilter (`BloomThreshold`, `BloomKnee`), 13-tap downsample through `BloomIterations` mips (max 8), additive tent upsample; composited on unit 2. Falls back to the legacy single-pass 9-tap bloom when the chain shader is unavailable |
+| **Auto Exposure** | Average log-luminance of the HDR scene reduced to 1×1 (`PostProcess/Exposure.frag.glsl`), adapted over time (`AutoExposureKey`, `AutoExposureMin/Max`, `AutoExposureSpeedUp/Down`) and applied before tone mapping (unit 3). HDR scenes only |
 | **Fog** | World-position Distance & Height Fog reconstructed from `uDepthTex` with configurable color, density, start/end, and height falloff |
-| **Color Grading** | Brightness, Contrast, Saturation, Exposure adjustments |
+| **Color Grading** | Color filter + Exposure (pre tone-map), Brightness, Contrast, Saturation, then Lift / Gamma / Gain (post tone-map, offsets around neutral so defaults are a no-op) |
 | **Tone Mapping** | HDR to LDR conversion — Reinhard or ACES filmic methods |
 | **Vignette** | Darkened edges — configurable intensity and smoothness |
 | **Underwater** | Wave distortion, underwater fog, caustic patterns, color absorption (blue channel boosted, red absorbed). Planet Game View enables this only while `RigidbodyPlayer` is swimming **and** the head/camera is under the water table — surface float and weather fog do not turn it on |
@@ -483,9 +492,11 @@ Compiles and links preprocessed GLSL (with optional `ShaderSourceMap` for diagno
    - Set billboard orientation from camera view matrix
    - Rain presets may stretch quads along velocity (`StretchAlongVelocity`, `StretchLength`)
    - Draw instanced billboard quads
-3. Particles are rendered with alpha blending enabled
+3. Blending follows `ParticleEmitter.EffectiveBlendMode`: Alpha (`SrcAlpha, OneMinusSrcAlpha`), Additive (`SrcAlpha, One`), Premultiplied (`One, OneMinusSrcAlpha`)
+4. Emitters are drawn farthest-first; within an emitter, particles are sorted back-to-front when `SortByDistance` is on and the blend is not additive (`ParticleSort.BackToFront`)
+5. Texture: `ParticleEmitter.TexturePath` (cached via `TexturePathCache`), else the albedo of a `MeshRenderer` on the same object
 
-**Play-view particle pass (Game View / PlayerView):** called after post-processing. Restores `W×H`, samples the scene depth texture in `Particle.frag.glsl` (a depth blit onto the presentation framebuffer fails when its depth format differs from the scene FBO's Depth24Stencil8), draws non-weather emitters behind that depth test, then weather (`BiomeWeatherPrecipitation_*`) with `overlayPass: true` so rain/snow cover the entire screen. Do **not** move weather particles back into the deferred G-buffer path — mid-pipeline draws inherit the half-width viewport from SSAO/shadow FBOs.
+**Play-view particle pass (Game View / PlayerView):** called after post-processing. Restores `W×H`, samples the scene depth texture in `Particle.frag.glsl` (a depth blit onto the presentation framebuffer fails when its depth format differs from the scene FBO's Depth24Stencil8), draws non-weather emitters behind that depth test, then weather emitters (`ParticleEmitter.IsWeather`, or legacy `BiomeWeatherPrecipitation_*` names) with `overlayPass: true` so rain/snow cover the entire screen. Do **not** move weather particles back into the deferred G-buffer path — mid-pipeline draws inherit the half-width viewport from SSAO/shadow FBOs.
 
 **Scene View during Play:** `SkipPlanetVegetationDraws` hides `BiomeWeatherPrecipitation_*` GOs in the editor viewport while Game View is playing so precipitation is not drawn twice.
 
@@ -515,11 +526,20 @@ Rendered when `PostProcessVolume.VolumetricFogEnabled` is `true`. Uses a dedicat
 
 ### ReflectionProbe Cubemap Capture & IBL
 
-`SceneRenderer.CaptureReflectionProbes(...)` renders real 6-face RGBA8 cubemaps for active `ReflectionProbe` components:
+`SceneRenderer.CaptureReflectionProbes(...)` renders real 6-face cubemaps for active `ReflectionProbe` components — `RGBA16F` with linear HDR output when `ReflectionProbe.Hdr` is on (default), falling back to `RGBA8` if the float cubemap is not renderable:
+- **Blending:** each shaded point uses the best two probes (`ReflectionProbe.GetBestTwoForPosition`, score = intensity over box/center distance); the second probe (`uEnvMap2`) is weighted by its `BlendDistance` falloff (`Common/ReflectionProbes.glsl`, `SampleReflectionProbes`)
+- **Box projection:** `BoxProjection` parallax-corrects the reflection vector against the probe's world box (`BoxSize`, `BoxOffset`) while the point is inside it
 - **Budget:** Captures at most **1 probe per frame** (`Baked` on demand / `NeedsCapture`, `Realtime` every `RealtimeRefreshFrames`)
 - **Resources:** Reuses a shared FBO/RBO pair per context and generates **GPU mipmaps** for roughness-based specular IBL sampling
 - **Feedback safety:** Disables probe cubemap sampling while capturing so a probe never samples itself
 - **Fallback:** When no probe cubemap is available, both Forward (`Standard.frag.glsl`) and Deferred (`DeferredLighting.frag.glsl`) fall back to `ProceduralSkyIBL`
+
+### Projected Decals
+`Decal` components with `Projected = true` (default) are drawn by `DecalRenderer` (one per view, `DecalRenderer.Active`) as screen-space box projections (`Effects/Decal.vert.glsl` + `Decal.frag.glsl`):
+- Runs after opaque/world geometry and before transparents, into a color-only FBO that attaches the current target's color texture while sampling its depth texture (no feedback loop). In deferred, decals are composited onto the lit scene before transparents.
+- World position is reconstructed from depth, transformed into the decal's unit box (`Decal.TryGetProjector`), and discarded outside it; soft fade near the box ends, `AngleFade` against the surface normal, lifetime fade via `EffectiveOpacity`.
+- Textures are loaded once per path through `TexturePathCache` (misses retried after 5 s).
+- **Fallback:** when the target has no texture-backed color + depth (forward straight to the window without post FX) or the decal shader failed to compile, the legacy quad mesh (`MeshRenderer`) is drawn instead. Non-projected decals always use the quad.
 
 ### Post-Processing Pass (True HDR `RGBA16F` & Single-Pass Tone Mapping)
 1. `SceneFbo` is allocated via `GPUFramebuffer.SetupHdrColorDepth` (`RGBA16F` linear color + depth, `IsHdr = true`). If a driver/ES context lacks float color-buffer renderability, `SetupHdrColorDepth` detects FBO incompleteness and falls back automatically to `RGBA8` (`IsHdr = false`).
@@ -531,7 +551,7 @@ Rendered when `PostProcessVolume.VolumetricFogEnabled` is `true`. Uses a dedicat
 2. Enable on a `PostProcessVolume`: `SSAOEnabled`, `SSREnabled`, `TAAEnabled` (Inspector or scene). `PlanetPlayerSpawner` with `AttachPostProcess` turns on **light SSAO** on Xbox only; desktop spawn keeps SSAO off — flip the volume for Editor parity tests.
 3. Expectation: planet terrain may still be a **forward overlay** after deferred lighting, so crust AO/reflections can look weaker than Editor; G-Buffer opaques show contact AO more clearly.
 4. Perf: watch `FrameProfile` Shadows / Post in `player.log`. Full console checklist lives in [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md#xbox-vs-editor--postprocess-visual-checklist-ssao--ssr--taa).
-4. Bind `PostProcess.frag.glsl` with scene color and `uDepthTex`, applying: FXAA → Linear HDR 9-tap Bloom (`> uBloomThreshold`) → World-Position Distance & Height Fog → Exposure + Single-Pass Tone Mapping (Reinhard / ACES) → Display-Space Color Grading (Brightness, Contrast, Saturation) → Vignette → Underwater. ACES uses the Narkowicz fit with `x *= 0.6` pre-exposure inside `ACESFilm()` before the rational polynomial so default exposure does not blow out typical PBR highlights.
+4. Bind `PostProcess.frag.glsl` with scene color and `uDepthTex`, applying: FXAA → Bloom (bloom-chain texture on unit 2, or legacy 9-tap `> uBloomThreshold`) → World-Position Distance & Height Fog → Color filter × Exposure × Auto Exposure (unit 3) + Single-Pass Tone Mapping (Reinhard / ACES) → Display-Space Color Grading (Brightness, Contrast, Saturation, Lift/Gamma/Gain) → Vignette → Underwater. The bloom chain and exposure reduction run in `GameRenderPipeline.RunPostProcessAndPresent` just before this pass. Motion blur is not implemented. ACES uses the Narkowicz fit with `x *= 0.6` pre-exposure inside `ACESFilm()` before the rational polynomial so default exposure does not blow out typical PBR highlights.
 5. When `SceneFbo.IsHdr` is true and no `PostProcessVolume` (or color grading) is active, `ApplyPostProcessing` automatically applies default single-pass ACES tone mapping (`Exposure = 1.0`) so linear HDR never clips.
 
 ### Rendering Debug Views (`RenderDebugMode`)
@@ -576,7 +596,13 @@ Each mesh has a bounding sphere computed from its vertices. Before drawing, the 
 | 4    | Roughness          |
 | 5    | Ambient Occlusion  |
 | 6    | Emissive           |
-| 7    | Shadow map         |
+| 7-10 | Shadow cascades    |
+| 11   | Opacity            |
+| 12   | Reflection probe (`uEnvMap`) |
+| 13   | Local shadow atlas |
+| 14   | Second reflection probe (`uEnvMap2`) |
+
+Deferred lighting: 0-2 G-buffer, 3 depth, 4 SSAO, 5 local shadow atlas, 6 `uEnvMap2`, 7-10 cascades, 11-13 tiled lights, 14 `uEnvMap`. Every sampler is assigned a unit explicitly — ANGLE rejects programs where a 2D and a cube sampler share a unit.
 
 ### Terrain Shader
 | Unit   | Texture Type                |

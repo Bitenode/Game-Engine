@@ -60,7 +60,7 @@ static class EditorGuideContent
                 "Window → Layout Presets: Save Preset 1–3 / Load Preset 1–3.",
                 "Window → New ▸ opens extra tabs: New Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline Tab; New Profiler, Shader Editor, Biome Graph, Blueprint, Extensions Status Tab; plus add-on panels registered by extensions.",
                 "The Script Editor opens as its own window (double-click a .cs file).",
-                "Command palette (Ctrl+Shift+P) lists every command, including Window: New Scene View Tab / New Game View Tab and add-on commands.",
+                "Command palette (Ctrl+Shift+A) lists every command, including Window: New Scene View Tab / New Game View Tab and add-on commands.",
                 "Settings menu: Input Remapping, Physics Layers…, Quality Settings…, Audio Mixer…, Bake NavMesh, Clear Console on Play, Script editor: line numbers, Script editor: word wrap. Help menu: Guide (F1), About.",
             ],
             [
@@ -68,12 +68,12 @@ static class EditorGuideContent
                 "Drag a tab header onto another region to dock it; drag it outside the window to float it.",
                 "Use Window → New ▸ New Game Tab to view two aspect ratios at once, or New Console Tab to keep a second log.",
                 "Finish your multi-monitor arrangement, then Window → Layout Presets → Save Preset 1. Load it later from the same menu.",
-                "Can't remember a menu path? Ctrl+Shift+P and type part of the name (\"Profiler\", \"Biome\", \"Physics Layers\").",
+                "Can't remember a menu path? Ctrl+Shift+A and type part of the name (\"Profiler\", \"Biome\", \"Physics Layers\").",
                 "Closing a tab only removes the view — no project data is lost. Reopen it from Window → New ▸.",
             ],
             "Scene View and Game View keep separate toolbar state (Debug View, AA ×2, View ▾ toggles, Shadows). Align them before comparing lighting.",
             [
-                "F5 starts Play on the first Game panel in dock order. If you float or reorder Game tabs, that may not be the one you are looking at.",
+                "Ctrl+P (or F5) starts Play on the first Game panel in dock order. If you float or reorder Game tabs, that may not be the one you are looking at.",
             ],
             [
                 "Guide: Scene View navigation, Game View & Play mode, Shortcuts cheat sheet",
@@ -89,7 +89,7 @@ static class EditorGuideContent
                 "Single-click a material, prefab, model, image, .asset, .strings.csv or localization.settings.json → Inspector asset mode. Double-click opens: .cs → Script Editor, .scene → load, .shader/.shadergraph → Shader Editor, .biomegraph → Biome Graph, .blueprint → Blueprint, .boneanim → Animation; other files open in the OS default app.",
                 "Rename and drag-move rewrite every saved path to the asset (scenes, prefabs, materials, .asset and other JSON, the open scene) and move the .import.json / .meta sidecars along — one undo step each. Sidecars (.import.json) are hidden from the tree.",
                 "Toolbar Refresh also matches files moved in Explorer (by name, size and content hash) and rewrites references. The context-menu Refresh only re-lists the tree.",
-                "Ctrl+P (main window) Quick Open searches project files by name. Ctrl+Shift+R reveals the selected object's prefab or model file in the Project panel.",
+                "Ctrl+O (main window) Quick Open searches project files by name. Ctrl+Shift+R reveals the selected object's prefab or model file in the Project panel.",
             ],
             [
                 "Select a folder (e.g. Assets/Scripts), click + → Create ▸ New C# Script, type a name and press Enter — the file opens in the Script Editor.",
@@ -102,7 +102,7 @@ static class EditorGuideContent
             ],
             "Moved something in Explorer and a material went pink? Press the toolbar Refresh first, then Project → Validate Project to list what is still missing.",
             [
-                "Delete asks you to type DELETE and cannot be undone. Duplicate copies only the file (adds \" (1)\"), not its .import.json/.meta sidecars.",
+                "Delete (key or menu) asks once for the whole selection and moves the files to the Recycle Bin. Duplicate (Ctrl+D) adds \" (1)\" and copies the .import.json/.meta sidecars too. F2 renames, Enter opens.",
                 "Context-menu Reveal in Explorer on a file opens that file in its default app; use it on a folder to browse.",
                 "Builds don't ship the whole Assets/ tree — see Build & ship for what gets packed.",
             ],
@@ -145,10 +145,11 @@ static class EditorGuideContent
             "The Scene View is a free editor camera with gizmos, brushes and picking. It is not the game camera — Camera components only affect the Game View. View settings are saved per project in ProjectSettings/viewsettings.json.",
             [
                 "Orbit: right-drag (or left-drag with the Hand tool). Pan: middle-drag or Alt + left-drag. Zoom: mouse wheel (hold Shift for finer steps).",
-                "Fly (edit mode): W/A/S/D move, R/F up/down, Q/E roll, Shift faster, Ctrl slower.",
+                "Fly (edit mode, hold right mouse): W/A/S/D move, R/F up/down, Q/E roll, Shift faster, Ctrl slower.",
                 "F frames the selection with a short animation. C toggles a preview through the scene camera.",
                 "Bookmarks: Ctrl+1…5 saves the view, 1…5 recalls it (not while playing).",
                 "Picking: left-click selects, Ctrl+click adds/removes. Clicking the same spot again (within 0.7 s) cycles to the object behind.",
+                "Box select: with Move/Rotate/Scale, left-drag on empty space (Ctrl or Shift adds). Click empty space to deselect. Ctrl+A selects everything.",
                 "Toolbar: Hand / Move / Rotate / Scale, 2D, Snap + ▾, Tile Paint, AA ×2, Debug view (Lit, Wireframe, Albedo, Normals, Roughness, Metallic, Depth, SSAO, CSM Cascades, ToneMap Compare), View ▾ (Grid, Wire, Gizmos, Lighting, Camera Icons, Light Icons, Shadows, Selection Outline, Stats Overlay, 2D).",
                 "2D mode: the wheel zooms toward the cursor, drags pan, W/A/S/D pan, Rotate becomes a Z ring and there is no Z handle.",
             ],
@@ -163,7 +164,7 @@ static class EditorGuideContent
             ],
             "Stats Overlay (View ▾) shows object count, selection count and GL/scene ms for the Scene View.",
             [
-                "The toolbar tooltips mention Q/W/E/R, but those keys fly the camera — switch tools by clicking the toolbar buttons.",
+                "Q/W/E/R switch Hand/Move/Rotate/Scale. While the right mouse button is held the same keys fly the camera instead.",
                 "Lighting off in View ▾ makes the Scene View flat; it does not affect the Game View.",
                 "Scene View lighting is forward-rendered; always confirm the final look in the Game View.",
             ],
@@ -204,7 +205,7 @@ static class EditorGuideContent
             "The Game View renders through the scene's camera and runs the game loop while playing. Play takes a snapshot of the scene; Stop throws away everything that happened during Play and restores that snapshot. Play is not a way to save.",
             [
                 "Toolbar: Play, Pause (only while playing), Stop, Step, Aspect (Free, 16:9, 16:10, 4:3), Mute (master bus), Shadows.",
-                "F5 (main window): starts Play on the first Game panel, or stops all playing Game panels. Ignored while typing in a text/number field or an in-game input field. Palette: Game: Toggle Play / Stop.",
+                "Ctrl+P (main window): starts Play on the first Game panel, or stops all playing Game panels; Ctrl+Shift+P pauses/resumes, Ctrl+Alt+P steps one frame. F5 only starts Play. Ignored while typing in a text/number field or an in-game input field. Palette: Game: Toggle Play / Stop.",
                 "Play from Stop always compiles project scripts first. Resuming from Pause compiles only if scripts changed — and if they did, Play restarts fresh. Compile errors show a dialog and cancel Play.",
                 "Fresh Play: scripts reloaded, scene snapshot saved, Time and coroutines reset, NavMesh auto-baked if none, then Awake on every active component followed by Start on every one.",
                 "Frame order: pending scene loads → loading screen → input → UI events → networking → Update → coroutines/Invoke → LateUpdate → WaitForEndOfFrame. Fixed steps (1/60 s, max 3 per frame): physics → 2D physics → FixedUpdate → WaitForFixedUpdate.",
@@ -213,7 +214,7 @@ static class EditorGuideContent
             ],
             [
                 "Make sure the scene has an enabled Camera (tick Is Main on the one you want; otherwise the first registered camera is used).",
-                "Press Play (or F5). If a compile dialog appears, fix every error listed in the Console and press Play again.",
+                "Press Play (or Ctrl+P / F5). If a compile dialog appears, fix every error listed in the Console and press Play again.",
                 "Click inside the Game View before using the keyboard so input goes to the game, not to an editor field.",
                 "Press Pause to freeze, then Step to advance exactly one fixed step + one frame. Press Play to resume where you left off.",
                 "Try Aspect 16:9 and 4:3 to check that the HUD stays anchored.",
@@ -375,12 +376,12 @@ static class EditorGuideContent
             ]),
 
         new(false, "Build & ship",
-            "Project → Build Settings… (or the top-bar Build button) builds a standalone player: your scripts (Data/GameScripts.dll), the scenes in the list, the assets they need (Data/Assets.dll) and selected project settings.",
+            "Project → Build Settings… (or the top-bar Build button) builds a standalone player: your scripts (Data/GameScripts.dll), the scenes in the list, the assets they need (loose files in Data/Assets on Windows/macOS/Linux; Data/Assets.dll on Android and Xbox GDK) and selected project settings.",
             [
                 "Target: Platform (Windows, Xbox, Xbox GDK, Linux, macOS, Android), Architecture x64 / ARM64, Configuration Debug / Release.",
                 "Scenes In Build: + Add Scene, Remove, ▲ ▼ to reorder. The first scene loads on startup.",
                 "Player Settings: Product Name, Company, Version, \"Deferred shading in Game View (play mode)\", \"Dedicated Server / Headless\" (writes RunDedicatedServer.bat/.sh that start Engine.Player --dedicated).",
-                "Resolution: Width, Height, Launch fullscreen. Output: Output Folder, Compression None / LZ4 / LZMA (Assets.dll packing).",
+                "Resolution: Width, Height, Launch fullscreen. Output: Output Folder, Compression None / LZ4 / LZMA (Assets.dll packing on Android and Xbox GDK; desktop builds copy loose files and skip unchanged ones on rebuild).",
                 "Buttons: Run Local, Open in Visual Studio (Xbox UWP), Build, Build & Run, Close. Settings are saved to ProjectSettings/build.json.",
                 "Packed assets: files referenced by the build scenes (and what those reference), paths named in your player scripts, model sidecars, every .asset data file and every localization table.",
                 "Copied settings: input.bindings.json, rendering.json (quality), physics.layers.json, audio.mixer.json, plus texture .import.json sidecars.",
@@ -407,22 +408,22 @@ static class EditorGuideContent
         new(false, "Shortcuts cheat sheet",
             "Shortcuts depend on focus: main-window shortcuts are skipped while a text or number field has focus, and the Script Editor, Console and graph panels have their own keys.",
             [
-                "Global: F1 Guide · Ctrl+Shift+P command palette · Ctrl+P Quick Open · Ctrl+S save scene · F5 Play/Stop · Ctrl+Z undo · Ctrl+Y or Ctrl+Shift+Z redo · Ctrl+Shift+R reveal selection's asset.",
+                "Global: F1 Guide · Ctrl+Shift+A command palette · Ctrl+O Quick Open · Ctrl+S save · Ctrl+Shift+S save as · Ctrl+N new scene · Ctrl+P Play/Stop · Ctrl+Shift+P Pause · Ctrl+Alt+P Step · F5 enter Play · Ctrl+Z undo · Ctrl+Y or Ctrl+Shift+Z redo · Ctrl+Shift+R reveal selection's asset.",
                 "Scene View: F frame · C camera preview · L local/world · X/Y/Z axis lock · Ctrl+G snap · Ctrl+Shift+T precise transform · Ctrl+C/Ctrl+V copy/paste · Ctrl+D duplicate · Delete/Backspace delete · Ctrl+1…5 save view · 1…5 recall · WASD/QE/RF fly · Esc exit Tile Paint.",
                 "Hierarchy: F2 rename · Ctrl+D duplicate · Delete · Ctrl+F search · Escape clears filters.",
                 "Project panel: Ctrl+F filter. Console: Ctrl+L clear.",
                 "Script Editor: Ctrl+S save · Ctrl+Shift+B Build All · F12 go to definition · Shift+F12 references · Ctrl+Shift+R rename symbol · F8 / Shift+F8 next/prev diagnostic · Ctrl+F find · Ctrl+H replace · F3 next match · Ctrl+G go to line · Ctrl+D duplicate line · Ctrl+/ toggle comment · Ctrl+Shift+K delete line · Ctrl+Space completion · Ctrl+Tab next tab · Ctrl+W close tab · Ctrl+ +/−/0 font size.",
             ],
             [
-                "Learn Ctrl+Shift+P first — every menu command and extension command is searchable there.",
-                "If F5 does nothing, click on an empty part of the editor (not a text field) and press it again, or use the palette command Game: Toggle Play / Stop.",
+                "Learn Ctrl+Shift+A first — every menu command and extension command is searchable there.",
+                "If Ctrl+P does nothing, click on an empty part of the editor (not a text field) and press it again, or use the palette command Game: Toggle Play / Stop.",
                 "Add your own chords in ProjectSettings/editor_shortcuts.json: { \"bindings\": { \"sample.minimal.hello\": \"Ctrl+Alt+H\" } } (command id → gesture).",
             ],
             "The palette shows the shortcut next to commands that have one.",
             [
                 "Ctrl+S in the main window saves the scene, not scripts — the Script Editor has its own Ctrl+S.",
                 "There is no global compile shortcut: use Ctrl+Shift+B in the Script Editor or the palette command Scripts: Compile and Reload Extensions (Play also compiles).",
-                "Your game can't use F5 in the editor — the main window takes it for Play/Stop.",
+                "F5 only enters Play: once the game runs, F5 reaches your game. Stop with Ctrl+P.",
             ],
             [
                 "Guide: Editor layout & panels, Editor extensions",
@@ -505,7 +506,7 @@ static class EditorGuideContent
             ],
             "Skip gameplay input while the player is typing: if (UIInputField.AnyFocused) return;",
             [
-                "Keys the editor uses (F5 Play/Stop) never reach your game in the editor.",
+                "Editor shortcuts that use Ctrl (Ctrl+P Play/Stop, Ctrl+S save, ...) never reach your game in the editor.",
             ],
             [
                 "Guide: C# scripting & lifecycle, Runtime UI",
@@ -751,14 +752,14 @@ static class EditorGuideContent
             [
                 "Implement ISaveable: public string SaveId => \"Player.Health\";  public void OnSave(Dictionary<string, object> d) { d[\"hp\"] = Current; }  public void OnLoad(Dictionary<string, object> d) { if (d.TryGetValue(\"hp\", out var v)) Current = Convert.ToSingle(v); }",
                 "Add using System; and using System.Collections.Generic; at the top.",
-                "Add GameSaveHotkeys to any object and change Save Key to F6 (F5 is Play/Stop in the editor).",
+                "Add GameSaveHotkeys to any object and press F5 while playing to save (F5 only starts Play when the game is stopped).",
                 "Press Play, move, press F6 to save, move again, press F9 — the object jumps back.",
                 "Main menu \"Continue\": SaveManager.Load(1) also switches to the saved scene.",
             ],
             "Loaded values come back as JSON numbers/strings — convert with Convert.ToSingle / Convert.ToInt32 instead of casting.",
             [
                 "Two objects with the same SaveId overwrite each other's data.",
-                "In the editor F5 stops Play before your game sees it — rebind the sample's Save Key.",
+                "While playing, F5 reaches your game; while stopped, F5 starts Play.",
             ],
             [
                 "Guide: Scenes: saving, loading & additive",
@@ -1027,7 +1028,7 @@ static class EditorGuideContent
             [
                 "Copy Standard Assets/Code Examples/Custom Menu's/MinimalEditorExtensionSample.cs into Assets/Editor/.",
                 "Compile (Script Editor Ctrl+Shift+B). A Tools → Minimal sample menu appears.",
-                "Press Ctrl+Shift+P and type \"Minimal\" — the commands are in the palette too.",
+                "Press Ctrl+Shift+A and type \"Minimal\" — the commands are in the palette too.",
                 "Bind a key in ProjectSettings/editor_shortcuts.json: { \"bindings\": { \"sample.minimal.hello\": \"Ctrl+Alt+H\" } }.",
                 "Long tasks: use the EditorJobs pattern from the Batch Tools sample so the UI doesn't freeze.",
             ],
