@@ -50,7 +50,7 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 
 ### Tools & Profiling
 - **Profiler** — Real-time FPS, frame time, draw call, triangle/chunk counts, managed allocation/heap/GC gen stats, per-pass render breakdown (`FrameProfile`), and per-script timing (Game View HUD + Profiler panel); Xbox host logs the same pass buckets to `player.log`
-- **Automated tests** — `Engine.Tests` (xUnit) for core transport, serialization, versioned asset formats, and planet landmark physics/rendering probes (`PlanetLandmarkWalkingTests`)
+- **Automated tests** — `Engine.Tests` (xUnit, 466 tests) covering serialization and versioned formats, 2D/3D physics, navigation, audio, input and UI, the build pipeline (asset collection, loose staging, texture cooking), and planet probes; `Engine.Player.Tests` runs player code with the `PLAYER` define. GitHub Actions builds, tests, and publishes the Windows player on every push
 - **Player file logging** — `FileLogger` async disk log + crash hooks on Editor, desktop, and Android players (Xbox uses `XboxPlayerLog` → `LocalState\player.log`)
 - **Build Settings** — Package games for Windows, macOS, Linux (x64/ARM64), Android, **Xbox Dev Mode** (UWP + ANGLE), and **Xbox GDK** (native XAudio2 / GameInput / XSAPI scaffold); scene- and script-aware asset collection with Xbox loose `Data/Assets` staging
 - **Wind System** — Global wind parameters driving tree and vegetation animation
@@ -74,10 +74,25 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 
 ---
 
+## Requirements
+
+- **Windows 10 or 11** (x64) for the editor
+- **[.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)** — the SDK, not just the runtime. The editor builds games by running `dotnet publish` on `Engine.Player`, so it must be run from the full source tree
+- A GPU with **OpenGL 3.3+** (or ANGLE)
+- Optional, only for those targets:
+  - **Android** — the .NET Android workload (`dotnet workload install android`) and an Android SDK
+  - **Xbox Dev Mode** — Visual Studio with UWP tooling and Windows SDK 10.0.19041+
+  - **Xbox GDK** — the Microsoft GDK
+
+Without the optional workloads, the Android and Xbox projects in the solution fail to load or build. The editor, the desktop player, and the tests are unaffected.
+
 ## Getting Started
 
-1. **Clone** the repository
-2. **Open** `Game-Engine/Game_Engine.sln` in Visual Studio 2022+ or Rider
+1. **Clone** the repository (or download the source zip from a release)
+2. **Open** `Game-Engine/Game_Engine.sln` in Visual Studio 2022+ or Rider, or build from a terminal:
+   ```
+   dotnet build Game-Engine/Game_Engine.csproj -c Release
+   ```
 3. **Build & Run** — the editor window will appear with a default scene (Skybox, Camera, Light, Cube)
 4. **Create a Project** — File > New Project to set up a project folder
 5. **Start Building** — Right-click in the Hierarchy to add objects, sculpt terrain, write C# scripts, author **visual blueprints** (**Window → New Blueprint Tab**), and more
@@ -93,14 +108,16 @@ Github Engine/
 │   ├── Views/            # Editor UI panels (Scene View, Inspector, Shader Editor, Profiler, etc.)
 │   ├── Docking/          # Dockable panel system
 │   ├── Standard Assets/  # Built-in shaders, skyboxes, code examples
-│   └── Docs/             # Topic guides (14 markdown files)
+│   └── Docs/             # Topic guides (markdown)
 │
 ├── Engine.Player/              # Desktop Avalonia player (multi-platform publish)
 ├── Engine.Player.XboxUwp/      # Xbox Dev Mode UWP host (ANGLE on SwapChainPanel)
 ├── Engine.Player.Gdk/          # Native Microsoft GDK bootstrap (Live / audio / pads)
 ├── Engine.Player.Android/      # Android APK host
-├── Engine.Tests/               # xUnit tests (core + asset version helpers)
+├── Engine.Tests/               # xUnit tests (editor + core)
+├── Engine.Player.Tests/        # xUnit tests built with the PLAYER define
 │
+├── CHANGELOG.md                # Release notes
 ├── LICENSE                     # MIT (Engine 1.0 Orrery)
 └── README.md                   # This file
 ```

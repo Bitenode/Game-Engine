@@ -1,0 +1,11 @@
+root = true
+
+[*]
+indent_style = space
+insert_final_newline = true
+
+[*.{cs,csx}]
+indent_size = 4
+# The codebase groups related initializer members on one line (Width = 22, Height = 22).
+csharp_new_line_before_members_in_object_initializers = false
+csharp_new_line_before_members_in_anonymous_types = false

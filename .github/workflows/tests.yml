@@ -103,10 +103,10 @@ jobs:
           path: TestResults/**/coverage.cobertura.xml
           if-no-files-found: ignore
 
+  # Advisory: the step reports formatting drift in its log but never fails the job.
   format:
     runs-on: windows-latest
     timeout-minutes: 20
-    continue-on-error: true
     env:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
@@ -122,4 +122,5 @@ jobs:
           dotnet-version: 9.0.x
 
       - name: Check formatting (non-blocking)
+        continue-on-error: true
         run: dotnet format Game-Engine/Game_Engine.csproj --verify-no-changes --verbosity minimal

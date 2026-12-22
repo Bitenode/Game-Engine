@@ -1,0 +1,231 @@
+# Changelog
+
+## 1.0.0 — Engine 1.0 Orrery (2026-12-22)
+
+First stable release of the engine and editor: a component-based 3D/2D game engine written in C# on .NET 9, with an Avalonia 12 editor and a Silk.NET OpenGL renderer (OpenGL 3.3 desktop, OpenGL ES 3.0 through ANGLE).
+
+The engine is distributed as source. The editor builds games by running `dotnet publish` on `Engine.Player`, so it needs the full repository and the .NET 9 SDK (see [Requirements](README.md#requirements)).
+
+### Highlights
+- Full visual editor with docked panels, Play mode, undo/redo, and an in-editor guide (F1).
+- Deferred and forward PBR rendering with cascaded shadows, IBL reflection probes, an HDR post-process stack, and Shader Graph.
+- Procedural planets: cube-sphere worlds with a 68-node biome graph, caves, water, weather, vegetation, fauna, and atmosphere.
+- In-house 3D and 2D physics, navigation meshes, skeletal animation with an Animator state machine and IK.
+- Runtime C# scripting with hot reload, plus Visual Blueprints for node-based logic.
+- Multiplayer networking with replication, prediction, host migration, and a dedicated-server host.
+- Builds for Windows, macOS, Linux, Android, Xbox Dev Mode (UWP), and Xbox GDK.
+
+---
+
+### Editor
+
+**Workflow**
+- Docked layout with Hierarchy, Scene View, Game View, Inspector, Project, Console, Animation, Timeline, Shader Editor, Biome Graph, Blueprint, Profiler, and Build Settings panels. Panels can be floated, re-docked, and saved as layout presets.
+- Project hub on startup with recent and pinned projects. The last opened scene reloads automatically.
+- Unsaved-change guards, per-project autosave, atomic saves with backups, and scene recovery copies after a crash.
+- Undo/redo across Hierarchy, Inspector, and editor tools, including changes made around Play mode.
+- Play mode snapshots the scene and restores it on Stop. Time scale and pause controls.
+- Command palette, Quick Open for assets, and global keyboard shortcuts.
+- Theme-aware panels and a polished main window.
+- Project validation before builds (missing components, duplicate scene names, newer file formats).
+- Project trust prompt before running editor scripts from a downloaded project.
+- In-editor Guide (F1) with searchable Basics and Advanced topics.
+
+**Scene View**
+- Fly camera, camera bookmarks, infinite grid, and move/rotate/scale gizmos with position and rotation snapping.
+- Collider gizmos, camera and light direction icons, and View toggles.
+- 2D mode with orthographic zoom and pan; tilemap painting.
+- Terrain and planet sculpting and painting tools.
+- Drag and drop of models and prefabs from the Project panel.
+- Debug View modes: lit, wireframe, albedo, normals, roughness, metallic, depth, SSAO, shadow cascades, and tone-map compare.
+
+**Hierarchy**
+- Parenting, collapsing, multi-select, duplicate, rename, search strip, and a context menu anywhere in the panel.
+- Additive scenes show their objects with a scene tag.
+
+**Inspector**
+- Modular, attribute-driven property editors with a component registry and a rebuild policy.
+- Multi-object editing of shared properties.
+- Asset inspectors for models (with a preview render), materials, prefabs, textures (import settings), data assets, and localization tables.
+- Inspector-wired events: hook a component's event to a method on another object without code.
+- Custom inspectors from scripts, list editors, object references, and drag and drop of assets onto fields.
+- Lock, folds, Tag and Layer, and an Add Component menu.
+- Dialogue editor window.
+
+**Project panel**
+- Asset browser with search filter, previews, create menus (folder, script, scene, empty scene, material, data asset, localization table), import, rename, move, and delete.
+- Rename-safe asset references: moving or renaming a file rewrites references to it across the project.
+- Single click shows an asset in the Inspector; double click opens it in its editor.
+- Load Additive / Unload Additive for scenes.
+- Watches the Assets folder and reimports changed textures and scripts.
+
+**Console**
+- Severity filters, search, details with stack traces and context objects, and jump to source in the Script Editor.
+- Console commands.
+
+**Script Editor**
+- Built-in C# editor with a script tree, templates, autosave, minimap, line numbers, word wrap, and editing shortcuts.
+
+**Animation and Timeline**
+- Animation clip editor with keyframes and editor preview without entering Play mode.
+- Animator state machine editor with layers, blend trees, transitions, and animation events.
+- Timeline / cutscene sequencer with tracks, clips, GameObject binding, and playback controls.
+
+**Profiler**
+- FPS, frame time, draw calls, triangles and chunks, per-pass render timings, GPU timings, managed memory, heap and GC stats, and per-script timing (Profiler panel and Game View HUD).
+
+### Scripting and extensibility
+- C# scripts compiled with Roslyn into one assembly, with automatic compile and hot reload that remaps scripts on live scenes.
+- Lifecycle: Awake, Start, Update, FixedUpdate, LateUpdate, OnDestroy, collision and trigger callbacks.
+- Coroutines and `Invoke`; object pooling; `Mathf` and random helpers; `Resources`-style loading.
+- `[Persist]` for automatic serialization, `[Require]` for component dependencies, and Inspector attributes.
+- `FormerlySerializedAs` and `MovedFrom` keep old scenes loading after renames; unknown components are preserved as missing behaviors instead of being dropped.
+- Data assets and localization tables (`DataAsset.Load`, `LocalizedText`).
+- `GameWindow.Fullscreen` and `GameWindow.StartedFullscreen` to switch the player between borderless fullscreen and a window.
+- Visual Blueprints (`.blueprint`): typed pins, pure nodes, variables, functions, events, delays, loops, reflection nodes, and `BlueprintMessageEvent`, with ten starter graphs and a demo scene.
+- Editor extensions: custom menus, commands, panels, custom inspectors, and the UIX declarative UI framework (21 widget types).
+
+### Rendering
+- Forward and deferred Cook-Torrance GGX PBR pipelines with matching lighting in the editor and the player.
+- Four-cascade texel-snapped shadow maps (two cascades on Xbox UWP), shadow distance and resolution in project quality settings, and a local shadow atlas for spot and point lights.
+- Tiled forward lighting for many lights.
+- Real-time six-face reflection probes with IBL.
+- HDR scene color (RGBA16F with RGBA8 fallback), bloom chain, auto-exposure, SSAO, SSR, TAA, FXAA, depth of field, fog and volumetric fog, color grading, vignette, and Reinhard/ACES tone mapping.
+- Decals with lifetime, fade-out, and projection modes.
+- GPU-instanced particles: billboard, streak, and flame looks, emission shapes, sub-emitters, curves, bursts, collision, and presets (fire, smoke, sparks, rain, snow, dust), with correct depth sorting against scene geometry.
+- Water with Gerstner waves, Fresnel transparency, foam, and underwater effects.
+- Frustum culling, multi-level LOD with hysteresis, static-mesh auto-instancing, texture arrays, and dynamic resolution scaling.
+- Shader binary cache so project open skips redundant shader compiles.
+
+### Materials and shaders
+- PBR material assets (`.material`) with texture slots (albedo, normal, metallic, roughness, AO, emissive, opacity, detail), transparency, cutout foliage, and per-face materials on primitives.
+- Shader Graph v2 with GPU live preview, compiling to Surface `.shader` assets (forward, G-buffer, and shadow passes).
+- Hand-written `Surface { surf(...) }` or `VERTEX`/`FRAGMENT` shaders with Inspector properties and hot reload; 51 modular GLSL includes.
+- Texture import settings (texture type, sRGB, filter, wrap, anisotropy) and BC texture cooking to `.dds` for builds.
+
+### Terrain
+- Heightmap terrain with ten sculpt and paint tools (raise/lower, noise, sculpt, flatten, erode, smooth, and more), splatmaps with up to eight layers, and tree painting.
+- Chunked rendering with per-chunk LOD, binary `.terrain.bin` assets, `TerrainStreamer` for camera-centered tile streaming, and O(1) heightmap collision.
+- Terrain texture budget and terrain shadows in the cascaded shadow pass.
+
+### Planets
+- Cube-sphere planets with a height-cubemap crust, solid interior, and multi-scale caves.
+- Biome graph editor with 68 nodes compiling to runtime scalar masks, plus life, scatter, fauna, landmark, clearing, and audio tables.
+- Climate and hydrology: multi-level water, shorelines, rivers, lakes, waterfalls, coral reefs, geysers, and lava rivers.
+- Atmosphere with day/night cycle, volumetric cloud shell, aurora, and planetary rings.
+- Weather: rain, snow and snow cover, precipitation overlays, wetness, and weather-driven lighting.
+- Vegetation: GPU grass carpet, biome-driven forests, instanced near trees, whole-planet GPU forests, GPU-instanced scatter rocks, and vegetation clear zones.
+- Fauna placement from biome tables, ambient planet audio, and landmark points of interest with solid buildings.
+- Play-mode digging and sculpting with persistence (pits, terraces, roofed tunnels), async scene-load baking, and chunk LOD streaming.
+- Planet physics: zone gravity, drag, jumping, surface walking, swimming, and a player spawner.
+
+### Models and assets
+- FBX, OBJ, DAE, and glTF/GLB import through Assimp, with materials, embedded textures, skeletons, loose animation clips, and pivot-aware bone animation.
+- Binary mesh import cache so scenes reload without re-importing models.
+- Prefabs with per-instance overrides that survive applying and reverting the prefab.
+- StarterCharacter learning asset with Idle, Walk, Run, and Wave.
+
+### Animation
+- Skeletal animation with GPU skinning and pose caching.
+- Animator with layers, blend trees, root motion, animation events, and multi-condition transitions, persisted with the scene.
+- IK: two-bone, look-at, and FABRIK chains.
+- Dialogue trees, behavior trees with blackboards, and timeline playback at runtime.
+
+### Physics (in-house)
+- Box, sphere, capsule, and mesh colliders with a BVH broadphase and static BVH for level geometry.
+- Rigidbodies with a contact solver, friction and restitution, continuous collision detection, and collision Enter/Stay/Exit and trigger events.
+- Joints: fixed, hinge, spring, slider, and ball-socket.
+- Physics layers with a collision matrix; raycasts, sphere casts, and overlap queries.
+- CharacterController with gravity, slope limit, step climbing, coyote time, and CCD.
+- Player controllers: PlayerMovement (sweep-and-slide) and RigidbodyPlayer (momentum-based, planet walking and swimming).
+- Fixed-step simulation independent of frame rate.
+
+### 2D
+- Camera2D with pixel-perfect rendering, SpriteRenderer, and Tilemap with sparse storage and per-tile collision.
+- 2D physics: box, circle, capsule, polygon, and edge colliders; physics materials; triggers; raycasts; and fixed, hinge, distance, and spring joints.
+- 2D Playground sample scene.
+
+### Navigation and AI
+- NavMesh baking from scene geometry, A* pathfinding, NavMeshAgent with avoidance and auto-repath, NavMeshObstacle, and OffMeshLink.
+- Behavior trees with blackboards.
+
+### Audio
+- NAudio playback on Windows and OpenAL on other platforms.
+- Streaming WAV, Ogg Vorbis, and MP3; decoded clip cache.
+- 3D spatial audio with distance attenuation, Doppler, and raycast occlusion.
+- Mixer groups (Master, Music, SFX, UI, Voice) with reverb, echo, low-pass, high-pass, chorus, distortion, and compressor effects, plus snapshots and reverb zones.
+
+### Input
+- Keyboard, mouse, XInput gamepads, and touch.
+- Action maps with rebinding UI and persistence, axis smoothing, and multiple local players.
+
+### Runtime UI
+- GPU-rendered Canvas (overlay, camera, world space) with RectTransform anchoring and responsive scaling.
+- Widgets: text, image, button, panel, slider, toggle, input field, progress bar, scroll view, layout groups, grid layout, and content size fitter.
+- Unicode fonts, rich text, text selection and clipboard, focus navigation with keyboard and gamepad, and localized text.
+- HUD hotbar and crosshair prefabs in Standard Assets.
+
+### Networking
+- `NetworkManager` server/client over UDP with keepalive and idle disconnect.
+- NetworkIdentity, NetworkTransform (interpolated), NetworkAnimator, and sync vars.
+- Spawning, replication, interest management, client prediction, delta compression, RPCs, and server-authoritative planet streaming.
+- Relay and security options, host migration, chat, sessions, and lobby/menu join flow.
+- Dedicated-server host with admin limits; menu and server UI samples in Standard Assets.
+
+### Scenes and saves
+- JSON scene serialization with versioned formats, `.bak` fallback for corrupt scenes, and safe saving of newer-format files.
+- Scene loading with deferred transitions, async and additive loads, and scene queries (`FindByName`, `FindByPath`, `FindBehaviors<T>`).
+- Save system with slots, backups, migrations from older save versions, and per-game save folders.
+
+### Standard Assets
+- Built-in shaders, skyboxes, Shader Graph assets, and biome textures.
+- Gameplay sample behaviors (health with events and a health bar, pickups, sliding doors, and more), code examples, and networking prefabs.
+- Sample scenes: main menu, server, 2D Playground, and the Visual Blueprints demo.
+
+### Builds and platforms
+- Build Settings for Windows, macOS, Linux (x64 and ARM64), Android, Xbox Dev Mode (UWP + ANGLE, MSIX packaging), and Xbox GDK (native XAudio2, GameInput, and XSAPI scaffold).
+- Builds include only what the build scenes reference: scenes, the documents and materials they use, and asset paths named in scripts.
+- Every desktop build writes `BuildAssetsReport.txt` listing each shipped file and why it was included.
+- Desktop builds ship assets as loose files under `Data/Assets`, so the player starts without unpacking. Unchanged files are skipped on rebuild and stale ones removed.
+- Optional texture cooking to `.dds`; source images replaced by a cooked `.dds` are left out.
+- Per-game identity: product name, company, version, and executable name; logs and saves go under the company and product folders.
+- Build manifest with file hashes checked by the player at startup.
+
+### Players
+- Desktop player (`Engine.Player`) with deferred rendering matching the editor, and a self-contained Windows publish.
+- Android player and Xbox UWP player (ANGLE, deferred on console, shadow budget), plus a GDK bootstrap.
+- Startup error screen with the log path, file logging with crash hooks, and asset unpack progress for packed builds.
+- Headless smoke mode (`--smoke`) for CI.
+
+### Tests, CI, and docs
+- `Engine.Tests` (466 xUnit tests) covering serialization and formats, physics, navigation, audio, input, UI, rendering helpers, saves, networking, and the build pipeline.
+- `Engine.Player.Tests` built with the `PLAYER` define.
+- GitHub Actions: build, test with coverage, publish the Windows player artifact, run the headless smoke test, and an advisory formatting check.
+- Topic guides in `Game-Engine/Docs/` (engine overview, editor, components, rendering, terrain, scripting, physics, materials, scenes, model import, UIX, build settings, planets, blueprints).
+- Contributing guide, code of conduct, security policy, and issue templates.
+
+### Fixed in the final stretch
+- Selecting a model, material, prefab, or image in the Project panel could freeze the editor in large projects: selection triggered an endless Project tree rescan.
+- A script string such as `"Assets/"` made builds ship the entire Assets folder; path prefixes ending in `/` are no longer treated as folders to ship.
+- Fullscreen players could end up as a borderless window at the windowed size.
+- Windows player publish failed with `CS0246: WaveOut` because NAudio's WinMM backend needs a Windows target framework.
+- Packed desktop builds sat on "preparing assets" for minutes while unpacking multi-gigabyte archives.
+- Load Additive scenes did not appear in the Hierarchy.
+- Typing in a play-mode UI input field was blocked by editor hotkeys.
+- Particles drew over geometry in front of them.
+
+### Known limitations
+- SSAO, SSR, and TAA are desktop only; Xbox UWP uses two shadow cascades.
+- Android and Xbox targets need extra workloads and SDKs (see the README).
+- The editor runs on Windows; macOS and Linux are player targets.
+- Code formatting is not yet uniform; the CI formatting check reports but does not fail.
+
+---
+
+### How we got here
+- **Aug–Oct 2025:** project manager, script editor, model import, scene save/load, lighting and shadows, material system, colliders, character controller, input system, Roslyn script compilation, custom inspectors and menus, and the first terrain tools.
+- **Feb 2026:** move from the CPU rasterizer to full GPU rendering; standalone player and Build Settings; transvoxel planets with atmosphere, underwater effects, and swimming.
+- **Mar–Apr 2026:** weather, day/night, and vegetation profiles; editor quality-of-life (autosave, recent projects, validation); Visual Blueprints; terrain streaming; multiplayer transport; Android and Xbox build targets.
+- **Aug–Oct 2026:** solid planet interiors and caves, play-mode sculpting, biome graph overhaul, GPU grass, height-cubemap crust, StarterCharacter and Animator persistence, modular Inspector, gamepad support, shared render pipeline, BVH physics, fauna, and Blueprints v2.
+- **Nov 2026:** Xbox UWP player and GDK scaffold, scene-scoped builds, modular Surface shaders with GPU preview, HDR and ACES, whole-planet GPU forests, GPU particles, async and additive loads, and the 68-node biome graph.
+- **Dec 2026:** Xbox deferred rendering, waterfalls, planet digging, asset workflow (previews, Quick Open, drag and drop), community docs, landmark buildings, unified PBR lighting, in-editor Guide, full multiplayer (prediction, host migration, dedicated server), 2D physics and tilemaps, animator upgrades, data and localization, tests and CI, loose desktop builds, and the 1.0 stabilization pass.
