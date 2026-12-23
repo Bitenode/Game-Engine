@@ -63,7 +63,7 @@ public readonly record struct ScenePrewarmFeatures(
 /// composite, planet grass, IBL filter). Scene features narrow the set; an unknown scene gets the quality-driven set.
 /// Keys must match the ones <see cref="ViewRenderResources"/> and the passes request.
 /// </summary>
-public static class ShaderPrewarmPlan
+public static class ShaderPrewarmList
 {
     static readonly ShaderVariantKey s_ssrComposite = ShaderVariantKey.Of(("SSR_COMPOSITE", null));
     static readonly ShaderVariantKey s_decalNormal = ShaderVariantKey.Of(("DECAL_NORMAL_PASS", null));
@@ -85,8 +85,19 @@ public static class ShaderPrewarmPlan
             list.Add(new(fs, ShaderSources.Paths.TaaResolveMVFrag));
             if (deferred)
                 list.Add(new(ShaderSources.Paths.GBufferVert, ShaderSources.Paths.GBufferFrag, ViewRenderResources.MotionVectorsVariant));
-            else if (q.TaaForwardPath)
+            if (deferred ? q.MotionVectorOverlays : q.TaaForwardPath)
                 list.Add(new(ShaderSources.Paths.StandardVert, ShaderSources.Paths.ForwardVelocityFrag, ViewRenderResources.MotionVectorsVariant));
+            if (q.MotionVectorOverlays && (deferred || q.TaaForwardPath))
+            {
+                var mv = ViewRenderResources.MotionVectorsVariant;
+                var cutout = ShaderVariantKey.Of(("MOTION_VECTORS", null), ("OVERLAY_CUTOUT", null));
+                list.Add(new(ShaderSources.Paths.PlanetGpuGrassVert, ShaderSources.Paths.OverlayVelocityFrag, cutout));
+                list.Add(new(ShaderSources.Paths.PlanetForestCanopyVert, ShaderSources.Paths.OverlayVelocityFrag, mv));
+                list.Add(new(ShaderSources.Paths.PlanetWaterVert, ShaderSources.Paths.OverlayVelocityFrag, mv));
+                list.Add(new(ShaderSources.Paths.WaterVert, ShaderSources.Paths.OverlayVelocityFrag, mv));
+                list.Add(new(ShaderSources.Paths.PlanetCloudsVert, ShaderSources.Paths.PlanetCloudsVelocityFrag));
+                list.Add(new(ShaderSources.Paths.PlanetAtmosphereVert, ShaderSources.Paths.ReactiveVelocityFrag));
+            }
         }
 
         if (deferred)

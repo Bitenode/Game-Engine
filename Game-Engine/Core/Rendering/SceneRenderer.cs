@@ -1725,15 +1725,18 @@ namespace Game_Engine.Core
             if (store == null) return;
             s_forwardMotionCapture = null;
             var list = s_forwardVelocityItems ??= new List<DrawItem>(32);
+            bool overlays = ProjectQualitySettings.Current.MotionVectorOverlays;
             for (int i = 0; i < opaqueItems.Count; i++)
             {
                 var item = opaqueItems[i];
                 if (item.Terrain != null || item.Water != null || item.MF?.Mesh == null) continue;
                 bool skinned = item.Skinned != null && item.Skinned.HasValidBoneMatrices;
+                bool foliage = overlays && item.Tree != null && item.Tree.IsVegetation;
                 object key = (object?)item.Skinned ?? item.MR;
                 bool moved = store.Moved(key, in item.World);
                 store.PreviousModel(key, in item.World);
-                if (skinned || moved) list.Add(item);
+                // Wind-swayed foliage keeps a static model matrix; it still needs a velocity redraw.
+                if (skinned || moved || foliage) list.Add(item);
             }
         }
 
@@ -1751,7 +1754,7 @@ namespace Game_Engine.Core
             if (!target.Bind(sceneDepth, width, height)) return false;
             float* sentinel = stackalloc float[4] { TemporalMath.InvalidVelocity + 1f, 0f, 0f, 1f };
             gl.ClearBuffer(BufferKind.Color, 0, sentinel);
-            if (items == null || items.Count == 0) return true;
+            // Overlay velocity (vegetation, water, clouds) is drawn by the caller even when no mesh moved.
 
             var globals = GlobalUniforms.ForContext(gl);
             var frame = globals.FrameData;
@@ -1784,8 +1787,11 @@ namespace Game_Engine.Core
                     ForceStandardShader = true,
                     MotionVectors = true
                 };
-                for (int i = 0; i < items.Count; i++)
-                    DrawMeshItem(gl, shader, cache, items[i], in ctx);
+                if (items != null)
+                {
+                    for (int i = 0; i < items.Count; i++)
+                        DrawMeshItem(gl, shader, cache, items[i], in ctx);
+                }
             }
             finally
             {
@@ -1795,9 +1801,411 @@ namespace Game_Engine.Core
                 gl.DepthMask(true);
                 globals.RestoreFrame(in frame);
                 globals.UpdateLighting(in lighting);
-                items.Clear();
+                items?.Clear();
             }
             return true;
+        }
+
+        /// <summary>
+        /// Writes motion for forward-drawn planet overlays and wind vegetation into the already-bound
+        /// velocity target. Colour and sorting of the scene pass are unchanged. Missing overlay shaders
+        /// skip that layer; TAA then falls back to depth reprojection for those pixels.
+        /// </summary>
+        internal static void RenderOverlayVelocity(
+            GL gl,
+            ResourceCache cache,
+            TemporalState temporal,
+            ShaderProgram? meshVelocityShader,
+            ShaderProgram? grassVelocityShader,
+            ShaderProgram? forestVelocityShader,
+            ShaderProgram? planetWaterVelocityShader,
+            ShaderProgram? waterVelocityShader,
+            ShaderProgram? cloudVelocityShader,
+            ShaderProgram? atmosphereReactiveShader,
+            in SN.Matrix4x4 view,
+            in SN.Matrix4x4 proj,
+            SN.Vector3 camPos,
+            bool isES)
+        {
+            var globals = GlobalUniforms.ForContext(gl);
+            var frame = globals.FrameData;
+            var lighting = globals.LightingData;
+            temporal.ApplyToGlobals(globals);
+            GameRenderPipeline.ExtractNearFar(in proj, out float nearP, out float farP);
+            globals.UpdateFrame(in view, in proj, camPos, WindSystem.Time, nearPlane: nearP, farPlane: farP);
+
+            gl.Enable(EnableCap.DepthTest);
+            gl.DepthFunc(DepthFunction.Lequal);
+            gl.DepthMask(false);
+            gl.Disable(EnableCap.Blend);
+            gl.Enable(EnableCap.PolygonOffsetFill);
+            gl.PolygonOffset(-1f, -2f);
+            try
+            {
+                if (meshVelocityShader != null)
+                    RenderPlanetVegetationVelocity(gl, meshVelocityShader, cache, view, proj, camPos, isES);
+
+                float prevWind = temporal.MotionVectors.PreviousWindTime;
+                if (forestVelocityShader != null)
+                    RenderPlanetWholePlanetForestVelocity(gl, cache, forestVelocityShader, view, proj, camPos, prevWind);
+                if (grassVelocityShader != null)
+                    RenderPlanetGpuGrassVelocity(gl, cache, grassVelocityShader, view, proj, camPos, prevWind);
+
+                if (waterVelocityShader != null)
+                    RenderSceneWaterVelocity(gl, waterVelocityShader, cache, view, proj, camPos, temporal.MotionVectors);
+                if (planetWaterVelocityShader != null)
+                    RenderPlanetWaterVelocity(gl, planetWaterVelocityShader, cache, view, proj, camPos, temporal.MotionVectors);
+                if (cloudVelocityShader != null)
+                    RenderPlanetCloudsVelocity(gl, cloudVelocityShader, cache, view, proj, camPos, temporal.MotionVectors);
+                if (atmosphereReactiveShader != null)
+                    RenderPlanetAtmosphereReactive(gl, atmosphereReactiveShader, cache, view, proj, camPos);
+            }
+            finally
+            {
+                gl.Disable(EnableCap.PolygonOffsetFill);
+                gl.PolygonOffset(0f, 0f);
+                gl.DepthFunc(DepthFunction.Less);
+                gl.DepthMask(true);
+                gl.Disable(EnableCap.Blend);
+                globals.RestoreFrame(in frame);
+                globals.UpdateLighting(in lighting);
+            }
+        }
+
+        static void RenderPlanetVegetationVelocity(GL gl, ShaderProgram shader, ResourceCache cache,
+            in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos, bool isES)
+        {
+            var viewProj = view * proj;
+            var planes = s_planes ??= new Plane[6];
+            ExtractFrustumPlanes(viewProj, planes);
+            var globals = GlobalUniforms.ForContext(gl);
+            var ctx = new RenderContext
+            {
+                View = view,
+                Proj = proj,
+                CamPos = camPos,
+                StandardShader = shader,
+                Cache = cache,
+                Globals = globals,
+                IsES = isES,
+                ForceStandardShader = true,
+                MotionVectors = true,
+                PlanetFoliagePass = true
+            };
+
+            shader.Use();
+            shader.SetInt("uInstanced", 0);
+
+            if (PlanetVegetationSystem.AnyUseDedicatedRenderPass)
+            {
+                var vegOpaque = s_planetVegOpaque ??= new List<DrawItem>(512);
+                var vegTransparent = s_planetVegTransparent ??= new List<DrawItem>(64);
+                vegOpaque.Clear();
+                vegTransparent.Clear();
+                var systems = PlanetVegetationSystem.ActiveSystems;
+                bool prevSkip = SkipPlanetVegetationDraws;
+                SkipPlanetVegetationDraws = false;
+                try
+                {
+                    for (int s = 0; s < systems.Count; s++)
+                    {
+                        var sys = systems[s];
+                        if (sys == null || !sys.IsActiveAndEnabled || !sys.UseDedicatedRenderPass)
+                            continue;
+                        var root = sys.RuntimeDrawRoot;
+                        if (root == null || sys.TerrainGameObject == null)
+                            continue;
+                        var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                        GatherDrawItems(root, planetWorld, view, proj, planes, vegOpaque, vegTransparent);
+                    }
+                }
+                finally
+                {
+                    SkipPlanetVegetationDraws = prevSkip;
+                }
+
+                for (int i = 0; i < vegOpaque.Count; i++)
+                    DrawMeshItem(gl, shader, cache, vegOpaque[i], in ctx);
+                // Cutout foliage in the transparent list still writes velocity; sorted blend is colour-only.
+                for (int i = 0; i < vegTransparent.Count; i++)
+                    DrawMeshItem(gl, shader, cache, vegTransparent[i], in ctx);
+            }
+
+            var treeSystems = PlanetVegetationSystem.ActiveSystems;
+            for (int s = 0; s < treeSystems.Count; s++)
+            {
+                var sys = treeSystems[s];
+                if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
+                    continue;
+                sys.EnsurePrebuiltWholePlanetTrees();
+                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                PlanetGpuTrees.Render(
+                    gl, shader, cache, sys, planetWorld, view, proj, camPos,
+                    SN.Vector3.UnitY, 1f, 0.2f, false, SN.Vector3.Zero, 0f,
+                    null, SN.Matrix4x4.Identity, SN.Vector3.UnitY, SN.Vector3.One, null,
+                    false, 0, motionVectors: true,
+                    prevWindTime: TemporalMath.GpuTreeWindTime(
+                        MotionVectorStore.Active?.PreviousWindTime ?? WindSystem.Time));
+            }
+        }
+
+        static void RenderPlanetGpuGrassVelocity(GL gl, ResourceCache cache, ShaderProgram shader,
+            in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos, float prevWind)
+        {
+            var systems = PlanetVegetationSystem.ActiveSystems;
+            for (int s = 0; s < systems.Count; s++)
+            {
+                var sys = systems[s];
+                if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
+                    continue;
+                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                PlanetGpuGrass.Render(gl, cache, sys, planetWorld, view, proj, camPos, SN.Vector3.UnitY, 0.2f, 1f,
+                    velocityShader: shader, prevWindTime: prevWind);
+            }
+        }
+
+        static void RenderPlanetWholePlanetForestVelocity(GL gl, ResourceCache cache, ShaderProgram shader,
+            in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos, float prevWind)
+        {
+            var planets = PlanetTerrain.ActivePlanets;
+            if (planets.Count == 0) return;
+            var systems = PlanetVegetationSystem.ActiveSystems;
+            for (int p = 0; p < planets.Count; p++)
+            {
+                var terrain = planets[p];
+                if (terrain?.gameObject == null || terrain.Config == null || !terrain.IsActiveAndEnabled || !terrain.HasBakedStandSurface)
+                    continue;
+                float planetWorldRadius = Math.Max(1f, terrain.Config.EffectiveWorldRadius) * Math.Max(0.0001f, terrain.GetWorldRadiusScale());
+                float camAltitude = (camPos - terrain.GetWorldCenter()).Length() - planetWorldRadius;
+                float minOrbitalAltitude = MathF.Min(450f, planetWorldRadius * 0.45f);
+                if (camAltitude < minOrbitalAltitude)
+                    continue;
+
+                PlanetVegetationSystem? veg = null;
+                for (int s = 0; s < systems.Count; s++)
+                {
+                    if (ReferenceEquals(systems[s]?.TerrainGameObject, terrain.gameObject))
+                    {
+                        veg = systems[s];
+                        break;
+                    }
+                }
+
+                var planetWorld = TransformUtil.WorldFromTransform(terrain.gameObject.Transform);
+                SN.Vector3 nearAnchorLocal = SN.Vector3.Zero;
+                float crossInner = 0f, crossOuter = 0f;
+                veg?.GetNearForestCrossfade(camPos, out nearAnchorLocal, out crossInner, out crossOuter);
+                PlanetWholePlanetForest.Render(
+                    gl, cache, terrain, veg, planetWorld, view, proj, camPos,
+                    SN.Vector3.UnitY, 0.2f, 1f, SN.Vector3.One,
+                    nearAnchorLocal, crossInner, crossOuter, false,
+                    velocityShader: shader, prevWindTime: prevWind);
+            }
+        }
+
+        static void RenderPlanetWaterVelocity(GL gl, ShaderProgram shader, ResourceCache cache,
+            in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos, MotionVectorStore store)
+        {
+            globalsUpdate(gl, view, proj, camPos);
+            shader.Use();
+            shader.SetInt("uAlphaTest", 0);
+            foreach (var planet in PlanetTerrain.ActivePlanets)
+            {
+                if (planet?.gameObject == null || !planet.IsActiveAndEnabled || !planet.EnableWater || planet.Config == null)
+                    continue;
+
+                bool camInsideCrust = planet.TrySampleWorldDensity(camPos, out float camDensity) && camDensity <= 0f;
+                var waterObj = planet.WaterGO;
+                var parentWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+                var world = waterObj != null
+                    ? TransformUtil.WorldFromTransform(waterObj.Transform) * parentWorld
+                    : parentWorld;
+                var resolvedPlanetCenter = new SN.Vector3(world.M41, world.M42, world.M43);
+                float sx = new SN.Vector3(world.M11, world.M12, world.M13).Length();
+                float sy = new SN.Vector3(world.M21, world.M22, world.M23).Length();
+                float sz = new SN.Vector3(world.M31, world.M32, world.M33).Length();
+                float radiusScale = MathF.Max(0.0001f, (sx + sy + sz) / 3f);
+                var atmo = ResolvePlanetAtmosphere(planet, null, SN.Vector3.UnitY, 0.2f);
+                float planetRadiusWorld = MathF.Max(1f, atmo.GroundRadius * radiusScale);
+                float camDist = (camPos - resolvedPlanetCenter).Length();
+                bool nearSurface = camDist < planetRadiusWorld * 1.15f;
+                float waveAmp = nearSurface ? 0.08f : 0.4f;
+
+                shader.SetVector3("uPlanetCenter", resolvedPlanetCenter);
+                shader.SetFloat("uTime", planet.WaterAnimTime);
+                shader.SetFloat("uPrevTime", store.PreviousScalar(planet, planet.WaterAnimTime));
+                shader.SetFloat("uWaveAmp1", waveAmp);
+                shader.SetFloat("uWaveFreq1", 0.6f);
+                shader.SetFloat("uWaveSteep1", nearSurface ? 0.08f : 0.25f);
+                shader.SetFloat("uWaveAmp2", waveAmp * 0.45f);
+                shader.SetFloat("uWaveFreq2", 1.2f);
+
+                gl.Disable(EnableCap.CullFace);
+                var leaves = planet.ChunkManager?.GetRenderableLeaves();
+                int chunkWaterDrawn = 0;
+                if (leaves != null)
+                {
+                    shader.SetMatrix4("uModel", parentWorld);
+                    SN.Matrix4x4.Invert(parentWorld, out var invParent);
+                    shader.SetMatrix4("uNormalMatrix", SN.Matrix4x4.Transpose(invParent));
+                    for (int i = 0; i < leaves.Count; i++)
+                    {
+                        var waterMesh = leaves[i].GeneratedWaterMesh;
+                        if (waterMesh == null) continue;
+                        cache.GetMesh(waterMesh).Draw();
+                        chunkWaterDrawn++;
+                    }
+                }
+
+                if (!camInsideCrust && !nearSurface && chunkWaterDrawn == 0
+                    && camDist > planetRadiusWorld * 1.6f)
+                {
+                    var mf = waterObj?.Behaviors.OfType<MeshFilter>().FirstOrDefault();
+                    if (mf?.Mesh != null)
+                    {
+                        shader.SetMatrix4("uModel", world);
+                        SN.Matrix4x4.Invert(world, out var invOrbit);
+                        shader.SetMatrix4("uNormalMatrix", SN.Matrix4x4.Transpose(invOrbit));
+                        cache.GetMesh(mf.Mesh).Draw();
+                    }
+                }
+                gl.Enable(EnableCap.CullFace);
+            }
+
+            static void globalsUpdate(GL gl, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos)
+                => GlobalUniforms.ForContext(gl).UpdateFrame(in view, in proj, camPos, WindSystem.Time);
+        }
+
+        static void RenderSceneWaterVelocity(GL gl, ShaderProgram shader, ResourceCache cache,
+            in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos, MotionVectorStore store)
+        {
+            GlobalUniforms.ForContext(gl).UpdateFrame(in view, in proj, camPos, WindSystem.Time);
+            shader.Use();
+            shader.SetInt("uAlphaTest", 0);
+            foreach (var root in SceneService.Root)
+                RenderSceneWaterVelocityRecursive(gl, shader, cache, root, SN.Matrix4x4.Identity, store);
+        }
+
+        static void RenderSceneWaterVelocityRecursive(GL gl, ShaderProgram shader, ResourceCache cache,
+            GameObject go, in SN.Matrix4x4 parentWorld, MotionVectorStore store)
+        {
+            if (!go.Enabled) return;
+            var world = TransformUtil.WorldFromTransform(go.Transform) * parentWorld;
+            foreach (var b in go.Behaviors)
+            {
+                if (b is not Water water || !water.IsActiveAndEnabled) continue;
+                water.EnsureMesh();
+                var mf = go.Behaviors.OfType<MeshFilter>().FirstOrDefault();
+                if (mf?.Mesh == null) continue;
+                shader.Use();
+                shader.SetMatrix4("uModel", world);
+                SN.Matrix4x4.Invert(world, out var invWorld);
+                shader.SetMatrix4("uNormalMatrix", SN.Matrix4x4.Transpose(invWorld));
+                shader.SetFloat("uTime", water.AnimTime);
+                shader.SetFloat("uPrevTime", store.PreviousScalar(water, water.AnimTime));
+                shader.SetFloat("uWaveAmp1", water.WaveAmplitude);
+                shader.SetFloat("uWaveFreq1", water.WaveFrequency);
+                shader.SetVector2("uWaveDir1", water.WaveDirection.X, water.WaveDirection.Y);
+                shader.SetFloat("uWaveSteep1", water.WaveSteepness);
+                shader.SetFloat("uWaveAmp2", water.Wave2Amplitude);
+                shader.SetFloat("uWaveFreq2", water.Wave2Frequency);
+                shader.SetVector2("uWaveDir2", water.Wave2Direction.X, water.Wave2Direction.Y);
+                gl.Disable(EnableCap.CullFace);
+                cache.GetMesh(mf.Mesh).Draw();
+                gl.Enable(EnableCap.CullFace);
+            }
+            foreach (var child in go.Children)
+                RenderSceneWaterVelocityRecursive(gl, shader, cache, child, world, store);
+        }
+
+        static void RenderPlanetCloudsVelocity(GL gl, ShaderProgram shader, ResourceCache cache,
+            in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos, MotionVectorStore store)
+        {
+            if (SkipPlanetAtmosphereClouds) return;
+            float timeSec = Time.time;
+            float prevTime = store.PreviousCloudTime;
+            GlobalUniforms.ForContext(gl).UpdateFrame(in view, in proj, camPos, timeSec);
+            s_planetCloudShellMesh ??= Mesh.CreateUvSphere(48, 28, 1.0f);
+            var gpuMesh = cache.GetMesh(s_planetCloudShellMesh);
+
+            foreach (var planet in PlanetTerrain.ActivePlanets)
+            {
+                if (planet?.Config == null) continue;
+                var atmo = ResolvePlanetAtmosphere(planet, null, SN.Vector3.UnitY, 0.2f);
+                if (!atmo.Enabled || !atmo.CloudsEnabled || atmo.CloudDensity <= 0.001f || atmo.CloudCoverage <= 0.001f
+                    || planet.gameObject == null || !planet.IsActiveAndEnabled)
+                    continue;
+
+                var tp = planet.gameObject.Transform?.Position;
+                var planetCenter = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                float cloudTopHeight = Math.Max(atmo.CloudBaseHeight + 1.0f, atmo.CloudTopHeight);
+                float outerRadius = atmo.GroundRadius + cloudTopHeight;
+                float camDist = (camPos - planetCenter).Length();
+                bool cameraInsideShell = camDist <= outerRadius * 1.015f;
+
+                shader.Use();
+                shader.SetVector3("uPlanetCenter", planetCenter);
+                shader.SetFloat("uPlanetRadius", atmo.GroundRadius);
+                shader.SetFloat("uCloudBaseHeight", atmo.CloudBaseHeight);
+                shader.SetFloat("uCloudTopHeight", cloudTopHeight);
+                shader.SetFloat("uCloudCoverage", atmo.CloudCoverage);
+                shader.SetFloat("uCloudDensity", atmo.CloudDensity);
+                shader.SetFloat("uCloudScale", atmo.CloudScale);
+                shader.SetFloat("uCloudSoftness", atmo.CloudSoftness);
+                shader.SetFloat("uCloudSpeed", atmo.CloudSpeed);
+                shader.SetFloat("uTime", timeSec);
+                shader.SetFloat("uPrevTime", prevTime);
+                shader.SetMatrix4("uModel", SN.Matrix4x4.CreateTranslation(planetCenter));
+
+                gl.Enable(EnableCap.CullFace);
+                gl.CullFace(cameraInsideShell ? TriangleFace.Front : TriangleFace.Back);
+                gpuMesh.Draw();
+            }
+            gl.CullFace(TriangleFace.Back);
+        }
+
+        static void RenderPlanetAtmosphereReactive(GL gl, ShaderProgram shader, ResourceCache cache,
+            in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos)
+        {
+            if (SkipPlanetAtmosphereClouds) return;
+            GlobalUniforms.ForContext(gl).UpdateFrame(in view, in proj, camPos, WindSystem.Time);
+            foreach (var planet in PlanetTerrain.ActivePlanets)
+            {
+                if (planet?.gameObject == null || !planet.IsActiveAndEnabled || planet.Config == null)
+                    continue;
+                var atmo = ResolvePlanetAtmosphere(planet, null, SN.Vector3.UnitY, 0.2f);
+                if (!atmo.Enabled) continue;
+
+                var shellMf = planet.WaterGO?.Behaviors.OfType<MeshFilter>().FirstOrDefault();
+                if (shellMf?.Mesh == null || planet.WaterGO == null) continue;
+
+                var parentWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+                var world = TransformUtil.WorldFromTransform(planet.WaterGO.Transform) * parentWorld;
+                var tp = planet.gameObject.Transform?.Position;
+                var planetCenter = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+
+                shader.Use();
+                shader.SetMatrix4("uModel", world);
+                shader.SetVector3("uPlanetCenter", planetCenter);
+                shader.SetFloat("uPlanetRadius", atmo.GroundRadius);
+                shader.SetFloat("uAtmosphereHeight", atmo.AtmosphereHeight);
+
+                gl.Disable(EnableCap.CullFace);
+                cache.GetMesh(shellMf.Mesh).Draw();
+
+                var atmoComp = planet.Atmosphere;
+                if (atmoComp != null && atmoComp.EnableAurora && atmoComp.AuroraIntensity > 0.001f)
+                {
+                    float groundR = MathF.Max(1f, atmo.GroundRadius);
+                    float auroraAlt = MathF.Max(10f, atmoComp.AuroraAltitude);
+                    float minClear = MathF.Max(atmo.AtmosphereHeight + 40f, groundR * 0.03f);
+                    if (auroraAlt < minClear) auroraAlt = minClear;
+                    shader.SetFloat("uPlanetRadius", groundR);
+                    shader.SetFloat("uAtmosphereHeight", auroraAlt);
+                    cache.GetMesh(shellMf.Mesh).Draw();
+                }
+                gl.Enable(EnableCap.CullFace);
+            }
         }
 
         static void DrawWorldBeforeTransparency(GlobalUniforms globals, Action? drawWorld)

@@ -12,7 +12,7 @@ A full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalon
 |-------------------|-----------------------------------------------|-----------|--------------------------------------------|
 | Runtime           | .NET                                          | 9.0       | Core runtime and language features         |
 | UI Framework      | Avalonia                                      | 12.1.1    | Cross-platform desktop UI (Windows/macOS/Linux) |
-| Rendering         | Silk.NET OpenGL / OpenGL ES 3.0 (ANGLE)      | 2.23.0    | Modular GLSL, UBO globals, Surface shaders, deferred GBuffer |
+| Rendering         | Silk.NET OpenGL / OpenGL ES 3.0 (ANGLE)      | 2.23.0    | Modular GLSL, UBO globals, Surface shaders, deferred GBuffer, tier quality (`rendering.json`), shader prewarm |
 | 3D Import         | AssimpNet                                     | 4.1.0     | FBX, OBJ, glTF 2 / GLB, DAE model loading |
 | Image Loading     | SkiaSharp                                     | 4.151.1 (desktop); 3.119.2 Android | PNG, JPG, BMP texture decoding |
 | Scripting         | Roslyn (Microsoft.CodeAnalysis.CSharp)        | 5.9.0     | Runtime C# compilation and hot-reload      |
@@ -398,7 +398,7 @@ The scene is a forest of `GameObject` trees. `SceneService.Root` holds the top-l
 | `Profiler` | Frame timing statistics, FPS tracking, per-system performance metrics |
 | `AudioMixer` | Hierarchical audio group mixing with volume, effects, and routing |
 | `NavMesh` | Static navigation mesh baking, A* pathfinding, and spatial queries |
-| `GameRenderPipeline` | Shared world draw for editor Play (`GameView`) and standalone `PlayerFrameRenderer` (4-cascade CSM, deferred G-buffer, SSAO, SSR, volumetric fog, TAA, 2-pass bokeh DoF, post-process, planet stack, forward fallback on `#if XBOX_UWP`) |
+| `GameRenderPipeline` | Shared world draw for editor Play (`GameView`) and standalone `PlayerFrameRenderer` (CSM, deferred G-buffer + clustered lights, SSAO/GTAO, Hi-Z SSR, volumetric fog, legacy or motion-vector TAA, FSR upscale, dynamic resolution, 2-pass bokeh DoF, post-process, planet stack, forward fallback on `#if XBOX_UWP`) |
 
 ---
 

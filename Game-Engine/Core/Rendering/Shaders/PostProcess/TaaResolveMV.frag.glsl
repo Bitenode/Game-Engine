@@ -33,6 +33,7 @@ layout(location = 0) out vec4 HistoryOut;
 layout(location = 1) out vec4 FragColor;
 
 #define MV_INVALID 4.0
+#define MV_REACTIVE 3.0
 
 float Luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
@@ -109,6 +110,7 @@ void main()
 
     vec2 vel = vec2(MV_INVALID + 1.0, 0.0);
     if (uHasVelocity != 0) vel = textureLod(uVelocity, bestUV, 0.0).xy;
+    bool reactiveVel = vel.x >= MV_REACTIVE && vel.x < MV_INVALID;
     bool objectMotion = vel.x < MV_INVALID * 0.5;
     float expectedPrevW = currW;
     if (!objectMotion)
@@ -156,6 +158,8 @@ void main()
         float reactive = 0.0;
         if (uHasSceneAlpha != 0)
             reactive = clamp((1.0 - textureLod(uSceneAlpha, vUV, 0.0).a) * 4.0, 0.0, 1.0) * uReactive;
+        if (reactiveVel)
+            reactive = max(reactive, uReactive);
 
         float velPixels = length(vel / uTexel);
         float a = clamp(uAlpha, 0.02, 1.0);

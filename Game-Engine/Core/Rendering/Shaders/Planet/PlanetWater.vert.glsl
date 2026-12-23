@@ -20,29 +20,40 @@ uniform float uWaveFreq2;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec2 vUV;
+#ifdef MOTION_VECTORS
+uniform float uPrevTime;
+out vec3 vPrevWorldPos;
+#endif
+
+vec3 planetWaveDisplace(vec3 rest, vec3 radialDir, vec3 tangent, vec3 bitangent, float time, out float c1, out float c2)
+{
+    float tCoord = dot(rest, tangent);
+    float bCoord = dot(rest, bitangent);
+    float phase1 = (tCoord * 0.7 + bCoord * 0.7) * uWaveFreq1 + time;
+    float s1 = sin(phase1);
+    c1 = cos(phase1);
+    float phase2 = (tCoord * -0.5 + bCoord * 0.86) * uWaveFreq2 + time * 0.8;
+    c2 = cos(phase2);
+    float s2 = sin(phase2);
+    return radialDir * (uWaveAmp1 * s1 + uWaveAmp2 * s2) + tangent * uWaveSteep1 * uWaveAmp1 * c1;
+}
 
 void main()
 {
     vec4 worldPos = uModel * vec4(aPosition, 1.0);
-    vec3 radialDir = normalize(worldPos.xyz - uPlanetCenter);
+    vec3 rest = worldPos.xyz;
+    vec3 radialDir = normalize(rest - uPlanetCenter);
 
     vec3 up = abs(radialDir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 tangent   = normalize(cross(up, radialDir));
     vec3 bitangent = cross(radialDir, tangent);
 
-    float tCoord = dot(worldPos.xyz, tangent);
-    float bCoord = dot(worldPos.xyz, bitangent);
-
-    float phase1 = (tCoord * 0.7 + bCoord * 0.7) * uWaveFreq1 + uTime;
-    float s1 = sin(phase1);
-    float c1 = cos(phase1);
-
-    float phase2 = (tCoord * -0.5 + bCoord * 0.86) * uWaveFreq2 + uTime * 0.8;
-    float s2 = sin(phase2);
-    float c2 = cos(phase2);
-
-    worldPos.xyz += radialDir * (uWaveAmp1 * s1 + uWaveAmp2 * s2);
-    worldPos.xyz += tangent * uWaveSteep1 * uWaveAmp1 * c1;
+    float c1, c2;
+    worldPos.xyz += planetWaveDisplace(rest, radialDir, tangent, bitangent, uTime, c1, c2);
+#ifdef MOTION_VECTORS
+    float pc1, pc2;
+    vPrevWorldPos = rest + planetWaveDisplace(rest, radialDir, tangent, bitangent, uPrevTime, pc1, pc2);
+#endif
 
     vec3 waveNormal = normalize(
         radialDir

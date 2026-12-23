@@ -624,7 +624,8 @@ public static class GameRenderPipeline
         g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
         if (res.GBufferFbo.VelocityTexture != null)
             ClearVelocityToUnknown(g);
-        if (motionVectors) temporal!.MotionVectors.BeginFrame(WindSystem.Time);
+        if (temporal?.WantsMotionVectors == true)
+            temporal.MotionVectors.BeginFrame(WindSystem.Time, Time.time);
         try
         {
             SceneRenderer.RenderGBufferPass(g, gbufferShader!, res.Cache, view, proj, camPos, shadowFbo, shadowVP, sunSD, res.IsES,
@@ -797,7 +798,7 @@ public static class GameRenderPipeline
         var motionStore = sceneTarget != null && ForwardMotionWanted(res) ? res.TaaState!.MotionVectors : null;
         if (motionStore != null)
         {
-            motionStore.BeginFrame(WindSystem.Time);
+            motionStore.BeginFrame(WindSystem.Time, Time.time);
             SceneRenderer.BeginForwardMotionCapture(motionStore);
         }
         try
@@ -845,6 +846,14 @@ public static class GameRenderPipeline
             res.ForwardVelocity ??= new Temporal.ForwardVelocityTarget(g);
             bool ok = SceneRenderer.RenderForwardVelocity(g, shader, res.Cache, res.ForwardVelocity,
                 sceneFbo.DepthTexture, sceneFbo.Width, sceneFbo.Height, temporal, in view, in proj, camPos, ambient, res.IsES);
+            if (ok && ProjectQualitySettings.Current.MotionVectorOverlays)
+            {
+                SceneRenderer.RenderOverlayVelocity(g, res.Cache, temporal, shader,
+                    res.RequestGrassVelocity(), res.RequestForestVelocity(),
+                    res.RequestPlanetWaterVelocity(), res.RequestWaterVelocity(),
+                    res.RequestCloudVelocity(), res.RequestAtmosphereReactive(),
+                    in view, in proj, camPos, res.IsES);
+            }
             sceneFbo.Bind();
             return ok ? res.ForwardVelocity.Texture : null;
         }
@@ -853,6 +862,54 @@ public static class GameRenderPipeline
             temporal?.MotionVectors.EndFrame();
             SceneRenderer.ClearForwardVelocityItems();
         }
+    }
+
+    /// <summary>
+    /// Deferred TAA: copy G-buffer velocity, then write motion for forward-drawn planet overlays
+    /// (vegetation wind, clouds, water) and mark atmosphere reactive. Null keeps G-buffer velocity
+    /// or depth reprojection when the float target is unavailable.
+    /// </summary>
+    static unsafe GPUTexture? RenderDeferredOverlayVelocity(
+        GL g, ViewRenderResources res, int W, int H,
+        in SN.Matrix4x4 view, in SN.Matrix4x4 proj, SN.Vector3 camPos)
+    {
+        var temporal = res.TaaState;
+        if (temporal == null || !temporal.WantsMotionVectors || res.Cache == null || res.FsQuad == null)
+            return null;
+        var sceneDepth = res.SceneFbo?.DepthTexture ?? res.GBufferFbo?.DepthTexture;
+        if (sceneDepth == null) return null;
+
+        using var dbg = GlDebug.Group(g, "Deferred overlay velocity");
+        res.ForwardVelocity ??= new Temporal.ForwardVelocityTarget(g);
+        if (!res.ForwardVelocity.Bind(sceneDepth, W, H))
+            return null;
+
+        var gbufVel = res.GBufferHasVelocity ? res.GBufferFbo?.VelocityTexture : null;
+        var blit = gbufVel != null ? res.RequestVelocityBlit() : null;
+        if (gbufVel != null && blit != null)
+        {
+            g.Disable(EnableCap.DepthTest);
+            g.DepthMask(false);
+            blit.Use();
+            gbufVel.Bind(TextureUnit.Texture0);
+            blit.SetTexture("uTex", 0);
+            g.BindVertexArray(res.FsQuad.VAO);
+            res.FsQuad.Draw();
+            g.BindVertexArray(0);
+        }
+        else
+        {
+            float* sentinel = stackalloc float[4] { Temporal.TemporalMath.InvalidVelocity + 1f, 0f, 0f, 1f };
+            g.ClearBuffer(BufferKind.Color, 0, sentinel);
+        }
+
+        SceneRenderer.RenderOverlayVelocity(g, res.Cache, temporal, res.RequestForwardVelocity(),
+            res.RequestGrassVelocity(), res.RequestForestVelocity(),
+            res.RequestPlanetWaterVelocity(), res.RequestWaterVelocity(),
+            res.RequestCloudVelocity(), res.RequestAtmosphereReactive(),
+            in view, in proj, camPos, res.IsES);
+        res.SceneFbo?.Bind();
+        return res.ForwardVelocity.Texture;
     }
 
     /// <summary>
@@ -943,8 +1000,11 @@ public static class GameRenderPipeline
         }
 
         // 3. TAA — temporal resolve
+        GPUTexture? overlayVelocity = null;
+        if (useTaa && ProjectQualitySettings.Current is { TemporalAA: TaaMode.MotionVectors, MotionVectorOverlays: true })
+            overlayVelocity = RenderDeferredOverlayVelocity(g, res, W, H, in view, in proj, camPos);
         RunTemporalResolve(g, res, W, H, postSettings, useTaa, in invVpCurr, in prevVp, depthTex, sceneIsHdr,
-            ref taaResetHistory, ref finalSceneTex);
+            ref taaResetHistory, ref finalSceneTex, velocityOverride: overlayVelocity);
 
         if (ssrHiZActive && finalSceneTex != null)
             res.SsrHiZ!.CaptureHistory(res, finalSceneTex, W, H, sceneIsHdr);

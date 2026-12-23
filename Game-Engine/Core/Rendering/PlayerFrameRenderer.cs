@@ -362,7 +362,7 @@ namespace Game_Engine.Core.Rendering
             }
 
             FrameProfile.Enter(FrameProfile.Part.Post);
-            timers?.Begin(GpuPass.Post);
+            timers?.Begin(GpuPass.Present);
             if (presenting)
             {
                 bool hdrInput;

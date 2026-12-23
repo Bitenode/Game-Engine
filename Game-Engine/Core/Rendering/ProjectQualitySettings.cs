@@ -106,6 +106,12 @@ public sealed class ProjectQualitySettings
     /// <summary>Allow TAA while planets are in the scene (they write motion vectors in the G-buffer).</summary>
     public bool TaaOnPlanets { get; set; }
 
+    /// <summary>
+    /// Redraw wind vegetation, clouds and water into the velocity buffer so motion-vector TAA ghosts less on them.
+    /// Draws that geometry a second time every frame, so it is off by default, also for new projects.
+    /// </summary>
+    public bool MotionVectorOverlays { get; set; }
+
     /// <summary>AO technique. GTAO adds specular occlusion and temporal accumulation; SSAO is the legacy hemisphere kernel.</summary>
     public AmbientOcclusionMethod AoMethod { get; set; } = AmbientOcclusionMethod.Ssao;
 

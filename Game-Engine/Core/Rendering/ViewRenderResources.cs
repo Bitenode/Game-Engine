@@ -85,6 +85,7 @@ public sealed class ViewRenderResources : IDisposable
     }
 
     static readonly ShaderVariantKey s_motionVectorsVariant = ShaderVariantKey.Of(("MOTION_VECTORS", null));
+    static readonly ShaderVariantKey s_overlayCutoutVariant = ShaderVariantKey.Of(("MOTION_VECTORS", null), ("OVERLAY_CUTOUT", null));
 
     /// <summary><c>MOTION_VECTORS</c> variant of the G-buffer program (previous transforms → RT3 velocity).</summary>
     public ShaderProgram? RequestGBufferMotion()
@@ -93,6 +94,27 @@ public sealed class ViewRenderResources : IDisposable
     /// <summary>Forward-path velocity program (<c>MOTION_VECTORS</c> Standard vertex shader + velocity output).</summary>
     public ShaderProgram? RequestForwardVelocity()
         => Optional(ShaderSources.Paths.ForwardVelocityFrag, s_motionVectorsVariant, ShaderSources.Paths.StandardVert);
+
+    public ShaderProgram? RequestGrassVelocity()
+        => Optional(ShaderSources.Paths.OverlayVelocityFrag, s_overlayCutoutVariant, ShaderSources.Paths.PlanetGpuGrassVert);
+
+    public ShaderProgram? RequestForestVelocity()
+        => Optional(ShaderSources.Paths.OverlayVelocityFrag, s_motionVectorsVariant, ShaderSources.Paths.PlanetForestCanopyVert);
+
+    public ShaderProgram? RequestPlanetWaterVelocity()
+        => Optional(ShaderSources.Paths.OverlayVelocityFrag, s_motionVectorsVariant, ShaderSources.Paths.PlanetWaterVert);
+
+    public ShaderProgram? RequestWaterVelocity()
+        => Optional(ShaderSources.Paths.OverlayVelocityFrag, s_motionVectorsVariant, ShaderSources.Paths.WaterVert);
+
+    public ShaderProgram? RequestCloudVelocity()
+        => Optional(ShaderSources.Paths.PlanetCloudsVelocityFrag, null, ShaderSources.Paths.PlanetCloudsVert);
+
+    public ShaderProgram? RequestAtmosphereReactive()
+        => Optional(ShaderSources.Paths.ReactiveVelocityFrag, null, ShaderSources.Paths.PlanetAtmosphereVert);
+
+    public ShaderProgram? RequestVelocityBlit()
+        => Optional(ShaderSources.Paths.BlitFrag);
 
     internal static ShaderVariantKey MotionVectorsVariant => s_motionVectorsVariant;
 

@@ -138,6 +138,11 @@ namespace Game_Engine.Views
         // Avalonia's OpenGlControlBase compositing is expensive if frames queue.
         // We only request a new render after OnOpenGlRender has completed the previous one.
         private volatile bool _renderInFlight;
+        // A free-running timer drifts against the display and misses refreshes, so a finished render queues the next update.
+        const double RENDER_STALL_MS = 100.0;
+        bool _paceByRender;
+        bool _tickQueued;
+        long _lastRenderStamp;
         TopLevel? _playKeyHost;
         TopLevel? _playPointerHost;
 
@@ -147,23 +152,12 @@ namespace Game_Engine.Views
 
             _updateTimer.Tick += (_, __) =>
             {
-                Game_Engine.Core.Diagnostics.MainThreadWatch.Enter("game update");
-                try
-                {
-                    TickUpdate();
-                }
-                finally
-                {
-                    Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
-                }
-                // Game logic runs every 16ms regardless, but we only request
-                // a render if the previous one has completed. This prevents
-                // Avalonia's expensive compositing from queueing up.
-                if (!_renderInFlight)
-                {
-                    _renderInFlight = true;
-                    RequestNextFrameRendering();
-                }
+                // With VSync each finished render starts the next update; the timer only covers
+                // the first frame and a view that is not being drawn (hidden tab, minimized).
+                if (_paceByRender && (_renderInFlight || _tickQueued)
+                    && Stopwatch.GetElapsedTime(_lastRenderStamp).TotalMilliseconds < RENDER_STALL_MS)
+                    return;
+                RunFrameTick();
             };
             ApplyQualityFramePacing();
             ProjectQualitySettings.Changed += () => Dispatcher.UIThread.Post(ApplyQualityFramePacing);
@@ -322,8 +316,44 @@ namespace Game_Engine.Views
         void ApplyQualityFramePacing()
         {
             var q = ProjectQualitySettings.Current;
+            _paceByRender = q.VSync && (q.TargetFrameRate <= 0 || q.TargetFrameRate >= 60);
             _updateTimer.Interval = TimeSpan.FromMilliseconds(
                 ProjectQualitySettings.FrameIntervalMs(q.VSync, q.TargetFrameRate, minIntervalMs: 4.0));
+        }
+
+        /// <summary>One game update, then a render request unless the previous render is still pending.</summary>
+        void RunFrameTick()
+        {
+            Game_Engine.Core.Diagnostics.MainThreadWatch.Enter("game update");
+            try
+            {
+                TickUpdate();
+            }
+            finally
+            {
+                FrameProfile.Enter(FrameProfile.Part.Other);
+                Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
+            }
+            // Avalonia's compositing is expensive if renders queue up.
+            if (!_renderInFlight)
+            {
+                _renderInFlight = true;
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>Queue the next update behind pending input, so a slow scene cannot starve the editor.</summary>
+        void QueueNextTick()
+        {
+            _lastRenderStamp = Stopwatch.GetTimestamp();
+            if (!_paceByRender || _tickQueued || State != GamePanel.GameState.Playing) return;
+            _tickQueued = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _tickQueued = false;
+                if (State == GamePanel.GameState.Playing && _updateTimer.IsEnabled)
+                    RunFrameTick();
+            }, DispatcherPriority.Input);
         }
 
         // Section timing for HUD diagnostics
@@ -425,6 +455,7 @@ namespace Game_Engine.Views
             }
 
             Profiler.Begin("Render");
+            BeginFrameBreakdown();
 
             // Quality render scale: the world renders at W×H off-screen; the present pass resamples to outW×outH.
             int outW = W, outH = H;
@@ -575,6 +606,7 @@ namespace Game_Engine.Views
                 skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
 
             _tSetup = sec.Elapsed.TotalMilliseconds; sec.Restart();
+            FrameProfile.Enter(FrameProfile.Part.Shadows);
 
             // --- SHADOW MAP PASS (4-cascade CSM on desktop, single map fallback for point/Xbox) ---
             SN.Matrix4x4 shadowVP = SN.Matrix4x4.Identity;
@@ -629,6 +661,7 @@ namespace Game_Engine.Views
                 skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, fallbackPlanetSunDir, planetSkyUp);
 
             _tShadow = sec.Elapsed.TotalMilliseconds; sec.Restart();
+            FrameProfile.Enter(FrameProfile.Part.SceneLod);
 
             // --- UNDERWATER DETECTION ---
             // Surface swim stays dry. Planet post only once the head is under
@@ -714,6 +747,7 @@ namespace Game_Engine.Views
                 planetLodMs = lodSw.Elapsed.TotalMilliseconds;
             }
 
+            FrameProfile.Enter(FrameProfile.Part.PlanetLod);
             if (shouldUpdatePlanetLod)
             {
                 _planetLodAccumSec = 0.0;
@@ -727,7 +761,9 @@ namespace Game_Engine.Views
                 }
             }
 
+            FrameProfile.Enter(FrameProfile.Part.PlantStreaming);
             PlanetVegetationSystem.TickAllStreaming(planetLodCamPos, (float)dt);
+            FrameProfile.Enter(FrameProfile.Part.Scene);
             double streamingMs = (Stopwatch.GetTimestamp() - streamingT0) * 1000.0 / Stopwatch.Frequency;
 
             var sunSD = fallbackPlanetSunDir;
@@ -859,6 +895,7 @@ namespace Game_Engine.Views
 
             // Shared SSR -> Volumetric Fog -> TAA chain
             postFxT0 = Stopwatch.GetTimestamp();
+            FrameProfile.Enter(FrameProfile.Part.Post);
             gpuTimers?.Begin(GpuPass.Post);
             GameRenderPipeline.RunPostDeferredEffects(g, res, W, H,
                 in view, in proj, camPos, sunSD, lightColorNorm,
@@ -870,6 +907,7 @@ namespace Game_Engine.Views
             } // end deferred branch
 
             long postFxT1 = useDeferred ? 0 : Stopwatch.GetTimestamp();
+            FrameProfile.Enter(FrameProfile.Part.Particles);
 
             // PARTICLES — composited into the scene color before post so they are tone mapped / encoded
             // with the frame. World emitters depth-test against the scene; weather stays a full overlay.
@@ -881,7 +919,8 @@ namespace Game_Engine.Views
                     finalSceneTex, sceneDepthTex, in view, in projNoJitter, W, H);
             }
 
-            gpuTimers?.Begin(GpuPass.Post);
+            gpuTimers?.Begin(GpuPass.Present);
+            FrameProfile.Enter(FrameProfile.Part.Post);
             // DEPTH OF FIELD + POST-PROCESSING → Avalonia framebuffer
             if (finalSceneTex != null)
             {
@@ -908,6 +947,7 @@ namespace Game_Engine.Views
             // CANVAS UI OVERLAY — draw screen-space UI canvases on top of everything (native resolution)
             long uiT0 = Stopwatch.GetTimestamp();
             gpuTimers?.Begin(GpuPass.Ui);
+            FrameProfile.Enter(FrameProfile.Part.Ui);
             if (res.Canvas != null && res.Cache != null)
             {
                 g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
@@ -927,6 +967,7 @@ namespace Game_Engine.Views
             }
 
             Profiler.End(); // end "Render"
+            FrameProfile.Enter(FrameProfile.Part.Finish);
 
             if (res.Cache != null && ++_gpuCacheMaintainCounter >= 120)
             {
@@ -960,6 +1001,7 @@ namespace Game_Engine.Views
             Ema(ref _msFrameEma, _msFrameLast, 0.18);
 
             Profiler.EndFrame();
+            EndFrameBreakdown(gpuTimers, W, H, outW, outH);
 
                 // Signal the update timer that this render is done — it can request the next one.
                 _renderInFlight = false;
@@ -968,8 +1010,49 @@ namespace Game_Engine.Views
             {
                 SceneRenderer.EndViewRender();
                 _renderInFlight = false;
+                QueueNextTick();
                 Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
             }
+        }
+        #endregion
+
+        #region Frame breakdown log
+        const double FRAME_BREAKDOWN_INTERVAL_SEC = 10.0;
+        readonly Stopwatch _breakdownWatch = new();
+
+        /// <summary>
+        /// While playing with the profiler open, logs where the frame time goes every few seconds.
+        /// "other" is everything outside the game itself: editor UI, presenting, and waiting for the display or GPU.
+        /// </summary>
+        void BeginFrameBreakdown()
+        {
+            if (State != GamePanel.GameState.Playing || !Profiler.Enabled)
+            {
+                _breakdownWatch.Reset();
+                return;
+            }
+            if (!_breakdownWatch.IsRunning)
+            {
+                _breakdownWatch.Restart();
+                FrameProfile.StartWindow();
+            }
+            FrameProfile.Enter(FrameProfile.Part.Sky);
+        }
+
+        void EndFrameBreakdown(GpuPassTimers? gpu, int w, int h, int outW, int outH)
+        {
+            if (!_breakdownWatch.IsRunning) return;
+            FrameProfile.EndFrame();
+            if (_breakdownWatch.Elapsed.TotalSeconds < FRAME_BREAKDOWN_INTERVAL_SEC) return;
+            _breakdownWatch.Restart();
+
+            string gpuText = gpu is { IsWorking: true }
+                ? $"GPU ms: shadow {gpu.GetMs(GpuPass.Shadow):F1}, scene {gpu.GetMs(GpuPass.Scene):F1}, effects {gpu.GetMs(GpuPass.Post):F1}, "
+                    + $"particles {gpu.GetMs(GpuPass.Particles):F1}, present {gpu.GetMs(GpuPass.Present):F1}, UI {gpu.GetMs(GpuPass.Ui):F1}"
+                : "GPU timers unavailable";
+            Log.Info($"[FrameProfile] {_fpsDisplay:F0} FPS, rendering {w}x{h} for {outW}x{outH}; {gpuText}");
+            foreach (var line in FrameProfile.TakeReport())
+                Log.Info("[FrameProfile]   " + line);
         }
         #endregion
 
@@ -1708,7 +1791,9 @@ namespace Game_Engine.Views
             var rawDt = _updateWatch.IsRunning ? _updateWatch.Elapsed.TotalSeconds : 0.0;
             _updateWatch.Restart();
             RuntimeLifecycle.Tick();
+            FrameProfile.Enter(FrameProfile.Part.Physics);
             _fixedStepper.Advance(rawDt);
+            FrameProfile.Enter(FrameProfile.Part.Scripts);
             RuntimeLifecycle.FlushPendingStarts();
 
             var dt = Math.Min(rawDt, Core.Time.maximumDeltaTime);

@@ -132,6 +132,8 @@
                     ToolTip.Tip="Motion-vector TAA on the forward path (Xbox and forward projects). Renders the scene off-screen."/>
           <CheckBox x:Name="TaaPlanetsCheck" Content="Planets"
                     ToolTip.Tip="Motion-vector TAA while planets are in the scene (reprojection is camera-relative, so it stays precise far from the world origin)."/>
+          <CheckBox x:Name="MvOverlaysCheck" Content="Foliage, clouds, water (slow)"
+                    ToolTip.Tip="Less TAA ghosting on wind vegetation, clouds and water. Draws them a second time every frame, which is expensive on planets and integrated GPUs."/>
         </StackPanel>
 
         <TextBlock Grid.Row="29" Text="Ambient occlusion" VerticalAlignment="Center" Margin="0,6"/>

@@ -497,6 +497,8 @@ public sealed class PlanetVegetationSystem : Behavior
 
     static readonly Dictionary<string, ImportedTreeTemplate> s_treeTemplateCache = new(StringComparer.OrdinalIgnoreCase);
     static readonly object s_treeTemplateLock = new();
+    /// <summary>Models that imported with nothing to draw, by cache key, with the file time they had. Not retried until the file changes.</summary>
+    static readonly ConcurrentDictionary<string, long> s_failedTreeTemplates = new(StringComparer.OrdinalIgnoreCase);
     const int MaxTreeTemplateCacheEntries = 128;
     /// <summary>Suffix so template cache invalidates when import/spawn pipeline changes.</summary>
     const string TreeTemplateCacheKeySuffix = "|hier_v30_pine002";
@@ -522,6 +524,7 @@ public sealed class PlanetVegetationSystem : Behavior
         }
         while (s_pendingTemplateLoads.TryDequeue(out _)) { }
         s_treeFileSeen.Clear();
+        s_failedTreeTemplates.Clear();
         s_treeTemplateKeys.Clear();
         lock (s_gpuTreeTemplateParts)
             s_gpuTreeTemplateParts.Clear();
@@ -6907,7 +6910,7 @@ public sealed class PlanetVegetationSystem : Behavior
         return made;
     }
 
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long At, bool Exists, bool Heavy)> s_treeFileSeen =
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long At, bool Exists, bool Heavy, long Written)> s_treeFileSeen =
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -6916,20 +6919,27 @@ public sealed class PlanetVegetationSystem : Behavior
     /// once a second per file. A model deleted, added or replaced while running is
     /// noticed within that second.
     /// </summary>
-    static (bool Exists, bool Heavy) TreeModelFileState(string absModelPath)
+    static (bool Exists, bool Heavy, long Written) TreeModelFileState(string absModelPath)
     {
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         if (s_treeFileSeen.TryGetValue(absModelPath, out var seen)
             && now - seen.At < System.Diagnostics.Stopwatch.Frequency)
-            return (seen.Exists, seen.Heavy);
+            return (seen.Exists, seen.Heavy, seen.Written);
         bool exists;
         try { exists = File.Exists(absModelPath); }
         catch { exists = false; }
         bool heavy = !exists || IsExcessivelyHeavySourceModel(absModelPath);
         if (s_treeFileSeen.Count > 1024)
             s_treeFileSeen.Clear();
-        s_treeFileSeen[absModelPath] = (now, exists, heavy);
-        return (exists, heavy);
+        long written = exists ? FileWriteTicks(absModelPath) : 0;
+        s_treeFileSeen[absModelPath] = (now, exists, heavy, written);
+        return (exists, heavy, written);
+    }
+
+    static long FileWriteTicks(string path)
+    {
+        try { return File.GetLastWriteTimeUtc(path).Ticks; }
+        catch { return 0; }
     }
 
     static bool TreeModelFileExists(string absModelPath) => TreeModelFileState(absModelPath).Exists;
@@ -6962,6 +6972,8 @@ public sealed class PlanetVegetationSystem : Behavior
         }
         var file = TreeModelFileState(full);
         if (!file.Exists || file.Heavy)
+            return;
+        if (s_failedTreeTemplates.TryGetValue(cacheKey, out long failedAt) && failedAt == file.Written)
             return;
         absModelPath = full;
         lock (s_treeTemplateLock)
@@ -7091,6 +7103,10 @@ public sealed class PlanetVegetationSystem : Behavior
         var tpl = new ImportedTreeTemplate();
         if (IsExcessivelyHeavySourceModel(absModelPath))
             return tpl;
+        long written = FileWriteTicks(absModelPath);
+        if (s_failedTreeTemplates.TryGetValue(cacheKey, out long failedAt) && failedAt == written)
+            return tpl;
+        string failure = "nothing left to draw after import";
 
         try
         {
@@ -7107,7 +7123,10 @@ public sealed class PlanetVegetationSystem : Behavior
             ResolveImportedTreeMaterialsRecursive(root);
             int tris = CountHierarchyTriangles(root);
             if (tris <= 0)
+            {
+                RememberFailedTemplate(absModelPath, cacheKey, written, failure);
                 return tpl;
+            }
 
             // Keep the live baked hierarchy. JSON mesh DTOs omit UVs, which makes
             // alpha-tested pine needles disappear (GPU samples 0,0 = transparent).
@@ -7134,10 +7153,14 @@ public sealed class PlanetVegetationSystem : Behavior
                 }
             }
         }
-        catch { }
+        catch (Exception ex) { failure = ex.Message; }
 
         if (!TemplateHasVisual(tpl))
+        {
+            RememberFailedTemplate(absModelPath, cacheKey, written, failure);
             return tpl;
+        }
+        s_failedTreeTemplates.TryRemove(cacheKey, out _);
 
         lock (s_treeTemplateLock)
         {
@@ -7152,6 +7175,13 @@ public sealed class PlanetVegetationSystem : Behavior
             Interlocked.Increment(ref s_treeTemplateVersion);
             return tpl;
         }
+    }
+
+    /// <summary>Spawns ask for their model every frame; without this a bad one is imported again several times a second.</summary>
+    static void RememberFailedTemplate(string absModelPath, string cacheKey, long written, string why)
+    {
+        s_failedTreeTemplates[cacheKey] = written;
+        Log.Warning($"[PlanetVegetationSystem] Plant model '{absModelPath}' cannot be used: {why}. It is skipped until the file changes.");
     }
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> s_treeAbsPaths =

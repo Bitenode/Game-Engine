@@ -35,7 +35,7 @@ The editor window contains dockable panels distributed across five dock regions:
 - **Script editor: line numbers** — toggles the script editor gutter (persisted).
 - **Script editor: word wrap** — toggles fixed-column soft wrap in the script editor (horizontal scrollbar hidden; find-match highlights, squiggles, bracket highlights, and indent guides are not drawn while wrap is on). Persisted.
 - **Physics Layers…** — names layers 0–31 and edits the collision matrix (saved to `ProjectSettings/physics.layers.json`).
-- **Quality Settings…** — quality preset (Low / Medium / High / Ultra / Custom), shadows on/off, shadow resolution cap, max cascades, render scale (0.5–2.0), VSync and target frame rate. Saved to `ProjectSettings/rendering.json` (`"quality"`), applied in Game View and the player. See [04 — Quality Settings](04_Rendering_Pipeline.md#quality-settings).
+- **Quality Settings…** — quality preset (Low / Medium / High / Ultra / Custom), shadows, shadow cap/cascades/distance, render scale, VSync/frame cap, post-processing master switch, TAA mode (Legacy vs motion vectors), AO method (SSAO/GTAO), SSR mode (legacy/Hi-Z), FSR upscaler, dynamic resolution, clustered lighting, decals-in-G-buffer, per-platform tiers (Desktop/Android/Xbox). Saved to `ProjectSettings/rendering.json` (`"quality"`), applied in Game View and the player. See [04 — Rendering Pipeline](04_Rendering_Pipeline.md#quality-settings) and [Extended quality keys](04_Rendering_Pipeline.md#extended-quality-keys-renderingjson--quality).
 - **Audio Mixer…** — group volume/mute; **Save** writes `ProjectSettings/audio.mixer.json` (loaded on project open and player start).
 - **Bake NavMesh** — bakes walkable Terrain / MeshFilter / MeshCollider geometry (skips SpriteRenderer and Tilemap quads, objects carrying NavMeshAgent / NavMeshObstacle, and PlanetTerrain planet-wide), removes areas without ceiling clearance for the agent height and erodes the agent radius from edges (see [03 — NavMeshAgent](03_Components_Reference.md#navmeshagent)). Scene View draws the baked overlay. Play auto-bakes if no mesh exists yet.
 
@@ -966,8 +966,8 @@ The Profiler panel and Game View HUD display real-time performance metrics:
 | **Planet Chunks** | Active planet quadtree leaves with meshes (Game View HUD when playing) |
 | **Script costs** | Per-behavior Update ms when sampling is enabled (Game View HUD + Profiler) |
 | **GC / allocation** | Managed allocation rate (smoothed KB/frame, raw this-frame in parentheses), managed heap MB, and cumulative Gen0 / Gen1 / Gen2 collection counts |
-| **Pass breakdown** | `FrameProfile` ms per slice (Shadows, Scene, Planet ground/water/plants, PostFX, UI, Present, etc.) in the Profiler panel and on the Xbox host’s rolling `player.log` reports |
-| **GPU** | GPU time per pass (Shadow, Scene, Post, Particles, UI) from non-blocking `GL_TIME_ELAPSED` timer queries (a ring of 3 per pass, read only when available, so values lag 1–2 frames). Needs desktop GL 3.3+ or OpenGL ES with `GL_EXT_disjoint_timer_query` (often missing on ANGLE) — otherwise shows "unavailable". Recorded for Game View and the player while the profiler is enabled; off on Xbox UWP |
+| **Pass breakdown** | `FrameProfile` ms per slice (scripts, physics, Shadows, Scene, Planet ground/water/plants/streaming, PostFX, Particles, UI, **other** = editor/compositor wait) in the Profiler panel; while **Playing** with the profiler open, the same buckets are written every ~10 s to `%LOCALAPPDATA%\GameEngine\Logs\editor-*.log` as `[FrameProfile]` lines. Xbox host writes rolling `player.log` reports |
+| **GPU** | GPU time per pass (`Shadow`, `Scene`, `Post`, `Particles`, `Present`, `Ui`) from non-blocking `GL_TIME_ELAPSED` timer queries (a ring of 3 per pass, read only when available, so values lag 1–2 frames). The HUD **Post** line is **Post + Present** (effects chain + final tone map/upscale). Needs desktop GL 3.3+ or OpenGL ES with `GL_EXT_disjoint_timer_query` (often missing on ANGLE) — otherwise shows "unavailable". Recorded for Game View and the player while the profiler is enabled (dynamic resolution can use timers when the profiler is off); off on Xbox UWP |
 | **GPU memory (est.)** | Estimated texture and mesh memory with counts (`GpuMemoryStats`, fed by every `GPUTexture` upload and `GPUMesh` buffer upload, released on dispose). Mipmapped textures count 4/3 of the base level; compressed textures use their real size. Raw GL buffers outside those wrappers (UI canvas, particles, auto-instancing) are not counted |
 
 Access the full Profiler panel via **Window > Profiler**.
@@ -1122,7 +1122,7 @@ Custom bindings for registered commands live in `ProjectSettings/editor_shortcut
 |------|-------------|
 | **Input Remapping** | Open the Input Remapping window |
 | **Physics Layers…** | Edit layer names and the collision matrix (`ProjectSettings/physics.layers.json`) |
-| **Quality Settings…** | Preset, shadows, shadow resolution cap, max cascades, render scale, VSync, target frame rate (saved to `ProjectSettings/rendering.json`) |
+| **Quality Settings…** | Preset, shadows, MSAA (forward), render scale, dynamic resolution, TAA/SSR/AO modes, FSR, clustered lights, post toggle, per-platform tier (`rendering.json`) |
 | **Audio Mixer…** | Edit mixer groups (`ProjectSettings/audio.mixer.json`) |
 | **Bake NavMesh** | Bake navigation data for the open scene |
 | **Clear Console on Play** | Toggle: clear the Console each time Play starts |

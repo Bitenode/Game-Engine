@@ -538,6 +538,13 @@ public sealed class PlanetScatterRenderer : Behavior
                 gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(cap * sizeof(float)), null, BufferUsageARB.DynamicDraw);
                 buf.GpuCapacityFloats = cap;
             }
+#if !XBOX_UWP
+            else
+            {
+                // Fresh storage each upload: writing over last frame's instances makes the driver wait for the GPU.
+                gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(buf.GpuCapacityFloats * sizeof(float)), null, BufferUsageARB.StreamDraw);
+            }
+#endif
             gl.BufferSubData(BufferTargetARB.ArrayBuffer, 0, (nuint)(floats * sizeof(float)), ptr);
         }
     }

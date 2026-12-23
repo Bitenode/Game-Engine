@@ -39,12 +39,41 @@ public sealed class MotionVectorStore
     public float PreviousWindTime { get; private set; }
     float _windTime = float.NaN;
 
-    public void BeginFrame(float windTime)
+    /// <summary><c>Time.time</c> of the previous frame (planet cloud drift).</summary>
+    public float PreviousCloudTime { get; private set; }
+    float _cloudTime = float.NaN;
+
+    sealed class ScalarHist
+    {
+        public int Frame = int.MinValue;
+        public float Prev, Curr;
+    }
+
+    readonly ConditionalWeakTable<object, ScalarHist> _scalars = new();
+
+    public void BeginFrame(float windTime, float cloudTime = float.NaN)
     {
         _frame++;
         PreviousWindTime = float.IsNaN(_windTime) ? windTime : _windTime;
         _windTime = windTime;
+        if (float.IsNaN(cloudTime)) cloudTime = windTime;
+        PreviousCloudTime = float.IsNaN(_cloudTime) ? cloudTime : _cloudTime;
+        _cloudTime = cloudTime;
         Recording = true;
+    }
+
+    /// <summary>
+    /// Previous-frame scalar animation clock (planet <c>WaterAnimTime</c>, water <c>AnimTime</c>).
+    /// First sighting and skipped frames reuse <paramref name="current"/>.
+    /// </summary>
+    public float PreviousScalar(object key, float current)
+    {
+        var e = _scalars.GetValue(key, static _ => new ScalarHist());
+        if (e.Frame == _frame) return e.Prev;
+        e.Prev = e.Frame == _frame - 1 ? e.Curr : current;
+        e.Curr = current;
+        e.Frame = _frame;
+        return e.Prev;
     }
 
     public void EndFrame() => Recording = false;

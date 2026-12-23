@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using Game_Engine.Core;
 using Game_Engine.Core.Rendering;
 using Game_Engine.Core.Rendering.GPU;
+using Game_Engine.Core.Rendering.Temporal;
 using Silk.NET.OpenGL;
 using SN = System.Numerics;
 
@@ -237,7 +238,9 @@ public static class PlanetGpuTrees
         SN.Vector3 lightColor,
         CascadedShadowMap? cascadedShadow,
         bool hdrOutput,
-        int debugViewMode)
+        int debugViewMode,
+        bool motionVectors = false,
+        float prevWindTime = float.NaN)
     {
         if (owner == null || standardShader == null || s_batches.Count == 0)
             return;
@@ -348,8 +351,18 @@ public static class PlanetGpuTrees
         float maxDistSq = maxRenderDistLocal > 0f ? maxRenderDistLocal * maxRenderDistLocal : 0f;
 
         gl.Enable(EnableCap.DepthTest);
-        gl.DepthMask(true);
+        gl.DepthMask(!motionVectors);
         gl.Disable(EnableCap.Blend);
+        if (motionVectors)
+        {
+            standardShader.SetMatrix4("uPrevModel", planetWorld);
+            standardShader.SetFloat("uPrevWindTime", float.IsNaN(prevWindTime)
+                ? TemporalMath.GpuTreeWindTime(MotionVectorStore.Active?.PreviousWindTime ?? WindSystem.Time)
+                : prevWindTime);
+            standardShader.SetInt("uHasAlbedoTex", 0);
+            standardShader.SetInt("uHasOpacityTex", 0);
+            standardShader.SetFloat("uLumaClip", 0f);
+        }
 
         try
         {
@@ -384,6 +397,7 @@ public static class PlanetGpuTrees
         {
             standardShader.SetInt("uInstanced", 0);
             standardShader.SetInt("uIsVegetation", 0);
+            if (motionVectors) gl.DepthMask(true);
             if (prevCull) gl.Enable(EnableCap.CullFace); else gl.Disable(EnableCap.CullFace);
             if (prevBlend) gl.Enable(EnableCap.Blend); else gl.Disable(EnableCap.Blend);
         }
@@ -495,6 +509,13 @@ public static class PlanetGpuTrees
                 gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(cap * sizeof(float)), null, BufferUsageARB.DynamicDraw);
                 buf.GpuCapacityFloats = cap;
             }
+#if !XBOX_UWP
+            else
+            {
+                // Fresh storage each upload: writing over last frame's instances makes the driver wait for the GPU.
+                gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(buf.GpuCapacityFloats * sizeof(float)), null, BufferUsageARB.StreamDraw);
+            }
+#endif
             gl.BufferSubData(BufferTargetARB.ArrayBuffer, 0, (nuint)(floats * sizeof(float)), ptr);
         }
     }

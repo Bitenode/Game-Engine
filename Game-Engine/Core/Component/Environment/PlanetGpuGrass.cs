@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using Game_Engine.Core;
 using Game_Engine.Core.Planet;
 using Game_Engine.Core.Rendering.GPU;
+using Game_Engine.Core.Rendering.Temporal;
 using Silk.NET.OpenGL;
 using SN = System.Numerics;
 
@@ -309,7 +310,9 @@ public static class PlanetGpuGrass
         SN.Vector3 lightDir,
         float ambient,
         float diffuseK,
-        SN.Vector3 lightColor = default)
+        SN.Vector3 lightColor = default,
+        ShaderProgram? velocityShader = null,
+        float prevWindTime = float.NaN)
     {
         if (owner == null || s_patches.Count == 0)
             return;
@@ -320,12 +323,13 @@ public static class PlanetGpuGrass
         if (s_batches.Count == 0)
             return;
 
+        bool velocity = velocityShader != null;
         var prevCull = gl.IsEnabled(EnableCap.CullFace);
         var prevBlend = gl.IsEnabled(EnableCap.Blend);
         gl.Disable(EnableCap.CullFace);
         gl.Disable(EnableCap.Blend);
         gl.Enable(EnableCap.DepthTest);
-        gl.DepthMask(true);
+        gl.DepthMask(!velocity);
         gl.Enable(EnableCap.PolygonOffsetFill);
         gl.PolygonOffset(-1.5f, -1.5f);
 
@@ -367,11 +371,19 @@ public static class PlanetGpuGrass
             hasShadow: false, SN.Matrix4x4.Identity,
             windDir: windDir, windTime: WindSystem.Time);
 
-        var shader = gpu.Shader;
+        var shader = velocityShader ?? gpu.Shader;
         shader.Use();
         shader.SetMatrix4("uPlanetWorld", planetWorld);
         shader.SetFloat("uSunIntensity", Math.Clamp(sunIntensity, 0.02f, 2f));
         shader.SetFloat("uAlphaCutoff", 0.32f);
+        if (velocity)
+        {
+            shader.SetInt("uAlphaTest", 1);
+            shader.SetTexture("uAlbedoTex", 0);
+            shader.SetFloat("uPrevWindTime", float.IsNaN(prevWindTime)
+                ? (MotionVectorStore.Active?.PreviousWindTime ?? WindSystem.Time)
+                : prevWindTime);
+        }
         shader.SetFloat("uWetness", wetness);
         shader.SetFloat("uSnow", snow);
         shader.SetFloat("uRain", rain);
@@ -471,6 +483,7 @@ public static class PlanetGpuGrass
         gl.PolygonOffset(0f, 0f);
         gl.ActiveTexture(TextureUnit.Texture0);
         gl.BindTexture(TextureTarget.Texture2D, 0);
+        if (velocity) gl.DepthMask(true);
         if (prevCull) gl.Enable(EnableCap.CullFace);
         if (prevBlend) gl.Enable(EnableCap.Blend);
         gl.UseProgram(0);
@@ -549,6 +562,13 @@ public static class PlanetGpuGrass
                 gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(cap * sizeof(float)), null, BufferUsageARB.DynamicDraw);
                 buf.GpuFloats = cap;
             }
+#if !XBOX_UWP
+            else
+            {
+                // Fresh storage each upload: writing over last frame's instances makes the driver wait for the GPU.
+                gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(buf.GpuFloats * sizeof(float)), null, BufferUsageARB.StreamDraw);
+            }
+#endif
             gl.BufferSubData(BufferTargetARB.ArrayBuffer, 0, (nuint)(floats * sizeof(float)), ptr);
         }
     }

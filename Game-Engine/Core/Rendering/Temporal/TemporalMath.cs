@@ -13,6 +13,12 @@ public static class TemporalMath
     /// <summary>Velocity buffer x at or above this marks "unknown motion" (depth reprojection is used instead).</summary>
     public const float InvalidVelocity = 4f;
 
+    /// <summary>
+    /// Velocity buffer x in <c>[ReactiveVelocity, InvalidVelocity)</c> marks a pixel whose surface cannot
+    /// write reliable motion (atmosphere). TAA reprojects from depth and raises the current-frame weight.
+    /// </summary>
+    public const float ReactiveVelocity = 3f;
+
     /// <summary>Jitter sequence length (Halton 2,3).</summary>
     public const int JitterPhases = 16;
 
@@ -50,6 +56,9 @@ public static class TemporalMath
     }
 
     public static bool IsValidVelocity(SN.Vector2 v) => v.X < InvalidVelocity * 0.5f;
+
+    /// <summary>True when the velocity buffer asked TAA to treat the pixel as reactive (no reliable object motion).</summary>
+    public static bool IsReactiveVelocity(SN.Vector2 v) => v.X >= ReactiveVelocity && v.X < InvalidVelocity;
 
     /// <summary>World-space camera position of a (row-vector) view matrix.</summary>
     public static SN.Vector3 ViewOrigin(in SN.Matrix4x4 view)
@@ -190,4 +199,38 @@ public static class TemporalMath
 
     /// <summary>Reactive amount from the scene alpha left by alpha-blended transparents (deferred lighting writes 1).</summary>
     public static float ReactiveFromAlpha(float sceneAlpha) => Math.Clamp((1f - sceneAlpha) * 4f, 0f, 1f);
+
+    /// <summary>
+    /// Wind clock used by <c>Standard.vert.glsl</c> foliage: <c>WindSystem.Time</c> scaled by the tree's
+    /// <c>WindSpeed</c>. Matches <c>SceneRenderer</c> so previous-frame sway uses the same mapping.
+    /// </summary>
+    public static float FoliageWindTime(float windSystemTime, float treeSpeed)
+        => windSystemTime * Math.Clamp(treeSpeed, 0.25f, 1.05f) * 0.45f;
+
+    /// <summary>GPU tree instances (near-ring) scale wind time by a fixed 0.55 × 0.45.</summary>
+    public static float GpuTreeWindTime(float windSystemTime)
+        => FoliageWindTime(windSystemTime, 0.55f);
+
+    /// <summary>Planet cloud longitude drift in radians (shader: <c>uTime * uCloudSpeed * 0.25</c>).</summary>
+    public static float CloudWindAngle(float timeSec, float cloudSpeed)
+        => timeSec * cloudSpeed * 0.25f;
+
+    /// <summary>Rotate a planet-relative position around world Y (cloud wind axis).</summary>
+    public static SN.Vector3 RotateAroundY(SN.Vector3 local, float angle)
+    {
+        float c = MathF.Cos(angle), s = MathF.Sin(angle);
+        return new SN.Vector3(local.X * c - local.Z * s, local.Y, local.X * s + local.Z * c);
+    }
+
+    /// <summary>
+    /// Previous-frame world position of a cloud sample. The density field is sampled at
+    /// <c>Ry(+windAngle) * dir</c>, so a feature currently at <paramref name="worldPos"/> sat at
+    /// <c>Ry(+deltaAngle)</c> last frame.
+    /// </summary>
+    public static SN.Vector3 PreviousCloudWorldPos(SN.Vector3 worldPos, SN.Vector3 planetCenter,
+        float currTime, float prevTime, float cloudSpeed)
+    {
+        float delta = CloudWindAngle(currTime, cloudSpeed) - CloudWindAngle(prevTime, cloudSpeed);
+        return planetCenter + RotateAroundY(worldPos - planetCenter, delta);
+    }
 }

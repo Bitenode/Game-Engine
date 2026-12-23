@@ -131,6 +131,7 @@ public partial class QualitySettingsWindow : Window
         };
         TaaForwardCheck.IsCheckedChanged += (_, _) => Edit(t => t.TaaForwardPath = TaaForwardCheck.IsChecked == true);
         TaaPlanetsCheck.IsCheckedChanged += (_, _) => Edit(t => t.TaaOnPlanets = TaaPlanetsCheck.IsChecked == true);
+        MvOverlaysCheck.IsCheckedChanged += (_, _) => Edit(t => t.MotionVectorOverlays = MvOverlaysCheck.IsChecked == true);
         AoMethodCombo.SelectionChanged += (_, _) =>
         {
             if (AoMethodCombo.SelectedIndex >= 0)
@@ -253,6 +254,7 @@ public partial class QualitySettingsWindow : Window
             TaaModeCombo.SelectedIndex = t.TemporalAA == TaaMode.MotionVectors ? 1 : 0;
             TaaForwardCheck.IsChecked = t.TaaForwardPath;
             TaaPlanetsCheck.IsChecked = t.TaaOnPlanets;
+            MvOverlaysCheck.IsChecked = t.MotionVectorOverlays;
             AoMethodCombo.SelectedIndex = t.AoMethod == AmbientOcclusionMethod.Gtao ? 1 : 0;
             SsrModeCombo.SelectedIndex = t.SsrMode == SsrMode.HiZ ? 1 : 0;
             UpscalerCombo.SelectedIndex = t.Upscaler == UpscaleFilter.Fsr1 ? 1 : 0;
@@ -294,6 +296,7 @@ public partial class QualitySettingsWindow : Window
             bool mvTaa = t.TemporalAA == TaaMode.MotionVectors;
             TaaForwardCheck.IsEnabled = editable && mvTaa;
             TaaPlanetsCheck.IsEnabled = editable && mvTaa;
+            MvOverlaysCheck.IsEnabled = editable && mvTaa;
             FsrSharpnessBox.IsEnabled = editable && t.Upscaler == UpscaleFilter.Fsr1;
             DynResMinBox.IsEnabled = editable && t.DynamicResolution;
             DynResMaxBox.IsEnabled = editable && t.DynamicResolution;

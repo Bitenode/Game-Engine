@@ -159,6 +159,7 @@ public static class ProjectRenderingSettings
         if (TryEnum(q, "taaMode", out TaaMode taaMode)) s.TemporalAA = taaMode;
         if (TryBool(q, "taaForward", out bool taaForward)) s.TaaForwardPath = taaForward;
         if (TryBool(q, "taaPlanets", out bool taaPlanets)) s.TaaOnPlanets = taaPlanets;
+        if (TryBool(q, "motionVectorOverlays", out bool mvOverlays)) s.MotionVectorOverlays = mvOverlays;
         if (TryEnum(q, "aoMethod", out AmbientOcclusionMethod aoMethod)) s.AoMethod = aoMethod;
         if (TryEnum(q, "ssrMode", out SsrMode ssrMode)) s.SsrMode = ssrMode;
         if (TryEnum(q, "upscaler", out UpscaleFilter upscaler)) s.Upscaler = upscaler;
@@ -246,6 +247,7 @@ public static class ProjectRenderingSettings
         ["taaMode"] = s.TemporalAA.ToString(),
         ["taaForward"] = s.TaaForwardPath,
         ["taaPlanets"] = s.TaaOnPlanets,
+        ["motionVectorOverlays"] = s.MotionVectorOverlays,
         ["aoMethod"] = s.AoMethod.ToString(),
         ["ssrMode"] = s.SsrMode.ToString(),
         ["upscaler"] = s.Upscaler.ToString(),

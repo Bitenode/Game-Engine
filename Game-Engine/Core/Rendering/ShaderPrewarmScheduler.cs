@@ -5,18 +5,18 @@ using Game_Engine.Core.Rendering.GPU;
 namespace Game_Engine.Core.Rendering;
 
 /// <summary>
-/// Per-view driver of <see cref="ShaderLibrary"/> prewarm: plans the programs the loaded scene will need
-/// (<see cref="ShaderPrewarmPlan"/>), waits a few frames after a load so the first frames are not delayed, then
+/// Per-view driver of <see cref="ShaderLibrary"/> prewarm: lists the programs the loaded scene will need
+/// (<see cref="ShaderPrewarmList"/>), waits a few frames after a load so the first frames are not delayed, then
 /// compiles within <see cref="FrameBudgetMs"/> per frame (parallel when the driver has
 /// <c>KHR_parallel_shader_compile</c>, otherwise one synchronous program per frame; binaries come from the
-/// program binary cache when present). Re-plans when the scene, the active quality settings, the render path
+/// program binary cache when present). Rebuilds the list when the scene, the active quality settings, the render path
 /// or the shader reload generation change.
 /// </summary>
 public sealed class ShaderPrewarmScheduler
 {
     public const double FrameBudgetMs = ShaderPrewarm.DefaultFrameBudgetMs;
 
-    /// <summary>Frames to wait after (re)planning before compiling starts.</summary>
+    /// <summary>Frames to wait after (re)building the list before compiling starts.</summary>
     public const int StartDelayFrames = 3;
 
     /// <summary>Set false to disable load-time prewarm (programs then compile on first use, as before).</summary>
@@ -30,11 +30,11 @@ public sealed class ShaderPrewarmScheduler
     int _delay;
     bool _reported = true;
 
-    /// <summary>Programs queued by the last plan.</summary>
+    /// <summary>Programs queued from the last list.</summary>
     public int LastScheduled { get; private set; }
 
     /// <summary>
-    /// Records the plan inputs and returns true when they differ from the last ones: a scene load, new active
+    /// Records what the list was built from and returns true when they differ from the last ones: a scene load, new active
     /// quality settings, a render path switch, a shader reload, or objects appearing in a previously empty scene.
     /// </summary>
     public bool UpdateInputs(long sceneGen, ProjectQualitySettings quality, bool deferred, long reloadGen, bool sceneKnown)
@@ -50,7 +50,7 @@ public sealed class ShaderPrewarmScheduler
         return true;
     }
 
-    /// <summary>Re-plan if needed and advance compilation. Returns true while work remains (including the start delay).</summary>
+    /// <summary>Rebuild the list if needed and advance compilation. Returns true while work remains (including the start delay).</summary>
     public bool Tick(Silk.NET.OpenGL.GL gl, ViewRenderResources res, bool deferred, out bool didWork)
     {
         didWork = false;
@@ -63,8 +63,8 @@ public sealed class ShaderPrewarmScheduler
         if (UpdateInputs(sceneGen, quality, deferred, lib.ReloadGeneration, sceneKnown))
         {
             var features = sceneKnown ? ScenePrewarmFeatures.Scan(SceneService.Root) : ScenePrewarmFeatures.Unknown;
-            var plan = ShaderPrewarmPlan.Build(quality, deferred, features, res.TerrainVariant);
-            LastScheduled = lib.BeginPrewarm(plan);
+            var list = ShaderPrewarmList.Build(quality, deferred, features, res.TerrainVariant);
+            LastScheduled = lib.BeginPrewarm(list);
             if (LastScheduled > 0)
             {
                 _delay = StartDelayFrames;

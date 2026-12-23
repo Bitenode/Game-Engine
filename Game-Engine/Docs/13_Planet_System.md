@@ -44,6 +44,11 @@ Core goals:
 | `RigidbodyPlayer` | FixedUpdate planet motor + SurfaceMode latch |
 | `PlanetPlayerSpawner` | Play-mode spawner on the crust |
 | `Camera` | Supports custom `WorldUp` so horizon follows local surface normal |
+| `PlanetVegetationSystem` | Streaming spawn/despawn for grass patches, near-ring trees, bushes, scatter tokens, underwater props; drives GPU batch registration |
+| `PlanetGpuGrass` | Instanced grass blades (`PlanetGpuGrass.vert/frag.glsl`), batched by texture + blades-per-patch |
+| `PlanetGpuTrees` | Near-ring imported tree meshes instanced via `Standard.vert` (`uInstanced = 1`) |
+| `PlanetWholePlanetForest` | Far-field stylized canopy impostors (`PlanetForestCanopy.vert/frag.glsl`), one draw per planet |
+| `PlanetScatterRenderer` | GPU-instanced scatter rocks/debris from scatter-layer recipes (same instancing layout as near trees) |
 
 ---
 
@@ -261,7 +266,7 @@ The Biome Graph palette (`BiomeNodeRegistry`) provides **68 addable node types**
 
 Runtime companions (optional on the planet GameObject; some auto-added on compile):
 - `PlanetLifeStreaming` — face/UV cell keys + fauna/underwater/vein/**landmark POI** recipe bind. Streams deterministic prefab/FBX landmarks with smoothed terrain pads. Fauna keeps one animal of each species per cell and drops animals that leave the camera cell ring.
-- `PlanetScatterRenderer` — stores scatter recipes and renders planet scatter rocks via GPU instancing (`GPUMesh.DrawInstanced` + `Standard.vert.glsl` `uInstanced = 1`, 48-byte `(posScale, upYaw, tint)` instance buffer keyed per `ResourceCache` with CPU frustum culling and `XBOX_UWP` 64-instance chunked draws). Eliminates per-rock `GameObject` overhead for model-based rocks and lifts the old 96-rock Xbox cap to `512` (`1024` default on desktop).
+- `PlanetScatterRenderer` — scatter-layer recipes + GPU-instanced model rocks ([GPU scatter rocks](#gpu-scatter-rocks-planetscatterrenderer)); prefab scatters still use GameObjects.
 - `PlanetFloraSpawner` — unique imported-mesh cap for trees
 - `PlanetAmbientAudio` — **auto-added** when `AmbientSoundscape` nodes compile; crossfades biome/day/night/underwater loops
 
@@ -323,25 +328,62 @@ Near the camera, `PlanetLifeStreaming.UpdateLandmarkPois`:
 
 `FloraLayer` nodes expose **Grass Min Scale** and **Grass Max Scale** (0 = keep biome preset). Compile writes `GrassMinScale` / `GrassMaxScale` onto target biome layers; `PlanetVegetationSystem` and GPU grass use them for clump height variation.
 
+### GPU vegetation draw path
+
+`SceneRenderer.RenderPlanetVegetationAfterTerrain` runs **after** planet terrain (and optional terrain G-buffer) and draws four GPU layers in order: **whole-planet forest canopy** → **near-ring 3D trees** → **scatter rocks** → **grass patches**. All four keep **separate VAO/VBO state per `ResourceCache`** (Scene View vs Game View) and release GPU memory in `ResourceCache.FlushAll()` / `Dispose()`.
+
+`PlanetVegetationSystem.TickStreaming` (and saved-placement warmup) decides *what* exists near the camera; the GPU layers only *draw* registered instances. Streaming uses fixed face/UV cell keys (see [Streaming stability](#streaming-stability-lod-safe-keys)), not quadtree leaf IDs.
+
 ### GPU grass (`PlanetGpuGrass`)
 
-Planet grass is drawn as GPU instances (one cross-card mesh, batched by texture + blades-per-patch):
+Planet grass is drawn as GPU instances (built-in cross-card mesh, batched by albedo texture + `GrassBladesPerPatch`):
 
-- **Fixed slots** — each patch owns a slot in its batch; add/remove/re-seat rewrites only that slot (sparse GPU upload when ≤32 slots change, otherwise one range upload)
-- **Single-card LOD** — distant patches can draw only the first quad of the cross card (`singleCard`) to cut overdraw
-- **Macro altitude transition** — `ShouldDrawGpuGrass` extends to `r + 550 m` with a smooth `uAltitudeFade` ramp from `550 m` down to `300 m` so swooping down in Scene View blends cleanly from terrain splat into grass
-- **Clear zones** — patches inside a `VegetationClearZone` are not submitted
-- **Pause / Scene View streaming** — `PlanetVegetationSystem.TickStreaming`, `DropCarpetOutsideBands`, and `CameraTooHighForCarpet` advance via an internal monotonic `_streamTick` counter + elapsed wall time instead of `Time.frameCount`, so Scene View continues streaming smoothly while Game View is paused
+| Topic | Behavior |
+|-------|----------|
+| **Shaders** | `PlanetGpuGrass.vert/frag.glsl` — wind sway, alpha cutout, snow mix (`uSnow`), altitude fade |
+| **Slots** | Each streamed patch owns a fixed slot in its batch; sparse CPU↔GPU upload when ≤32 slots change per batch, otherwise one contiguous range |
+| **Stream upload** | Before each `BufferSubData`, non-growing buffers call `glBufferData(..., null, StreamDraw)` so the driver need not wait for last frame's draw (same pattern on trees/scatter) |
+| **LOD** | Distant patches may draw a single quad of the cross (`singleCard`) to cut overdraw |
+| **Altitude blend** | `ShouldDrawGpuGrass` extends to `r + 550 m` with `uAltitudeFade` from 550 m down to 300 m so orbit/scene zoom blends into terrain splat |
+| **Clear zones** | Patches inside `VegetationClearZone` are not submitted |
+| **Pause / Scene View** | Streaming ticks use monotonic `_streamTick` + wall time, not `Time.frameCount`, so vegetation keeps updating in Scene View while Game View is paused |
 
-### 2-Tier GPU-Instanced Whole-Planet Forest (`PlanetWholePlanetForest` & `PlanetGpuTrees`)
+Grass registration comes from `PlanetVegetationSystem` (procedural carpet + profile items + saved `.planet` placements). Default texture/model fallbacks: `Simple Grass_01.psd` and `Meadow_Grass_01_Var4.FBX`.
 
-Planet trees use a 2-tier GPU-instanced pipeline compatible with Desktop OpenGL 3.3 Core and OpenGL ES 3.0 (ANGLE / Android / Xbox UWP), with per-`ResourceCache` GPU resources so Scene View and Game View never share VAO/VBO state:
+### GPU near-ring trees (`PlanetGpuTrees`)
 
-- **Tier 2 — Whole-planet canopy layer (`PlanetWholePlanetForest`):** once `PlanetTerrain.HasBakedStandSurface` is true, a background worker samples `PlanetSurfaceCubemap` (`Height`, `HeightDelta`, `Splat0`, `Splat1`), sea level, slope, and `BiomeDefinition.TreeDensity` / scale across all 6 cube faces to scatter up to **48,000** instances (16,000 on `XBOX_UWP`) at **48 bytes/instance** (`loc 5` pos+scale, `loc 6` up+yaw, `loc 7` biome tint + fade seed). Uses a built-in 22-triangle stylized 2-tier canopy + trunk mesh rendered in **1 draw call** (chunked on `XBOX_UWP`) via `PlanetForestCanopy.vert/frag.glsl` at every camera altitude with horizon culling, wind sway, HDR/Reinhard output, and smooth near-ring crossfade (`uCrossfadeRange`, disabled in orbit so 100% of the planet has canopies).
-- **Tier 1 — Near-ring 3D trees (`PlanetGpuTrees`):** when `PlanetVegetationSystem.UseGpuInstancedTrees` is enabled (default `true`), near-ring trees (up to 480–640 desktop / 48 console out to ~240 m) are batched by `(Owner, Mesh, Material, DoubleSided)` and drawn via `GPUMesh.DrawInstanced` using `Standard.vert.glsl` (`uInstanced = 1`) with O(1) swap-remove slots. In Play Mode, a lightweight pool of up to **20** invisible trunk-collider `GameObject`s (`MeshCollider` + `TreeTrunk`) follows the closest trees around the player so collision and tree chopping continue working seamlessly.
-- **Dig & tree-fell sync:** `PlanetVegetationSystem.NotifySurfaceEdit(...)` and `RememberFelledDir(...)` call `PlanetWholePlanetForest.RemoveInCone(...)`, zeroing affected instance scales in-place and updating each GL context's static VBO via `BufferSubData`.
+When `PlanetVegetationSystem.UseGpuInstancedTrees` is true (default), imported tree meshes within the near ring (~**240 m**, up to **480–640** instances desktop / **48** on `XBOX_UWP`) are instanced instead of spawning a `GameObject` per tree:
+
+- **Batching** — `(PlanetVegetationSystem owner, Mesh, Material, DoubleSided)`; packed **48 bytes/instance** (`posScale`, `upYaw`, `tint`) at attributes **5–7**, `Standard.vert` `uInstanced = 1`
+- **Slots** — O(1) swap-remove; visible instances are frustum-culled on CPU, then uploaded each frame
+- **Templates** — spawn waits until `GetOrLoadTreeTemplate` has a visual (`ImportedTreeTemplate.Source` hierarchy kept live so pine needle UVs are not lost in JSON bake); see [Imported models & template cache](#imported-models--template-cache)
+- **Play collision** — up to **20** invisible trunk `MeshCollider` + `TreeTrunk` proxies follow the closest instances for chop/collision without one GO per tree
+- **Dig / fell** — `NotifySurfaceEdit` / `RememberFelledDir` remove instances in a cone (whole-planet layer uses the same cone API)
+
+### Whole-planet forest canopy (`PlanetWholePlanetForest`)
+
+**Tier 2** fills the horizon when `PlanetTerrain.HasBakedStandSurface` is true:
+
+- Background job samples height + splat cubemaps and biome tree density on all six faces; up to **48,000** instances ( **16,000** on `XBOX_UWP`), **48 bytes/instance**, built-in 22-triangle canopy mesh
+- **One draw call** per planet via `PlanetForestCanopy.vert/frag.glsl` (chunked draws on `XBOX_UWP`), with wind, snow, and smooth crossfade against near-ring 3D trees (`uCrossfadeRange`; crossfade off in orbit)
+- Static instance VBO per `ResourceCache`; cone removals patch scales in-place with `BufferSubData`
 
 Built-in vegetation profiles: `Default`, `Universal`, `Forest`, `Grassland`, `Desert`, `Alpine`, `Tundra`, `Volcanic`, `Ocean` (with `TreeItems` / `BushItems` / `RockItems` stubs).
+
+### GPU scatter rocks (`PlanetScatterRenderer`)
+
+Scatter-layer recipes compiled from **ScatterLayer** nodes populate `PlanetScatterRenderer` on graph apply. Model-based rocks avoid per-rock `GameObject` cost:
+
+| Topic | Behavior |
+|-------|----------|
+| **Spawn path** | `PlanetVegetationSystem.TrySpawnGpuInstancedScatterRock` → `TryAddGpuInstance` (token + part index for swap-remove) |
+| **Fallback** | Prefab/non-FBX scatters still use `RegisterScatterRock` with a scene `GameObject` |
+| **Instancing** | Same packed layout as near trees (**12 floats** / 48 bytes): `PosScale`, `UpYaw`, `Tint`; `Standard.vert` `uInstanced = 1` |
+| **Limits** | `MaxInstances` default **1024** desktop; **`512`** cap on `XBOX_UWP`; CPU frustum culling before upload |
+| **Draw** | `GPUMesh.DrawInstanced`; Xbox draws chunk instances in groups of **64** |
+| **GPU keys** | `ScatterGpu` + per-batch VBO dictionaries keyed by `ResourceCache` |
+
+Non-model debris remains on the vegetation system's GameObject scatter list; only FBX/model scatter items hit the GPU path.
 
 ---
 
@@ -881,29 +923,63 @@ Planet grass spawned through `VegetationPainter.BuildOnPlanetPatch(...)` and bio
 - if external texture decode fails, a generated cutout fallback blade texture is used
 - `MaxVegetationSpawnsPerUpdate` is capped during play (**8** trees / **8** grass batches per tick by default via `ApplyChunkBudgets`) to keep frame time stable
 - **Play spawn caps:** ~**24** trees and ~**32** grass batches near camera; activation distance ~**220 m** for procedural spawn
-- **Deferred FBX import:** imported tree templates load on a background thread; spawn waits until the template is ready instead of blocking the main thread (~1 s+ spikes)
+- **Deferred FBX import:** tree templates load on a background worker (`TemplateLoaderLoop`); spawn waits until the template is ready instead of blocking the main thread — see [Imported models & template cache](#imported-models--template-cache)
 - **Play refresh budget:** `RefreshVegetation` spends ~**4 ms**/frame in play; prefers cheaper tree LOD meshes when available
 - **Default fallbacks** when a profile item has no texture/model: `Assets/Standard Assets/Planet Vegetation/Simple Grass_01.psd` and `Meadow_Grass_01_Var4.FBX`
 - **Grass scale/height**: planet batches clamp `GrassHeight` to roughly **2.0–4.5 m** (via `GrassBaseHeight` and per-item min/max scale) so imported tufts read at landscape scale instead of lawn scale
 - **Multi-type grass per leaf**: when `BatchGrassPerLeaf` is on, up to **4** weighted grass items from the profile can spawn as separate patches in the same leaf (offset patch directions), improving variety without extra draw-call churn per blade
 
-### Streaming Stability (LOD-Safe Keys)
+### Streaming stability (LOD-safe keys)
 
-Vegetation streaming keys are **not** tied to quadtree leaf IDs (which change on every LOD split/merge). Instead, each plant group is keyed by a fixed **18×18 UV grid per cube face** (`face:iu:iv`). That keeps grass and trees in place when the planet refines or coarsens around the camera.
+Vegetation streaming keys are **not** tied to quadtree leaf IDs (which change on every LOD split/merge). Each plant group uses a fixed **18×18 UV grid per cube face** (`face:iu:iv`) so grass and trees stay put when the planet refines or coarsens around the camera.
 
-Near-camera culling uses **hysteresis**: despawn distance is ~**1.45×** the spawn distance so instances do not flicker in/out at the stream boundary. Leave `CullVegetationWhenLeafNotActive = false` unless you explicitly want leaf-key-based culling (it will fight LOD).
+| Mechanism | Purpose |
+|-----------|---------|
+| **Hysteresis** | Despawn distance ~**1.45×** spawn distance — reduces flicker at the stream ring |
+| **Per-tick budgets** | `MaxVegetationSpawnsPerUpdate`, `MaxAssetSpawnsPerUpdate`, play caps (~**8** grass batches / **8** trees per tick by default) keep spikes bounded |
+| **Warmup** | One-shot higher budget after scene load so carpet + saved placements appear quickly |
+| **`RefreshReadyTreeModels`** | Rebuilt only when `s_treeTemplateVersion` changes — avoids resolving every model path every frame |
+| **Deferred import** | `SceneService.DeferPlanetVegetationImport` + async `.planet` hydration so scene replace does not block on vegetation |
 
-### Imported Tree / Grass FBX Pipeline
+Leave `CullVegetationWhenLeafNotActive = false` unless you explicitly want leaf-key culling (it fights LOD).
 
-Imported biome and asset vegetation goes through a bake step before spawn:
+**Separate streaming:** `PlanetLifeStreaming` uses its own face/UV cells for fauna, landmarks, veins, and underwater life — not the vegetation carpet keys above.
 
-1. **`LooksLikeImportedGrassModel`** — classifies grass by **filename** (`grass`, `meadow`, `fern`, …) and **excludes** trees (`pine`, `tree`, `oak`, …). Folder names like `new trees and grass` must not treat pines as grass.
-2. **`ReorientImportedTreeMeshesToYUp`** — for non-grass FBX, measures AABB and applies a single 90° rotation so the tallest axis is local **+Y** (Z-up → Rx(-90°), X-up → Rz(+90°)). Planet spawn assumes +Y is the trunk.
-3. **`TransformUtil.AlignLocalUp`** — after import bake, tree spawn rotation uses the same surface-alignment path as the player capsule on planets (stable on slopes, parent-space aware).
-4. **Spawn order** — align rotation to surface normal first, then **`SinkTreeRootsToSurface`** along trunk-up and radial so feet seat into the rendered crust.
-5. **Template cache** — imported tree templates are cached by absolute model path + suffix (`|hier_v25_filename`). Bump the suffix when import/orientation logic changes so old wrongly-baked meshes are not reused.
+### Imported models & template cache
 
-Use **`ImportedTreeMeshEulerCorrection`** only for one-off asset fixes (e.g. trunk authored along `-Y`); most Unity/Megascans Z-up trees should need `(0,0,0)` after the stand-up step.
+Imported trees/grass/scatter FBX assets go through a shared import path before GPU or GameObject spawn.
+
+#### Import bake (trees & grass)
+
+1. **`LooksLikeImportedGrassModel`** — classifies grass by **filename** (`grass`, `meadow`, `fern`, …) and **excludes** trees (`pine`, `tree`, `oak`, …).
+2. **`ReorientImportedTreeMeshesToYUp`** — for non-grass FBX, stand the tallest axis on local **+Y** (Z-up → Rx(-90°), X-up → Rz(+90°)).
+3. **Tree template build** (`GetOrLoadTreeTemplate`) — `ModelImporter.ImportModel`, strip billboard meshes, pick best LOD stem, fix SpeedTree materials, keep **live hierarchy** in `ImportedTreeTemplate.Source` (JSON mesh DTOs drop UVs and break alpha-tested needles).
+4. **Spawn orientation** — `TransformUtil.AlignLocalUp` on surface normal, then **`SinkTreeRootsToSurface`** along trunk-up and radial.
+
+Use **`ImportedTreeMeshEulerCorrection`** only for one-off asset fixes; most Z-up FBX should be `(0,0,0)` after stand-up.
+
+#### Tree template cache (`PlanetVegetationSystem`)
+
+| Piece | Behavior |
+|-------|----------|
+| **Cache key** | `Path.GetFullPath(model)` + `TreeTemplateCacheKeySuffix` (`|hier_v30_pine002` today) + optional `|zupy` for grass-oriented imports. **Bump the suffix** when import/orientation/spawn logic changes so stale baked trees are not reused. |
+| **Storage** | Up to **128** entries in `s_treeTemplateCache`; oldest evicted when full |
+| **Background load** | `RequestTreeTemplateLoad` enqueues paths; `TemplateLoaderLoop` on a thread-pool worker calls `GetOrLoadTreeTemplate` one file at a time (no main-thread Assimp parse). |
+| **Ready gate** | `TryGetReadyTreeTemplate` / `_readyTreeScratch` — carpet spawn picks only models whose template finished loading (`_deferSpawnForTemplate` waits instead of synchronous import). |
+| **Heavy reject** | `IsExcessivelyHeavySourceModel` skips files over **~1.8 MB** or **>48k** triangles before queueing |
+| **Failed imports** | Models that import with **no drawable triangles** are recorded in `s_failedTreeTemplates` keyed by file **last-write time**; they are **not** re-queued until the FBX changes (log: `cannot be used: nothing left to draw after import`). |
+| **Play prefetch** | `QueueProfileTemplateLoads` / `QueuePlacementTemplateLoads` enqueue a bounded set of profile/placement models at startup (console limits to **6** paths per queue pass). |
+| **Reset** | Scene/planet teardown clears cache, pending queue, failed table, and bumps `s_treeTemplateVersion`. |
+
+Synchronous `TryForceLoadProfileTreesOnMainThread` (up to **3** models) exists as a last resort when nothing is ready yet — prefer letting the background loader finish.
+
+#### Fauna rigs (related, not vegetation GPU)
+
+`PlanetFaunaTableBehavior` uses a **separate** `ImportLoop` worker queue: one species rig at a time, prototype copied per animal (no JSON round-trip). See [Fauna runtime](#fauna-runtime-planetfaunatablebehavior).
+
+#### Small asset cache (`VegetationInstance`)
+
+Per-path mesh/material entries for one-off bushes and props use `GetOrLoadModelCached` (main-thread import on first use, then dictionary cache) — distinct from the tree template pipeline above.
 
 ### Planet Precipitation Notes
 

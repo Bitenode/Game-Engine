@@ -20,6 +20,8 @@ public static class ShaderSources
         public const string GBufferVert          = "Core/Standard.vert.glsl";
         public const string GBufferFrag          = "Core/GBuffer.frag.glsl";
         public const string ForwardVelocityFrag  = "Core/ForwardVelocity.frag.glsl";
+        public const string OverlayVelocityFrag  = "Core/OverlayVelocity.frag.glsl";
+        public const string ReactiveVelocityFrag = "Core/ReactiveVelocity.frag.glsl";
         public const string DeferredLightingFrag = "Core/DeferredLighting.frag.glsl";
         public const string DepthOnlyVert        = "Core/DepthOnly.vert.glsl";
         public const string DepthOnlyFrag        = "Core/DepthOnly.frag.glsl";
@@ -37,6 +39,7 @@ public static class ShaderSources
         public const string PlanetRingsFrag      = "Planet/PlanetRings.frag.glsl";
         public const string PlanetCloudsVert     = "Planet/PlanetClouds.vert.glsl";
         public const string PlanetCloudsFrag     = "Planet/PlanetClouds.frag.glsl";
+        public const string PlanetCloudsVelocityFrag = "Planet/PlanetCloudsVelocity.frag.glsl";
         public const string PlanetGpuGrassVert   = "Planet/PlanetGpuGrass.vert.glsl";
         public const string PlanetGpuGrassFrag   = "Planet/PlanetGpuGrass.frag.glsl";
         public const string PlanetForestCanopyVert = "Planet/PlanetForestCanopy.vert.glsl";

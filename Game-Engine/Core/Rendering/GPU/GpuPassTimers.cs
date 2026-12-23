@@ -4,8 +4,12 @@ using Silk.NET.OpenGL;
 
 namespace Game_Engine.Core.Rendering.GPU;
 
-/// <summary>Render passes timed on the GPU (in the order they run).</summary>
-public enum GpuPass { Shadow, Scene, Post, Particles, Ui, Count }
+/// <summary>
+/// Render passes timed on the GPU. Only the newest result per pass is kept, so work split across a frame
+/// needs its own entry: screen-space effects (<see cref="Post"/>) and the final tone map / upscale (<see cref="Present"/>), which
+/// particles split apart, are timed separately.
+/// </summary>
+public enum GpuPass { Shadow, Scene, Post, Particles, Present, Ui, Count }
 
 /// <summary>Reads one query slot for <see cref="GpuTimerRing.Harvest"/>.</summary>
 public interface IGpuQueryReader

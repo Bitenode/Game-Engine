@@ -66,6 +66,9 @@ public sealed class TemporalMathTests
         Assert.True(v.X > 0f);
         Assert.Equal(0f, v.Y, 5);
         Assert.True(TemporalMath.IsValidVelocity(v));
+        Assert.False(TemporalMath.IsReactiveVelocity(v));
+        Assert.True(TemporalMath.IsReactiveVelocity(new SN.Vector2(TemporalMath.ReactiveVelocity, 0f)));
+        Assert.False(TemporalMath.IsValidVelocity(new SN.Vector2(TemporalMath.ReactiveVelocity, 0f)));
 
         // Camera moved +X: a static point drifts left on screen.
         var (prevView, _) = Camera(new SN.Vector3(-0.5f, 0, 0));
@@ -162,6 +165,39 @@ public sealed class TemporalMathTests
         Assert.Equal(0f, TemporalMath.ReactiveFromAlpha(1f));
         Assert.Equal(1f, TemporalMath.ReactiveFromAlpha(0f));
     }
+
+    [Fact]
+    public void FoliageWindTime_MatchesSceneRendererScale()
+    {
+        Assert.Equal(1.0f * 0.55f * 0.45f, TemporalMath.FoliageWindTime(1.0f, 0.55f), 5);
+        Assert.Equal(TemporalMath.FoliageWindTime(2f, 0.55f), TemporalMath.GpuTreeWindTime(2f), 5);
+        Assert.Equal(0.25f * 0.45f, TemporalMath.FoliageWindTime(1f, 0.1f), 5);
+        Assert.Equal(1.05f * 0.45f, TemporalMath.FoliageWindTime(1f, 4f), 5);
+        Assert.True(TemporalMath.FoliageWindTime(1.2f, 0.55f) > TemporalMath.FoliageWindTime(1.0f, 0.55f));
+    }
+
+    [Fact]
+    public void PreviousCloudWorldPos_RewindsLongitudeDrift()
+    {
+        var center = new SN.Vector3(100f, 0f, -50f);
+        var curr = center + new SN.Vector3(10f, 2f, 0f);
+        float speed = 1.2f;
+        float currTime = 4f, prevTime = 3.5f;
+        var prev = TemporalMath.PreviousCloudWorldPos(curr, center, currTime, prevTime, speed);
+
+        Assert.Equal(curr.Y, prev.Y, 5);
+        float delta = TemporalMath.CloudWindAngle(currTime, speed) - TemporalMath.CloudWindAngle(prevTime, speed);
+        var expected = center + TemporalMath.RotateAroundY(curr - center, delta);
+        Assert.Equal(expected.X, prev.X, 4);
+        Assert.Equal(expected.Z, prev.Z, 4);
+
+        var still = TemporalMath.PreviousCloudWorldPos(curr, center, currTime, currTime, speed);
+        Assert.True((still - curr).Length() < 1e-5f);
+
+        // Zero speed: only camera motion remains (previous world position equals current).
+        var frozen = TemporalMath.PreviousCloudWorldPos(curr, center, 9f, 1f, 0f);
+        Assert.True((frozen - curr).Length() < 1e-5f);
+    }
 }
 
 public sealed class MotionVectorStoreTests
@@ -207,6 +243,36 @@ public sealed class MotionVectorStoreTests
         bones[1] = SN.Matrix4x4.CreateTranslation(0, 2, 0);
         store.BeginFrame(0f);
         Assert.Equal(original, store.PreviousBones(key, bones)[1]);
+    }
+
+    [Fact]
+    public void PreviousWindAndCloudTime_TrackTheLastBeginFrame()
+    {
+        var store = new MotionVectorStore();
+        store.BeginFrame(1.0f, 10f);
+        Assert.Equal(1.0f, store.PreviousWindTime);
+        Assert.Equal(10f, store.PreviousCloudTime);
+        store.EndFrame();
+
+        store.BeginFrame(1.25f, 10.5f);
+        Assert.Equal(1.0f, store.PreviousWindTime);
+        Assert.Equal(10f, store.PreviousCloudTime);
+        store.EndFrame();
+    }
+
+    [Fact]
+    public void PreviousScalar_UsesLastFrameClock()
+    {
+        var store = new MotionVectorStore();
+        var water = new object();
+        store.BeginFrame(0f);
+        Assert.Equal(0.4f, store.PreviousScalar(water, 0.4f));
+        store.EndFrame();
+
+        store.BeginFrame(0.1f);
+        Assert.Equal(0.4f, store.PreviousScalar(water, 0.55f));
+        Assert.Equal(0.4f, store.PreviousScalar(water, 0.55f));
+        store.EndFrame();
     }
 }
 
@@ -477,6 +543,9 @@ public sealed class ModernShaderSourceTests
     [InlineData(ShaderSources.Paths.FsrRcasFrag)]
     [InlineData(ShaderSources.Paths.DecalGBufferFrag)]
     [InlineData(ShaderSources.Paths.ForwardVelocityFrag)]
+    [InlineData(ShaderSources.Paths.OverlayVelocityFrag)]
+    [InlineData(ShaderSources.Paths.ReactiveVelocityFrag)]
+    [InlineData(ShaderSources.Paths.PlanetCloudsVelocityFrag)]
     public void NewShaders_AreEmbeddedAndPreprocess(string path)
     {
         Assert.Contains(path, ShaderPreprocessor.GetEmbeddedShaderPaths());
@@ -535,6 +604,7 @@ public sealed class ModernRenderingSettingsTests : IDisposable
         Assert.Equal(TaaMode.Legacy, s.TemporalAA);
         Assert.False(s.TaaForwardPath);
         Assert.False(s.TaaOnPlanets);
+        Assert.False(s.MotionVectorOverlays);
         Assert.Equal(AmbientOcclusionMethod.Ssao, s.AoMethod);
         Assert.Equal(SsrMode.Legacy, s.SsrMode);
         Assert.Equal(UpscaleFilter.Bilinear, s.Upscaler);
@@ -574,6 +644,7 @@ public sealed class ModernRenderingSettingsTests : IDisposable
         s.TemporalAA = TaaMode.MotionVectors;
         s.TaaForwardPath = true;
         s.TaaOnPlanets = true;
+        s.MotionVectorOverlays = true;
         s.AoMethod = AmbientOcclusionMethod.Gtao;
         s.SsrMode = SsrMode.HiZ;
         s.Upscaler = UpscaleFilter.Fsr1;
@@ -595,7 +666,7 @@ public sealed class ModernRenderingSettingsTests : IDisposable
 
         var a = ProjectQualitySettings.Authored;
         Assert.Equal(TaaMode.MotionVectors, a.TemporalAA);
-        Assert.True(a.TaaForwardPath && a.TaaOnPlanets);
+        Assert.True(a.TaaForwardPath && a.TaaOnPlanets && a.MotionVectorOverlays);
         Assert.Equal(AmbientOcclusionMethod.Gtao, a.AoMethod);
         Assert.Equal(SsrMode.HiZ, a.SsrMode);
         Assert.Equal(UpscaleFilter.Fsr1, a.Upscaler);

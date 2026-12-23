@@ -5,6 +5,8 @@
 // "unknown" (TAA falls back to depth reprojection); mirrored by TemporalMath.InvalidVelocity.
 
 #define MV_INVALID 4.0
+// x in [MV_REACTIVE, MV_INVALID) = reactive overlay (atmosphere): depth reprojection + less history.
+#define MV_REACTIVE 3.0
 
 vec2 ComputeVelocity(vec3 worldPos, vec3 prevWorldPos)
 {

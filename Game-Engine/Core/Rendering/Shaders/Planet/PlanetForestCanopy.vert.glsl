@@ -22,6 +22,21 @@ out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec3 vTint;
 out vec2 vMeta;
+#ifdef MOTION_VECTORS
+uniform float uPrevWindTime;
+out vec3 vPrevWorldPos;
+#endif
+
+vec3 canopyWind(vec4 instPos, float canopyFactor, float scale, float windTime)
+{
+    if (canopyFactor <= 0.01 || uWindStrength <= 0.0001)
+        return vec3(0.0);
+    vec3 wdir = normalize(uWindDir + vec3(0.001, 0.0, 0.0));
+    float phase = windTime * 0.75 + dot(instPos.xyz, vec3(0.09, 0.07, 0.11));
+    float gust = sin(phase) * 0.7 + sin(phase * 1.63) * 0.3;
+    float weatherKick = 1.0 + clamp(uRain, 0.0, 1.0) * 0.22 + clamp(uStorm, 0.0, 1.0) * 0.18;
+    return wdir * (canopyFactor * canopyFactor * uWindStrength * weatherKick * gust * max(0.5, scale * 0.18));
+}
 
 void main()
 {
@@ -32,6 +47,9 @@ void main()
         vWorldNormal = vec3(0.0, 1.0, 0.0);
         vTint = vec3(0.0);
         vMeta = vec2(0.0);
+#ifdef MOTION_VECTORS
+        vPrevWorldPos = vec3(0.0);
+#endif
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
@@ -49,6 +67,9 @@ void main()
         vWorldNormal = worldUp;
         vTint = vec3(0.0);
         vMeta = vec2(0.0);
+#ifdef MOTION_VECTORS
+        vPrevWorldPos = vec3(0.0);
+#endif
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
@@ -65,6 +86,9 @@ void main()
         vWorldNormal = worldUp;
         vTint = vec3(0.0);
         vMeta = vec2(0.0);
+#ifdef MOTION_VECTORS
+        vPrevWorldPos = vec3(0.0);
+#endif
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
@@ -82,6 +106,9 @@ void main()
             vWorldNormal = worldUp;
             vTint = vec3(0.0);
             vMeta = vec2(0.0);
+#ifdef MOTION_VECTORS
+            vPrevWorldPos = vec3(0.0);
+#endif
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             return;
         }
@@ -111,14 +138,11 @@ void main()
 
     // Subtle wind sway on the upper canopy.
     float canopyFactor = aMeta.x * aMeta.y;
-    if (canopyFactor > 0.01 && uWindStrength > 0.0001)
-    {
-        vec3 wdir = normalize(uWindDir + vec3(0.001, 0.0, 0.0));
-        float phase = uWindTime * 0.75 + dot(aInstPosScale.xyz, vec3(0.09, 0.07, 0.11));
-        float gust = sin(phase) * 0.7 + sin(phase * 1.63) * 0.3;
-        float weatherKick = 1.0 + clamp(uRain, 0.0, 1.0) * 0.22 + clamp(uStorm, 0.0, 1.0) * 0.18;
-        worldPos.xyz += wdir * (canopyFactor * canopyFactor * uWindStrength * weatherKick * gust * max(0.5, scale * 0.18));
-    }
+    worldPos.xyz += canopyWind(aInstPosScale, canopyFactor, scale, uWindTime);
+#ifdef MOTION_VECTORS
+    vPrevWorldPos = (uPlanetWorld * vec4(localPos, 1.0)).xyz
+        + canopyWind(aInstPosScale, canopyFactor, scale, uPrevWindTime);
+#endif
 
     vWorldPos = worldPos.xyz;
     vWorldNormal = normalize(planetRot * localNorm);

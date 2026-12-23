@@ -2,7 +2,11 @@
 
 ## Overview
 
-The engine uses a GPU-accelerated rendering pipeline built on Silk.NET OpenGL (or OpenGL ES 3.0 via ANGLE on Windows), supporting both **forward** (Scene View and fallback) and **deferred** (desktop Game View, standalone `Engine.Player`, and **Xbox UWP when shaders link**) paths. Editor `GameView` and standalone `PlayerFrameRenderer` share `GameRenderPipeline` helpers. When a `PostProcessVolume` is active, both hosts run bloom, fog, color grading, vignette, FXAA, underwater, **Depth of Field**, and **Volumetric Fog**. **SSAO, SSR, and TAA** require the deferred G-Buffer path. On **Xbox UWP**, deferred is attempted when project `useDeferredRendering` is true (`XboxRenderingRuntime`); failed links or incomplete G-Buffer FBOs keep `PreferForward` and per-frame forward fallback. Override with env `GAMEENGINE_XBOX_DEFERRED=0|1`. All editor rendering happens inside Avalonia's `OpenGlControlBase`, where each view maintains its own `ResourceCache` instance tied to its GL context to avoid cross-context resource issues.
+The engine uses a GPU-accelerated rendering pipeline built on Silk.NET OpenGL (or OpenGL ES 3.0 via ANGLE on Windows), supporting both **forward** (Scene View and fallback) and **deferred** (desktop Game View, standalone `Engine.Player`, and **Xbox UWP when shaders link**) paths. Editor `GameView` and standalone `PlayerFrameRenderer` share `GameRenderPipeline` helpers.
+
+**Post-processing** is gated by `ProjectQualitySettings.AllowPostProcessing` (`quality.postProcessing` in `rendering.json`). When it is on, volumes can enable bloom, fog, grading, vignette, FXAA, underwater, **depth of field**, **volumetric fog**, and (when the tier allows) **SSAO/GTAO**, **SSR**, and **TAA**. Tone mapping, color grading, and FXAA still run when post effects are off so the frame does not clip. Screen-space AO/reflections/temporal resolve on the **legacy** path require deferred G-buffer + lighting; the **motion-vector TAA** tier can also run on forward and on planets when enabled (see [Temporal anti-aliasing](#temporal-anti-aliasing-taa)).
+
+On **Xbox UWP**, deferred is attempted when project `useDeferredRendering` is true (`XboxRenderingRuntime`); failed links or incomplete G-Buffer FBOs keep `PreferForward` and per-frame forward fallback. Override with env `GAMEENGINE_XBOX_DEFERRED=0|1`. All editor rendering happens inside Avalonia's `OpenGlControlBase`, where each view maintains its own `ResourceCache` instance tied to its GL context to avoid cross-context resource issues.
 
 ---
 
@@ -33,6 +37,8 @@ Each frame, both SceneView and GameView execute these passes in order:
 
 **Profiler triangle/draw counts:** `Profiler.ShadowPassDepth` suppresses draw/triangle/batch accumulation during shadow map rendering so cascaded shadow passes do not multiply on-screen HUD stats.
 
+**Game View play pacing:** while **Playing**, logic ticks are tied to completed renders when VSync is on (or the cap is ≥ 60 Hz): `OnOpenGlRender` finishes, then the next `TickUpdate` is queued on the UI thread so simulation does not outrun the display. A 16 ms backup timer still runs when the view is hidden or minimized. `_renderInFlight` prevents piling up Avalonia compositor work.
+
 ---
 
 ## Shadow Mapping
@@ -58,8 +64,36 @@ Each frame, both SceneView and GameView execute these passes in order:
 - **Shadows**: master switch for real-time shadows (Game View, player, Scene View).
 - **Shadow resolution cap / Max cascades**: upper bounds for the main light's *Shadow Resolution* and *Cascade Count*.
 - **Render scale (0.5–2.0)**: the 3D scene renders at this fraction of the Game View / player resolution and is resampled during post-processing; UI and particles stay at native resolution. Scene View is not scaled.
-- **VSync / Target frame rate**: sets the play-view update/render tick (VSync on = 60 Hz, or slower with a cap; off = the cap, or uncapped). The Avalonia compositor is always display-synced, so it cannot run faster than the monitor refresh.
+- **VSync / Target frame rate**: sets the backup play-view tick interval (`ProjectQualitySettings.FrameIntervalMs`). With VSync on (or cap ≥ 60), the main loop is still paced by finished renders (see [Render Loop](#render-loop)).
+- **Post processing** (`postProcessing`): master switch for optional effects (bloom, SSAO/GTAO, SSR, TAA, DoF, volumetric fog, vignette, auto exposure). Off keeps tone map + grading + FXAA.
+- **Color space** (`colorSpace`: `Gamma` | `Linear`): linear projects decode albedo and light in linear space and encode to sRGB on present.
 - Editing any field switches the preset to **Custom**. Changes preview live; **Save** persists them; closing without saving reverts.
+
+Per-platform tiers (Desktop / Android / Xbox) can override the Default block when **Use a separate tier** is checked in **Settings → Quality Settings…**.
+
+### Extended quality keys (`rendering.json` → `quality`)
+
+These sit beside the preset table and are not changed by Low/Medium/High/Ultra unless you edit them or use **Apply modern defaults**:
+
+| Key / property | Role |
+|----------------|------|
+| `msaa` | Forward off-screen MSAA samples (1/2/4/8). Deferred ignores MSAA. |
+| `shadowDistance` | Directional CSM range (world units); 0 = engine default (160 desktop, 120 Xbox). |
+| `maxTextureSize`, `textureMipLimit`, `lodBias` | Import/render texture and mesh LOD caps. |
+| `maxLightsPerObject` | Forward Standard shader point/spot loop (1–8). |
+| `maxShadowedSpotLights`, `maxShadowedPointLights` | Local shadow atlas budget (−1 = derive from shadow cap). |
+| `ssao` | Tier SSAO sample cap: `Off` / `Low` / `Medium` / `High`. |
+| `aoMethod` | `Ssao` (hemisphere kernel) or `Gtao` (ground-truth AO + temporal accumulate + specular occlusion). |
+| `ssr`, `ssrMode` | Tier allows SSR; `Legacy` linear march vs `HiZ` pyramid trace (`SsrHiZPass`). |
+| `bloom`, `volumetricFog`, `volumetricFogMaxSteps`, `fogLocalLights` | Effect caps; local fog lights need `clusteredLighting` (0–16 samples per ray). |
+| `taa`, `taaMode` | `Legacy` (depth reprojection, deferred, no planets) vs `MotionVectors` (`TaaResolveMV.frag.glsl`). |
+| `taaForward`, `taaPlanets` | Motion-vector TAA on forward path / while a planet is active. |
+| `motionVectorOverlays` | Second draw of grass, forest canopy, planet/cloud/water overlays into the velocity buffer (reduces ghosting; extra GPU cost; default off). |
+| `upscaler`, `fsrSharpness` | `Bilinear` or `Fsr1` (EASU + RCAS) when render scale &lt; 1 or dynamic resolution is active. |
+| `dynamicResolution`, `dynResMinScale`, `dynResMaxScale`, `dynResTargetMs` | Scales `W×H` between min/max to hold a GPU time budget (sum of `GpuPassTimers` when available). |
+| `clusteredLighting`, `maxVisibleLights`, `maxLightsPerCluster` | 3D clustered point/spot lights (`ClusteredLightSystem`) shared by deferred, forward, particles, and fog. |
+| `dynamicShadowResolution`, `cacheStaticShadows` | Per-tile local shadow size from screen coverage; reuse static tiles. |
+| `gbufferDecals` | Projected decals write G-buffer albedo/roughness before lighting instead of unlit overlays. |
 
 ### Shadow Pass
 1. Compute sun direction and split the camera frustum into 4 cascades (texel-snapped to eliminate shimmering during camera movement)
@@ -107,6 +141,16 @@ Built-in shaders ship as **51 embedded `.glsl` files** under `Core/Rendering/Sha
 **ANGLE binary cache:** `ShaderProgram.BinaryCacheDirectory` defaults to `%LOCALAPPDATA%\GameEngine\ShaderCache` in the editor and desktop player (`.glbin` keyed by GPU driver, ANGLE DLL stamp, and preprocessed sources). Xbox builds use their own `LocalCache\Shaders` path.
 
 New rendering code should prefer `ShaderLibrary.GetOrCreate(gl, isES)` over compiling raw strings so variants, UBO binding, hot-reload, and caching stay consistent.
+
+### Shader prewarm (`ShaderPrewarmList` + `ShaderPrewarmScheduler`)
+
+After load (and when quality, deferred vs forward, shader reload generation, or scene content changes), each `ViewRenderResources` instance schedules background compilation of programs that would otherwise link on first use:
+
+1. **`ScenePrewarmFeatures.Scan`** walks the scene once (disabled objects included) for terrain, planets, decals, half-res particles, and active post volumes (TAA/SSAO/SSR).
+2. **`ShaderPrewarmList.Build`** returns a list of `(vert, frag, optional variant)` entries from the active `ProjectQualitySettings` and scene features (motion-vector TAA variants, GTAO, Hi-Z SSR, FSR passes, G-buffer terrain/planet variants, overlay velocity shaders, particle composite, IBL filter, etc.). Unknown scenes use the quality-driven superset.
+3. **`ShaderPrewarmScheduler`** waits **`StartDelayFrames` (3)** after a list rebuild, then calls `ShaderLibrary.PumpPrewarm` for up to **`ShaderPrewarm.DefaultFrameBudgetMs`** per frame (or uses `KHR_parallel_shader_compile` when supported). `GameView`/`PlayerView` call `ViewRenderResources.PumpShaderPrewarm` from `OnOpenGlRender` so prewarm shares the view's GL context. Set `ShaderPrewarmScheduler.Enabled = false` to disable (first-use hitches return).
+
+Program binaries are still read/written through `ShaderProgram.BinaryCacheDirectory` (see ANGLE cache above).
 
 ### Standard Shader (StandardVert + StandardFrag)
 
@@ -238,7 +282,7 @@ Full-screen post-processing composite pass.
 | **FXAA** | Fast approximate anti-aliasing — edge detection and directional blur |
 | **SSAO** | Screen-space ambient occlusion pass before the composite (optional via `PostProcessVolume.SSAOEnabled`) |
 | **SSR** | Screen-space reflections (ray-marched in deferred pipeline) |
-| **TAA** | Temporal anti-aliasing with frame history blend and sharpening |
+| **TAA** | **Legacy:** depth reprojection + neighborhood clamp (`TaaResolve.frag.glsl`). **Motion vectors:** Catmull-Rom history, variance clip, disocclusion reject (`TaaResolveMV.frag.glsl`); see [Temporal anti-aliasing (TAA)](#temporal-anti-aliasing-taa) |
 | **Depth of Field** | 2-pass separable bokeh DoF (`PostProcess/DepthOfField.frag.glsl`) with focus distance, aperture, focal length, and near/far blur |
 | **Bloom** | Multi-level bloom chain (`BloomChain`, `PostProcess/Bloom.frag.glsl`): soft-knee prefilter (`BloomThreshold`, `BloomKnee`), 13-tap downsample through `BloomIterations` mips (max 8), additive tent upsample; composited on unit 2. Falls back to the legacy single-pass 9-tap bloom when the chain shader is unavailable |
 | **Auto Exposure** | Average log-luminance of the HDR scene reduced to 1×1 (`PostProcess/Exposure.frag.glsl`), adapted over time (`AutoExposureKey`, `AutoExposureMin/Max`, `AutoExposureSpeedUp/Down`) and applied before tone mapping (unit 3). HDR scenes only |
@@ -545,7 +589,17 @@ Rendered when `PostProcessVolume.VolumetricFogEnabled` is `true`. Uses a dedicat
 ### Post-Processing Pass (True HDR `RGBA16F` & Single-Pass Tone Mapping)
 1. `SceneFbo` is allocated via `GPUFramebuffer.SetupHdrColorDepth` (`RGBA16F` linear color + depth, `IsHdr = true`). If a driver/ES context lacks float color-buffer renderability, `SetupHdrColorDepth` detects FBO incompleteness and falls back automatically to `RGBA8` (`IsHdr = false`).
 2. When rendering into an HDR `SceneFbo`, `SceneRenderer.HdrOutputActive` sets `uHdrOutput = 1` on `Standard.frag.glsl`, `DeferredLighting.frag.glsl`, `PlanetTerrain.frag.glsl`, and Surface Forward shaders so they output linear HDR radiance without premature Reinhard compression. LDR targets (ReflectionProbe cubemaps, previews, and `RGBA8` fallback) keep `uHdrOutput = 0`.
-3. `PostProcessVolume.SampleBlended(...)` resolves blended global + oriented-box local settings. Optional pre-composite passes run in order via `GameRenderPipeline`: **SSAO** → **SSR** → **Volumetric Fog** → **TAA** → **2-pass separable bokeh Depth of Field** (`DepthOfField.frag.glsl`). On **deferred** paths (desktop and Xbox when GBuffer + DeferredLight link), SSAO/SSR/TAA sit between deferred lighting and the final composite when the volume enables them. On **forward** paths (Xbox fallback), **Volumetric Fog** runs after the forward scene when enabled; DoF runs inside `RunPostProcessAndPresent` before `PostProcess.frag.glsl`. Xbox clamps SSAO samples to **≤16**. When `SceneFbo.IsHdr` is true, VolFog / SSR / DoF scratch FBOs use `SetupHdrColorDepth` so bloom and tone mapping retain highlights; if the scene fell back to LDR, `ApplyPostProcessing` adjusts bloom threshold and tone-map behavior to avoid double tonemapping.
+3. `PostProcessVolume.SampleBlended(...)` resolves blended global + oriented-box local settings. **Deferred** (`GameRenderPipeline.RunDeferredScene`): optional **GTAO** (`GtaoPass`) or **SSAO** (+ separable blur) runs **before** `RenderDeferredLighting` when the tier and volume allow AO. After lighting, `RunPostDeferredEffects` runs **SSR** (legacy or **Hi-Z**) → **Volumetric Fog** → **TAA** (`RunTemporalResolve`). **Forward** paths run volumetric fog after the world pass when enabled; motion-vector TAA can run when `taaForward` is on. **Depth of field**, bloom chain, auto exposure, **FSR upscale** (when upscaler = FSR1 and scale &lt; 1), and the final `PostProcess.frag.glsl` composite run in `RunPostProcessAndPresent`. Xbox clamps SSAO samples to **≤16**. When `SceneFbo.IsHdr` is true, effect scratch FBOs use `SetupHdrColorDepth` so bloom and tone mapping retain highlights; if the scene fell back to LDR, `ApplyPostProcessing` adjusts bloom threshold and tone-map behavior to avoid double tonemapping.
+
+#### Temporal anti-aliasing (TAA)
+
+| Piece | Description |
+|-------|-------------|
+| **Halton jitter** | `GameRenderPipeline.ApplyProjectionJitter` offsets the projection matrix; `TemporalState` stores current/previous view-projection for reprojection. |
+| **Velocity buffer** | Deferred: G-buffer RT3 (`MotionVectors` variant on `GBuffer.frag.glsl`). Cleared to an "unknown motion" sentinel so sky pixels fall back to depth reprojection. Planet terrain uses `GBUFFER_PASS` when planets are in the deferred path. |
+| **Overlay velocity** | Optional (`motionVectorOverlays`): `RenderOverlayVelocity` redraws grass, forest canopy, planet/cloud/water (and reactive atmosphere) into a velocity RT for motion-vector TAA. |
+| **When TAA runs** | `GameRenderPipeline.TemporalAAActive`: volume `TAAEnabled`, tier `AllowTaa`, and `taaMode`. **Legacy** requires deferred and disables on planets. **MotionVectors** respects `taaForward` and `taaPlanets`. |
+| **Resolve** | `RunTemporalResolve` chooses legacy vs MV shader; history ping-pongs in `ViewRenderResources.Temporal`. |
 
 #### Xbox vs Editor — SSAO / SSR / TAA checklist
 1. Confirm deferred: Xbox `LocalState\player.log` → `[Host] Render path: deferred (GBuffer + DeferredLight)` (and `ssao` / `ssr` / `taa` shader lines). Forward path cannot show SSAO/SSR/TAA.
@@ -603,7 +657,20 @@ Each mesh has a bounding sphere computed from its vertices. Before drawing, the 
 | 13   | Local shadow atlas |
 | 14   | Second reflection probe (`uEnvMap2`) |
 
-Deferred lighting: 0-2 G-buffer, 3 depth, 4 SSAO, 5 local shadow atlas, 6 `uEnvMap2`, 7-10 cascades, 11-13 tiled lights, 14 `uEnvMap`. Every sampler is assigned a unit explicitly — ANGLE rejects programs where a 2D and a cube sampler share a unit.
+Deferred lighting: 0-2 G-buffer, 3 depth, 4 SSAO (or GTAO output), 5 local shadow atlas, 6 `uEnvMap2`, 7-10 cascades, 11-13 tiled or **clustered** light buffers (`ClusteredLightSystem` when `clusteredLighting` is on), 14 `uEnvMap`. Every sampler is assigned a unit explicitly — ANGLE rejects programs where a 2D and a cube sampler share a unit.
+
+### Dynamic resolution
+
+`ViewRenderResources.DynamicRes` adjusts the internal render width/height each frame as a factor of `RenderScale` when `dynamicResolution` is enabled. The controller reads the summed GPU pass times from the previous measured frame (`GpuPass.Shadow` through `GpuPass.Ui`, including **Present**) or falls back to CPU frame time when timer queries are unavailable. Min/max scale and target milliseconds come from quality settings (`dynResTargetMs` = 0 derives from VSync/cap). UI, screen-space canvas, and the final present/upscale target stay at the viewport resolution.
+
+### Profiling and diagnostics
+
+| System | Where | Notes |
+|--------|--------|------|
+| **`Profiler`** | Game View HUD, **Window → Profiler** | FPS, frame sections (Render, Scripts, Physics), draw/triangles, GPU memory estimate, script spike list, smoothed allocation rate. |
+| **`GpuPassTimers`** | Same panel (`GPU: Shadow/Scene/Post/Particles/UI`) | `GL_TIME_ELAPSED` rings per `GpuPass` (`Shadow`, `Scene`, `Post`, `Particles`, `Present`, `Ui`). **Post** in the HUD is **Post + Present** (screen-space chain + tone map/upscale to the framebuffer). Needs desktop GL 3.3+ or GLES with `GL_EXT_disjoint_timer_query` (often missing on ANGLE). Enabled with the profiler in Game View; dynamic resolution also reads timers when on. |
+| **`FrameProfile`** | Xbox `player.log`; editor `%LOCALAPPDATA%\GameEngine\Logs\editor-*.log` while **Playing** with profiler open | `GameView` logs `[FrameProfile]` every ~10 s: FPS, render vs output resolution, GPU ms per pass, CPU ms per slice (scripts, physics, planet plants/streaming, shadows, scene, post, particles, UI, **other** = editor wait/compositor). Includes slowest-frame breakdown, draw calls, GC pause, and model import count. |
+| **`GlDebug` groups** | RenderDoc / ANGLE captures | Pass labels (`SSR / Volumetric Fog / TAA`, `Particles`, etc.). |
 
 ### Terrain Shader
 | Unit   | Texture Type                |
@@ -630,6 +697,10 @@ Deferred lighting: 0-2 G-buffer, 3 depth, 4 SSAO, 5 local shadow atlas, 6 `uEnvM
 | **Splatmap versioning** | Per-context version counter avoids redundant GPU uploads |
 | **Index tracking** | MeshRenderer/MeshFilter pairing via index for fast component lookup |
 | **UI batching** | CanvasRenderer merges consecutive quads sharing a texture into single draw calls |
+| **Shader prewarm** | `ShaderPrewarmList` + `ShaderPrewarmScheduler` compile likely programs after load within a per-frame budget |
+| **Dynamic resolution** | Lowers render scale when GPU frame time exceeds the tier budget (timer-sum driven) |
+| **Clustered lights** | Single 3D grid upload replaces per-tile light lists for many point/spot lights |
+| **Vegetation buffer orphaning** | `PlanetGpuGrass`, `PlanetGpuTrees`, and `PlanetScatterRenderer` call `glBufferData(null)` before stream uploads to avoid CPU stalls waiting on the GPU |
 
 ---
 
@@ -721,7 +792,7 @@ Planet atmosphere rendering is now an isolated path and does not depend on `Skyb
 - **GL state restoration:** Fullscreen post/effect passes (`ApplyPostProcessing`, `RenderDepthOfField`, `RenderDepthTextureToFramebufferDepth`, `RenderSSAO`, `RenderSSAOBlur`, `RenderSSR`, `RenderTemporalAA`, `RenderVolumetricFog`) and planet shell passes (`RenderPlanetClouds`, `RenderPlanetAtmosphere`, `RenderPlanetRings`) now restore `EnableCap.CullFace`; `RenderPlanetTerrain` and `RenderPlanetWater` restore `DepthFunction.Less`.
 - **Custom-shader shadows:** `RenderForwardOverlays` passes `CascadedShadow` into `customCtx`, and `DrawWithCustomShader` binds `uShadowMapC1..C3` alongside `uShadowMap` in its single-shadow-map fallback to match `BindShadowMapsToShader`.
 - **LOD & tiled light efficiency:** `GameRenderPipeline.UpdateLod` skips disabled GameObject subtrees (`!go.Enabled`) in `WalkTerrain`, `WalkTree`, and `WalkMeshLod`. `TiledLightTextureSystem.BuildAndUpload` reuses grow-only CPU scratch buffers and short-circuits when `localOut.Count == 0` (clearing tile metadata once when dirty).
-- **Resilient optional shader init:** `ViewRenderResources.CompileBuiltinShaders` compiles optional post/effect shaders (`DepthOfField`, `VolFog`, `Ssao`, `SsaoBlur`, `Ssr`, `TaaResolve`) with `throwOnInitialError: false` so a single optional shader failure degrades gracefully instead of aborting viewport init. On **Xbox UWP**, when deferred compile is attempted and GBuffer + DeferredLight link, the deferred post stack (SSAO, SSR, TAA, VolFog, DepthCopy) is also compiled soft-fail; if core deferred link fails, that post stack is skipped and forward + DoF/VolFog remains. `GameView.OnOpenGlInit` logs initialization exceptions via `Log.Error` in addition to `Debug.WriteLine`.
+- **Resilient optional shader init:** `ViewRenderResources.CompileBuiltinShaders` compiles optional post/effect shaders (`DepthOfField`, `VolFog`, `Ssao`, `SsaoBlur`, `Ssr`, `TaaResolve`, `TaaResolveMV`, GTAO/Hi-Z/FSR/overlay-velocity variants) with `throwOnInitialError: false` so a single optional shader failure degrades gracefully instead of aborting viewport init. On **Xbox UWP**, when deferred compile is attempted and GBuffer + DeferredLight link, the deferred post stack (SSAO/GTAO, SSR, TAA, VolFog, DepthCopy) is also compiled soft-fail; if core deferred link fails, that post stack is skipped and forward + DoF/VolFog remains. `GameView.OnOpenGlInit` logs initialization exceptions via `Log.Error` in addition to `Debug.WriteLine`.
 - **HDR scene FBO diagnostics:** `GPUFramebuffer.SetupHdrColorDepth` logs when RGBA16F is ready or when it falls back to RGBA8 (watch `player.log` on Xbox to confirm HDR bloom/grading).
 - **Per-GL-context `ReflectionProbe` cubemaps:** `ReflectionProbe` stores cubemap textures and capture state (`ProbeGpuState`) per `GL` context via `ConditionalWeakTable<GL, ProbeGpuState>` so `SceneView`, `GameView`, and `PlayerView` each capture and sample their own valid cubemap handle instead of sharing a single handle across OpenGL contexts. `ReflectionProbe.GetBestForPosition(worldCam, gl)` also scores probes using world-space transforms (`SceneGraphUtil.AccumulateWorld`).
 

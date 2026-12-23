@@ -188,9 +188,45 @@ public sealed class FogLocalLightsTests
             Assert.Contains("EncodeVelocity(", src);
         }
     }
+
+    [Fact]
+    public void OverlayVelocityShaders_AreEmbeddedAndPreprocess()
+    {
+        var xbox = new ShaderCompileOptions { IsES = false, IsXbox = true };
+        string[] paths =
+        {
+            ShaderSources.Paths.OverlayVelocityFrag,
+            ShaderSources.Paths.ReactiveVelocityFrag,
+            ShaderSources.Paths.PlanetCloudsVelocityFrag,
+            ShaderSources.Paths.PlanetGpuGrassVert,
+            ShaderSources.Paths.PlanetForestCanopyVert,
+            ShaderSources.Paths.PlanetWaterVert,
+            ShaderSources.Paths.WaterVert,
+        };
+        foreach (var path in paths)
+        {
+            Assert.Contains(path, ShaderPreprocessor.GetEmbeddedShaderPaths());
+            foreach (var opts in new[] { ShaderCompileOptions.Desktop, ShaderCompileOptions.OpenGLES, xbox })
+            {
+                var src = ShaderPreprocessor.PreprocessBuiltin(path, opts).Source;
+                Assert.Contains("void main", src);
+            }
+        }
+
+        var grassMv = ShaderPreprocessor.PreprocessBuiltin(ShaderSources.Paths.PlanetGpuGrassVert,
+            new ShaderCompileOptions { Defines = new Dictionary<string, string?> { ["MOTION_VECTORS"] = null } }).Source;
+        Assert.Contains("uPrevWindTime", grassMv);
+        Assert.Contains("vPrevWorldPos", grassMv);
+
+        var stdMv = ShaderPreprocessor.PreprocessBuiltin("Core/Standard.vert.glsl",
+            new ShaderCompileOptions { Defines = new Dictionary<string, string?> { ["MOTION_VECTORS"] = null } }).Source;
+        Assert.Contains("#ifdef MOTION_VECTORS", stdMv);
+        Assert.Contains("uPrevWindTime", stdMv);
+        Assert.Contains("WindOffset(vPrevWorldPos, uPrevWindTime)", stdMv);
+    }
 }
 
-public sealed class ShaderPrewarmPlanTests
+public sealed class ShaderPrewarmListTests
 {
     static readonly ShaderVariantKey Mv = ShaderVariantKey.Of(("MOTION_VECTORS", null));
 
@@ -207,57 +243,70 @@ public sealed class ShaderPrewarmPlanTests
         return q;
     }
 
-    static bool Has(System.Collections.Generic.List<ShaderPrewarmRequest> plan, string frag, ShaderVariantKey? variant = null)
-        => plan.Any(r => r.FragPath == frag && (r.Variant ?? ShaderVariantKey.Empty).Equals(variant ?? ShaderVariantKey.Empty));
+    static bool Has(System.Collections.Generic.List<ShaderPrewarmRequest> list, string frag, ShaderVariantKey? variant = null)
+        => list.Any(r => r.FragPath == frag && (r.Variant ?? ShaderVariantKey.Empty).Equals(variant ?? ShaderVariantKey.Empty));
 
     [Fact]
     public void LegacyProject_PrewarmsOnlyTheCommonSet()
     {
-        var plan = ShaderPrewarmPlan.Build(ProjectQualitySettings.CreatePreset(QualityLevel.Medium), deferred: true, ScenePrewarmFeatures.Unknown);
-        Assert.False(Has(plan, ShaderSources.Paths.TaaResolveMVFrag));
-        Assert.False(Has(plan, ShaderSources.Paths.GtaoFrag));
-        Assert.False(Has(plan, ShaderSources.Paths.SSRHiZFrag));
-        Assert.False(Has(plan, ShaderSources.Paths.FsrEasuFrag));
-        Assert.True(Has(plan, ShaderSources.Paths.TerrainFrag, ShaderVariantKey.Of(("GBUFFER_PASS", null))));
-        Assert.True(Has(plan, EnvironmentLighting.FilterFragPath));
+        var list = ShaderPrewarmList.Build(ProjectQualitySettings.CreatePreset(QualityLevel.Medium), deferred: true, ScenePrewarmFeatures.Unknown);
+        Assert.False(Has(list, ShaderSources.Paths.TaaResolveMVFrag));
+        Assert.False(Has(list, ShaderSources.Paths.GtaoFrag));
+        Assert.False(Has(list, ShaderSources.Paths.SSRHiZFrag));
+        Assert.False(Has(list, ShaderSources.Paths.FsrEasuFrag));
+        Assert.True(Has(list, ShaderSources.Paths.TerrainFrag, ShaderVariantKey.Of(("GBUFFER_PASS", null))));
+        Assert.True(Has(list, EnvironmentLighting.FilterFragPath));
     }
 
     [Fact]
     public void ModernDeferred_UnknownScene_PrewarmsEveryEnabledFeature()
     {
-        var plan = ShaderPrewarmPlan.Build(Modern(), deferred: true, ScenePrewarmFeatures.Unknown);
-        Assert.True(Has(plan, ShaderSources.Paths.TaaResolveMVFrag));
-        Assert.True(Has(plan, ShaderSources.Paths.GBufferFrag, Mv));
-        Assert.False(Has(plan, ShaderSources.Paths.ForwardVelocityFrag, Mv));
-        Assert.True(Has(plan, ShaderSources.Paths.GtaoFrag) && Has(plan, ShaderSources.Paths.GtaoTemporalFrag));
-        Assert.True(Has(plan, ShaderSources.Paths.HiZFrag) && Has(plan, ShaderSources.Paths.SSRHiZFrag));
-        Assert.True(Has(plan, ShaderSources.Paths.SSRResolveFrag) && Has(plan, ShaderSources.Paths.SSRResolveFrag, ShaderVariantKey.Of(("SSR_COMPOSITE", null))));
-        Assert.True(Has(plan, ShaderSources.Paths.FsrEasuFrag) && Has(plan, ShaderSources.Paths.FsrRcasFrag));
-        Assert.True(Has(plan, ShaderSources.Paths.DecalGBufferFrag) && Has(plan, ShaderSources.Paths.DecalGBufferFrag, ShaderVariantKey.Of(("DECAL_NORMAL_PASS", null))));
-        Assert.Equal(plan.Count, plan.Distinct().Count());
+        var list = ShaderPrewarmList.Build(Modern(), deferred: true, ScenePrewarmFeatures.Unknown);
+        Assert.True(Has(list, ShaderSources.Paths.TaaResolveMVFrag));
+        Assert.True(Has(list, ShaderSources.Paths.GBufferFrag, Mv));
+        Assert.False(Has(list, ShaderSources.Paths.ForwardVelocityFrag, Mv));
+        Assert.False(Has(list, ShaderSources.Paths.PlanetCloudsVelocityFrag));
+        Assert.True(Has(list, ShaderSources.Paths.GtaoFrag) && Has(list, ShaderSources.Paths.GtaoTemporalFrag));
+        Assert.True(Has(list, ShaderSources.Paths.HiZFrag) && Has(list, ShaderSources.Paths.SSRHiZFrag));
+        Assert.True(Has(list, ShaderSources.Paths.SSRResolveFrag) && Has(list, ShaderSources.Paths.SSRResolveFrag, ShaderVariantKey.Of(("SSR_COMPOSITE", null))));
+        Assert.True(Has(list, ShaderSources.Paths.FsrEasuFrag) && Has(list, ShaderSources.Paths.FsrRcasFrag));
+        Assert.True(Has(list, ShaderSources.Paths.DecalGBufferFrag) && Has(list, ShaderSources.Paths.DecalGBufferFrag, ShaderVariantKey.Of(("DECAL_NORMAL_PASS", null))));
+        Assert.Equal(list.Count, list.Distinct().Count());
+    }
+
+    [Fact]
+    public void OverlayVelocity_IsPrewarmedOnlyWhenEnabled()
+    {
+        var q = Modern();
+        q.MotionVectorOverlays = true;
+        var list = ShaderPrewarmList.Build(q, deferred: true, ScenePrewarmFeatures.Unknown);
+        Assert.True(Has(list, ShaderSources.Paths.ForwardVelocityFrag, Mv));
+        Assert.True(Has(list, ShaderSources.Paths.PlanetCloudsVelocityFrag));
+        Assert.True(Has(list, ShaderSources.Paths.ReactiveVelocityFrag));
+        Assert.Equal(list.Count, list.Distinct().Count());
     }
 
     [Fact]
     public void ForwardPath_PrewarmsVelocityButNoDeferredPasses()
     {
-        var plan = ShaderPrewarmPlan.Build(Modern(), deferred: false, ScenePrewarmFeatures.Unknown);
-        Assert.True(Has(plan, ShaderSources.Paths.ForwardVelocityFrag, Mv));
-        Assert.False(Has(plan, ShaderSources.Paths.GBufferFrag, Mv));
-        Assert.False(Has(plan, ShaderSources.Paths.GtaoFrag));
-        Assert.False(Has(plan, ShaderSources.Paths.DecalGBufferFrag));
-        Assert.DoesNotContain(plan, r => r.FragPath == ShaderSources.Paths.TerrainFrag);
+        var list = ShaderPrewarmList.Build(Modern(), deferred: false, ScenePrewarmFeatures.Unknown);
+        Assert.True(Has(list, ShaderSources.Paths.ForwardVelocityFrag, Mv));
+        Assert.False(Has(list, ShaderSources.Paths.GBufferFrag, Mv));
+        Assert.False(Has(list, ShaderSources.Paths.GtaoFrag));
+        Assert.False(Has(list, ShaderSources.Paths.DecalGBufferFrag));
+        Assert.DoesNotContain(list, r => r.FragPath == ShaderSources.Paths.TerrainFrag);
     }
 
     [Fact]
     public void KnownScene_NarrowsThePlanToWhatItUses()
     {
-        var bare = ShaderPrewarmPlan.Build(Modern(), deferred: true, new ScenePrewarmFeatures(true));
+        var bare = ShaderPrewarmList.Build(Modern(), deferred: true, new ScenePrewarmFeatures(true));
         Assert.False(Has(bare, ShaderSources.Paths.TaaResolveMVFrag));
         Assert.False(Has(bare, ShaderSources.Paths.GtaoFrag));
         Assert.False(Has(bare, ShaderSources.Paths.DecalGBufferFrag));
         Assert.DoesNotContain(bare, r => r.FragPath == ShaderSources.Paths.TerrainFrag);
 
-        var planet = ShaderPrewarmPlan.Build(Modern(), deferred: true,
+        var planet = ShaderPrewarmList.Build(Modern(), deferred: true,
             new ScenePrewarmFeatures(true, Planets: true, Taa: true, HalfResParticles: true));
         Assert.True(Has(planet, ShaderSources.Paths.TaaResolveMVFrag));
         Assert.True(Has(planet, ShaderSources.Paths.PlanetTerrainFrag, ShaderVariantKey.Of(("GBUFFER_PASS", null))));
@@ -269,9 +318,9 @@ public sealed class ShaderPrewarmPlanTests
     public void EveryPlannedProgram_IsAnEmbeddedShader()
     {
         var embedded = ShaderPreprocessor.GetEmbeddedShaderPaths().ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var plan = ShaderPrewarmPlan.Build(Modern(), true, new ScenePrewarmFeatures(true, true, true, true, true, true, true, true));
-        plan.AddRange(ShaderPrewarmPlan.Build(Modern(), false, ScenePrewarmFeatures.Unknown));
-        foreach (var r in plan)
+        var list = ShaderPrewarmList.Build(Modern(), true, new ScenePrewarmFeatures(true, true, true, true, true, true, true, true));
+        list.AddRange(ShaderPrewarmList.Build(Modern(), false, ScenePrewarmFeatures.Unknown));
+        foreach (var r in list)
         {
             Assert.Contains(r.VertPath, embedded);
             Assert.Contains(r.FragPath, embedded);
@@ -311,7 +360,7 @@ public sealed class ShaderPrewarmPlanTests
         Assert.True(s.UpdateInputs(1, q, true, 0, false));
         Assert.False(s.UpdateInputs(1, q, true, 0, false));
         Assert.True(s.UpdateInputs(1, q, true, 0, true));    // objects appeared in an empty scene
-        Assert.False(s.UpdateInputs(1, q, true, 0, false));  // emptied without a reload: nothing new to plan
+        Assert.False(s.UpdateInputs(1, q, true, 0, false));  // emptied without a reload: nothing new to compile
         Assert.True(s.UpdateInputs(2, q, true, 0, true));    // scene load
         Assert.True(s.UpdateInputs(2, q.Clone(), true, 0, true)); // new active settings
         Assert.True(s.UpdateInputs(2, q, false, 0, true));   // render path switch
