@@ -526,6 +526,17 @@ namespace Game_Engine.Core
                     && double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var z))
                     return new Vector3(x, y, z);
             }
+            if (t == typeof(System.Numerics.Vector2) || t == typeof(System.Numerics.Vector3) || t == typeof(System.Numerics.Vector4))
+            {
+                // RecordOverride's Convert.ToString formats these as "<x, y, z>".
+                var parts = value.Trim('<', '>', ' ').Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                var c = new float[4];
+                for (int i = 0; i < parts.Length && i < 4; i++)
+                    c[i] = float.Parse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture);
+                if (t == typeof(System.Numerics.Vector2)) return new System.Numerics.Vector2(c[0], c[1]);
+                if (t == typeof(System.Numerics.Vector3)) return new System.Numerics.Vector3(c[0], c[1], c[2]);
+                return new System.Numerics.Vector4(c[0], c[1], c[2], c[3]);
+            }
             return Convert.ChangeType(value, t, CultureInfo.InvariantCulture);
         }
 

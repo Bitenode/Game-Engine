@@ -25,6 +25,9 @@ namespace Game_Engine.Core.Rendering
             FrameProfile.Enter(FrameProfile.Part.Sky);
             while (g.GetError() != GLEnum.NoError) { }
 
+            // Programs the scene needs later compile in the background after load (time-budgeted per frame).
+            s.Res.PumpShaderPrewarm(GameRenderPipeline.UseDeferred(s.Res));
+
             s.FrameWatch.Restart();
             double dt = s.FpsTick.IsRunning ? s.FpsTick.Elapsed.TotalSeconds : 0.0;
             s.FpsTick.Restart();
@@ -35,22 +38,24 @@ namespace Game_Engine.Core.Rendering
             double Hdip = Math.Max(1.0, s.HeightDip);
             int outW = Math.Max(1, (int)(Wdip * s.RenderScale));
             int outH = Math.Max(1, (int)(Hdip * s.RenderScale));
-#if XBOX_UWP
-            int W = outW, H = outH;
-#else
-            // Quality render scale: the world renders off-screen at W×H and the present pass resamples to outW×outH.
-            float qualityScale = ProjectQualitySettings.Current.RenderScale;
-            int W = ProjectQualitySettings.ScaledDimension(outW, qualityScale);
-            int H = ProjectQualitySettings.ScaledDimension(outH, qualityScale);
-#endif
-            bool renderScaled = W != outW || H != outH;
 
             var timers = s.Res!.GpuTimers;
             if (timers != null)
             {
-                timers.Enabled = Profiler.Enabled;
+                timers.Enabled = Profiler.Enabled || ProjectQualitySettings.Current.DynamicResolution;
                 timers.BeginFrame();
             }
+#if XBOX_UWP
+            int W = outW, H = outH;
+#else
+            // Quality render scale (times the dynamic resolution scale): the world renders off-screen at W×H and
+            // the present pass resamples to outW×outH.
+            float qualityScale = ProjectQualitySettings.Current.RenderScale
+                * GameRenderPipeline.UpdateDynamicResolution(s.Res, s.MsFrameEma);
+            int W = ProjectQualitySettings.ScaledDimension(outW, qualityScale);
+            int H = ProjectQualitySettings.ScaledDimension(outH, qualityScale);
+#endif
+            bool renderScaled = W != outW || H != outH;
 
             g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
             g.Viewport(0, 0, (uint)outW, (uint)outH);
@@ -97,8 +102,8 @@ namespace Game_Engine.Core.Rendering
             if (light?.gameObject != null)
             {
                 // Match deferred: radiance = color * Intensity.
-                diffuseK = Math.Max(light.Intensity, 0.001f);
-                lightColorNorm = new SN.Vector3(light.Color.R / 255f, light.Color.G / 255f, light.Color.B / 255f);
+                diffuseK = Math.Max(light.GetShaderIntensity(), 0.001f);
+                lightColorNorm = light.GetFilteredColor01();
                 var m = SceneGraphUtil.AccumulateWorld(light.gameObject);
                 if (light.Type == LightType.Directional)
                 {
@@ -184,27 +189,22 @@ namespace Game_Engine.Core.Rendering
             FrameProfile.Enter(FrameProfile.Part.Other);
             var underwater = UnderwaterQuery.GetState(camPos);
             var postSettings = PostProcessVolume.SampleBlended(camPos);
+            ProjectQualitySettings.Current.ApplyPostLimits(postSettings);
             bool usePostFX = (postSettings != null || underwater != null) && res.PostProcess != null;
             bool useDeferred = GameRenderPipeline.UseDeferred(res);
             bool onPlanet = PlanetTerrain.ActivePlanets.Count > 0;
-            bool useTaa = postSettings?.TAAEnabled == true && useDeferred && !onPlanet;
+            bool useTaa = GameRenderPipeline.TemporalAAActive(postSettings, useDeferred, onPlanet)
+                && (useDeferred || res.PostProcess != null);
 
             if (cam != null && cam.InvalidateTemporalHistory)
             {
                 s.TaaResetHistory = true;
                 cam.InvalidateTemporalHistory = false;
             }
-            if (useTaa)
-            {
-                s.TaaFrameCounter++;
-                int fi = (s.TaaFrameCounter % 16) + 1;
-                float jx = (GameRenderPipeline.TaaHalton(fi, 2) - 0.5f) * 2f / Math.Max(1, W);
-                float jy = (GameRenderPipeline.TaaHalton(fi, 3) - 0.5f) * 2f / Math.Max(1, H);
-                proj.M13 += jx;
-                proj.M23 += jy;
-            }
-            SN.Matrix4x4.Invert(view * proj, out var invVpCurr);
-            SN.Matrix4x4 prevVp = s.TaaResetHistory ? (view * proj) : s.PrevViewProj;
+            var projNoJitter = proj;
+            GameRenderPipeline.PrepareTemporalAA(useTaa, ref s.TaaFrameCounter, s.TaaResetHistory,
+                in s.PrevViewProj, in view, ref proj, W, H,
+                out var viewProjNoJitter, out var invVpCurr, out var prevVp, res.EnsureTemporal());
 
             GameRenderPipeline.UpdateLod(camPos);
 
@@ -244,8 +244,8 @@ namespace Game_Engine.Core.Rendering
                     GameRenderPipeline.RunPostDeferredEffects(g, res, W, H,
                         in view, in proj, camPos, sunSD, lightColorNorm,
                         shadowFBO, in shadowVP, postSettings,
-                        useTaa, in invVpCurr, in prevVp, ref s.TaaResetHistory, ref finalSceneTex);
-                    s.PrevViewProj = view * proj;
+                        useTaa, in invVpCurr, in prevVp, ref s.TaaResetHistory, ref finalSceneTex, activeCsm);
+                    s.PrevViewProj = viewProjNoJitter;
                 }
                 else
                 {
@@ -255,8 +255,14 @@ namespace Game_Engine.Core.Rendering
 
             if (!deferredActive)
             {
-                s.TaaResetHistory = true;
-                bool offscreen = usePostFX || (renderScaled && res.PostProcess != null);
+                bool forwardTaa = useTaa && GameRenderPipeline.TemporalAAActive(postSettings, false, onPlanet);
+                if (!forwardTaa) s.TaaResetHistory = true;
+                int msaaSamples = ProjectQualitySettings.Current.MsaaSamples;
+                // Linear color space needs the post pass for the sRGB encode; TAA and MSAA need an off-screen scene.
+                bool offscreen = usePostFX
+                    || ((renderScaled || ProjectQualitySettings.LinearActive || forwardTaa || msaaSamples > 1)
+                        && res.PostProcess != null);
+                bool msaa = false;
                 if (offscreen)
                 {
                     if (s.SceneFbo == null) s.SceneFbo = new GPUFramebuffer(g);
@@ -266,7 +272,7 @@ namespace Game_Engine.Core.Rendering
                         s.SceneW = W;
                         s.SceneH = H;
                     }
-                    s.SceneFbo.Bind();
+                    msaa = GameRenderPipeline.BindForwardSceneTarget(g, res, s.SceneFbo, msaaSamples);
                     g.ClearColor(0.12f, 0.12f, 0.15f, 1f);
                     g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
                     Sky.RenderGPU(g, res.Sky!, res.FsQuad!, res.Cache!, view, proj, skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
@@ -279,7 +285,8 @@ namespace Game_Engine.Core.Rendering
                     GameRenderPipeline.RenderForwardWorld(g, res,
                         view, proj, camPos, L, diffuseK, ambient,
                         lightIsPoint, lightPosW, lightRange,
-                        shadowFBO, shadowVP, sunSD, lightColorNorm, light, sky, fallbackPlanetSunDir, activeCsm);
+                        shadowFBO, shadowVP, sunSD, lightColorNorm, light, sky, fallbackPlanetSunDir, activeCsm,
+                        sceneTarget: offscreen ? s.SceneFbo : null);
                 }
                 finally
                 {
@@ -297,6 +304,7 @@ namespace Game_Engine.Core.Rendering
                     }
                 }
 
+                if (msaa) res.ForwardMsaa!.Resolve(s.SceneFbo!);
                 finalSceneTex = offscreen ? s.SceneFbo?.ColorTexture : null;
                 sceneDepthTex = offscreen ? s.SceneFbo?.DepthTexture : null;
 
@@ -325,40 +333,60 @@ namespace Game_Engine.Core.Rendering
                         view, proj, camPos,
                         sunSD, lightColorNorm,
                         shadowFBO, shadowVP, postSettings,
-                        (float)Time.time);
+                        (float)Time.time, activeCsm);
                     g.BindVertexArray(0);
 
                     finalSceneTex = res.VolFogFbo.ColorTexture;
                 }
 
-                s.PrevViewProj = view * proj;
+                if (forwardTaa && offscreen)
+                {
+                    var fwdVelocity = GameRenderPipeline.RenderForwardVelocity(g, res, in view, in proj, camPos, ambient, s.SceneFbo);
+                    GameRenderPipeline.RunTemporalResolve(g, res, W, H, postSettings, true, in invVpCurr, in prevVp,
+                        sceneDepthTex, s.SceneFbo?.IsHdr == true, ref s.TaaResetHistory, ref finalSceneTex,
+                        s.SceneFbo?.ColorTexture, allowVelocity: false, velocityOverride: fwdVelocity);
+                }
+
+                s.PrevViewProj = viewProjNoJitter;
+            }
+
+            bool presenting = finalSceneTex != null && res.PostProcess != null;
+            bool particlesDone = false;
+            if (presenting)
+            {
+                FrameProfile.Enter(FrameProfile.Part.Particles);
+                timers?.Begin(GpuPass.Particles);
+                particlesDone = GameRenderPipeline.RenderParticlesIntoScene(g, res,
+                    deferredActive ? res.SceneFbo : s.SceneFbo, finalSceneTex!, sceneDepthTex,
+                    in view, in projNoJitter, W, H);
             }
 
             FrameProfile.Enter(FrameProfile.Part.Post);
             timers?.Begin(GpuPass.Post);
-            if (finalSceneTex != null && res.PostProcess != null)
+            if (presenting)
             {
                 bool hdrInput;
                 if (finalSceneTex == res.VolFogFbo?.ColorTexture)
                     hdrInput = res.VolFogFbo.IsHdr;
                 else if (finalSceneTex == res.SsrFbo?.ColorTexture)
                     hdrInput = res.SsrFbo.IsHdr;
+                else if (finalSceneTex == res.TaaTempFbo?.ColorTexture)
+                    hdrInput = res.TaaTempFbo.IsHdr;
                 else
                     hdrInput = (deferredActive ? res.SceneFbo?.IsHdr : s.SceneFbo?.IsHdr) == true;
 
                 GameRenderPipeline.RunPostProcessAndPresent(g, res, (uint)fb, W, H,
-                    in view, in proj, camPos, finalSceneTex, sceneDepthTex,
+                    in view, in projNoJitter, camPos, finalSceneTex, sceneDepthTex,
                     usePostFX ? postSettings : null, usePostFX ? underwater : null,
                     usePostFX ? (float)Time.time : 0f, hdrInput: hdrInput, presentW: outW, presentH: outH);
             }
 
-            FrameProfile.Enter(FrameProfile.Part.Particles);
-            timers?.Begin(GpuPass.Particles);
-            if (res.Particle != null && res.Cache != null)
+            if (!particlesDone && res.Particle != null && res.Cache != null)
             {
-                bool presented = finalSceneTex != null;
-                var depthFbo = presented ? (deferredActive ? (res.SceneFbo ?? res.GBufferFbo) : s.SceneFbo) : null;
-                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, proj, fb, outW, outH, depthFbo);
+                FrameProfile.Enter(FrameProfile.Part.Particles);
+                timers?.Begin(GpuPass.Particles);
+                var depthFbo = presenting ? (deferredActive ? (res.SceneFbo ?? res.GBufferFbo) : s.SceneFbo) : null;
+                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, projNoJitter, fb, outW, outH, depthFbo);
             }
 
             FrameProfile.Enter(FrameProfile.Part.Ui);

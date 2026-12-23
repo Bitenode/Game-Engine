@@ -797,7 +797,7 @@ static class EditorGuideContent
             "Each image can have a <image>.import.json sidecar (e.g. hero.png.import.json) controlling filter, wrap, mipmaps, anisotropy and sRGB. Builds copy the sidecars and the player uses them.",
             [
                 "Texture Type: Default (Trilinear, Repeat, mipmaps, 16× aniso), Sprite (Point, Clamp, no mipmaps, aniso 1), NormalMap (like Default), UI (Bilinear, Clamp, no mipmaps).",
-                "Filter Point / Bilinear / Trilinear; Wrap Repeat / Clamp / Mirror; Generate mipmaps; Anisotropy 1–16; sRGB (color texture).",
+                "Filter Point / Bilinear / Trilinear; Wrap Repeat / Clamp / Mirror; Generate mipmaps; Anisotropy 1–16; sRGB (color texture); Force compression (block-compress material images of 512 px or less, which normally stay uncompressed).",
                 "Pixel Art preset = Point + Clamp + no mipmaps + aniso 1 (keeps the type).",
                 "Images used by SpriteRenderer/Tilemap without a sidecar are treated as Sprite.",
                 "Applies to materials (including BCn .dds), sprites, tilemaps, UI images and the sky; not to terrain texture arrays.",

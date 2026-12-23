@@ -414,6 +414,8 @@ public sealed class PlanetScatterRenderer : Behavior
                     if (batch.Count <= 0)
                         continue;
 
+                    if (!batch.Key.Mesh.TangentsRequested && MeshTangents.VertexTangentsEnabled && MeshTangents.MaterialHasNormalMap(batch.Key.Material))
+                        batch.Key.Mesh.RequestTangents();
                     var gpuMesh = cache.GetMesh(batch.Key.Mesh);
                     if (gpuMesh.IndexCount <= 0)
                         continue;

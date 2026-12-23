@@ -94,20 +94,31 @@ public sealed class ResourceCache : IDisposable
         public Texture2D Tex { get; }
         public MaterialTexture.TexUsage Usage { get; }
         public bool GpuCompressed { get; }
+        /// <summary>Uploaded as sRGB because the project is in Linear color space (not because of the sidecar).</summary>
+        public bool LinearColor { get; }
+        /// <summary>Top mips dropped by the quality tier's texture limit (never shared with full-size users).</summary>
+        public bool Reduced { get; }
 
-        public TexBindKey(Texture2D tex, MaterialTexture.TexUsage usage, bool gpuCompressed)
+        public TexBindKey(Texture2D tex, MaterialTexture.TexUsage usage, bool gpuCompressed, bool linearColor, bool reduced = false)
         {
             Tex = tex;
             Usage = usage;
             GpuCompressed = gpuCompressed;
+            LinearColor = linearColor;
+            Reduced = reduced;
         }
 
         public bool Equals(TexBindKey o) =>
-            ReferenceEquals(Tex, o.Tex) && Usage == o.Usage && GpuCompressed == o.GpuCompressed;
+            ReferenceEquals(Tex, o.Tex) && Usage == o.Usage && GpuCompressed == o.GpuCompressed && LinearColor == o.LinearColor
+            && Reduced == o.Reduced;
 
         public override bool Equals(object? obj) => obj is TexBindKey k && Equals(k);
-        public override int GetHashCode() => HashCode.Combine(Tex, Usage, GpuCompressed);
+        public override int GetHashCode() => HashCode.Combine(Tex, Usage, GpuCompressed, LinearColor, Reduced);
     }
+
+    /// <summary>Uploads made for a material slot; the texture quality limit applies to them, so they re-upload when it changes.</summary>
+    private readonly HashSet<TexBindKey> _qualityLimitedKeys = new();
+    private (int MipLimit, int MaxSize) _textureLimitSeen;
 
     // Per-context terrain splatmap textures (avoids cross-context GL issues)
     // Also tracks the splatmap version last uploaded so each context re-uploads independently.
@@ -228,7 +239,8 @@ public sealed class ResourceCache : IDisposable
     {
         if (_meshes.TryGetValue(mesh, out var entry))
         {
-            if (entry.Version != mesh.GeometryVersion)
+            // A renderer that first draws the mesh with a normal map requests tangents; re-upload once to add them.
+            if (entry.Version != mesh.GeometryVersion || entry.GPU.TangentsRequestedAtUpload != mesh.TangentsRequested)
             {
                 long changedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                 entry.GPU.Upload(mesh);
@@ -344,32 +356,48 @@ public sealed class ResourceCache : IDisposable
     }
 
     /// <summary>
-    /// Get or create a GPUTexture for the given engine Texture2D (RGBA8 path).
+    /// Get or create a GPUTexture for the given engine Texture2D (RGBA8 path). Data textures (normal, mask,
+    /// roughness...) and screen-space UI use this; world color textures use <see cref="GetColorTexture"/>.
     /// </summary>
-    public GPUTexture GetTexture(Texture2D tex) => GetTexture(tex, null);
+    public GPUTexture GetTexture(Texture2D tex) => GetTextureCore(tex, null, linearColor: false);
 
     /// <summary>
     /// Get or create a GPUTexture; when <paramref name="materialSlot"/> is set, may upload BCn-compressed mips from a sidecar .dds.
+    /// Albedo/emissive slots decode as sRGB in <see cref="RenderColorSpace.Linear"/>.
     /// </summary>
     public GPUTexture GetTexture(Texture2D tex, MaterialTexture? materialSlot)
+        => GetTextureCore(tex, materialSlot, linearColor: materialSlot != null && IsColorUsage(materialSlot.Usage) && ProjectQualitySettings.LinearActive);
+
+    /// <summary>World color texture (albedo, emissive, particle, sky): sRGB-decoded in <see cref="RenderColorSpace.Linear"/>.</summary>
+    public GPUTexture GetColorTexture(Texture2D tex) => GetTextureCore(tex, null, ProjectQualitySettings.LinearActive);
+
+    public static bool IsColorUsage(MaterialTexture.TexUsage usage)
+        => usage is MaterialTexture.TexUsage.Albedo or MaterialTexture.TexUsage.Emissive;
+
+    bool _linearSeen;
+
+    GPUTexture GetTextureCore(Texture2D tex, MaterialTexture? materialSlot, bool linearColor)
     {
         GpuCompressionCaps.Initialize(_gl);
+        DropStaleLinearUploads();
+        DropUploadsOnTextureLimitChange();
         var usage = materialSlot?.Usage ?? MaterialTexture.TexUsage.Albedo;
 
         if (materialSlot != null && TextureBcCompression.ShouldCompressMaterialSlot(materialSlot, tex)
             && !_skipBcnCompress.Contains((tex, usage)))
         {
-            var ckey = new TexBindKey(tex, usage, true);
+            var ckey = new TexBindKey(tex, usage, true, linearColor);
             var cachedC = GetCachedWithCurrentImport(ckey, tex, materialSlot);
             if (cachedC != null)
                 return cachedC;
 
             long compressedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             int compressedRevision = TextureImportSettings.Revision;
-            if (TryCreateCompressedTexture(tex, materialSlot, out var gpuC, out bool skipBcn) && gpuC != null)
+            if (TryCreateCompressedTexture(tex, materialSlot, linearColor, out var gpuC, out bool skipBcn) && gpuC != null)
             {
                 gpuC.ImportRevision = compressedRevision;
                 _textures[ckey] = gpuC;
+                _qualityLimitedKeys.Add(ckey);
                 FrameProfile.CountTextureUpload(System.Diagnostics.Stopwatch.GetTimestamp() - compressedAt);
                 return gpuC;
             }
@@ -377,24 +405,27 @@ public sealed class ResourceCache : IDisposable
                 _skipBcnCompress.Add((tex, usage));
         }
 
-        var key = new TexBindKey(tex, usage, false);
+        int skipLevels = materialSlot != null ? TextureSkipLevelsFor(tex.Width, tex.Height, ResolveImport(tex, materialSlot, false)) : 0;
+        var key = new TexBindKey(tex, usage, false, linearColor, reduced: skipLevels > 0);
         var gpuTex = GetCachedWithCurrentImport(key, tex, materialSlot);
         if (gpuTex != null)
             return gpuTex;
 
         long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         int importRevision = TextureImportSettings.Revision;
-        var import = ResolveImport(tex, materialSlot);
+        var import = ResolveImport(tex, materialSlot, linearColor);
+        if (materialSlot != null) _qualityLimitedKeys.Add(key);
+        if (skipLevels > 0)
+            tex = tex.DownscaleMaxEdge(Math.Max(1, Math.Max(tex.Width, tex.Height) >> skipLevels));
         gpuTex = new GPUTexture(_gl);
 #if XBOX_UWP
         // Mip chains average punch-through alpha toward grey. Leaf and grass cards then
         // keep a solid rectangle instead of discarding the backdrop.
-        if (import != null)
-            gpuTex.Upload(tex, import);
-        else if (MaterialUtil.TextureHasMeaningfulAlpha(tex))
-            gpuTex.UploadLinearClampNoMip(tex);
+        var sidecar = ResolveImport(tex, materialSlot, false);
+        if (sidecar == null && MaterialUtil.TextureHasMeaningfulAlpha(tex))
+            gpuTex.UploadLinearClampNoMip(tex, srgb: linearColor);
         else
-            gpuTex.Upload(tex);
+            gpuTex.Upload(tex, import);
 #else
         gpuTex.Upload(tex, import);
 #endif
@@ -404,13 +435,61 @@ public sealed class ResourceCache : IDisposable
         return gpuTex;
     }
 
-    /// <summary>Import settings for an image: its <c>.import.json</c> sidecar, sprite defaults, or null (engine defaults).</summary>
-    static TextureImportSettings? ResolveImport(Texture2D tex, MaterialTexture? slot)
+    /// <summary>After switching back to Gamma, free the sRGB copies that Linear mode uploaded.</summary>
+    void DropStaleLinearUploads()
+    {
+        bool linear = ProjectQualitySettings.LinearActive;
+        if (linear == _linearSeen) return;
+        _linearSeen = linear;
+        if (linear) return;
+        List<TexBindKey>? drop = null;
+        foreach (var kv in _textures)
+        {
+            if (kv.Key.LinearColor)
+                (drop ??= new List<TexBindKey>()).Add(kv.Key);
+        }
+        if (drop == null) return;
+        foreach (var k in drop)
+        {
+            _textures[k].Dispose();
+            _textures.Remove(k);
+        }
+    }
+
+    /// <summary>Re-upload material textures after the quality tier's texture limit changes (editor tier edits, preview platform).</summary>
+    void DropUploadsOnTextureLimitChange()
+    {
+        var q = ProjectQualitySettings.Current;
+        var limit = (q.TextureMipLimit, q.MaxTextureSize);
+        if (limit == _textureLimitSeen) return;
+        _textureLimitSeen = limit;
+        foreach (var k in _qualityLimitedKeys)
+        {
+            if (_textures.Remove(k, out var gpu))
+                gpu.Dispose();
+        }
+        _qualityLimitedKeys.Clear();
+    }
+
+    /// <summary>Top mips a material texture drops under the active tier; 0 for images imported without mipmaps.</summary>
+    static int TextureSkipLevelsFor(int width, int height, TextureImportSettings? import)
+    {
+        var q = ProjectQualitySettings.Current;
+        if (!q.LimitsTextures || import is { Mipmaps: false }) return 0;
+        return q.TextureSkipLevels(width, height, TextureMipChain.LevelCount(width, height));
+    }
+
+    /// <summary>
+    /// Import settings for an image: its <c>.import.json</c> sidecar, sprite defaults, or null (engine defaults).
+    /// <paramref name="linearColor"/> forces an sRGB internal format (never for normal maps).
+    /// </summary>
+    static TextureImportSettings? ResolveImport(Texture2D tex, MaterialTexture? slot, bool linearColor)
     {
         var path = tex.SourcePath;
         if (string.IsNullOrEmpty(path) && slot != null)
             path = TextureBcCompression.ResolveAbsoluteImagePath(slot.SourcePath);
-        return TextureImportSettings.Resolve(path);
+        var import = TextureImportSettings.Resolve(path);
+        return linearColor ? TextureImportSettings.WithSrgb(import, path) : import;
     }
 
     /// <summary>
@@ -424,7 +503,7 @@ public sealed class ResourceCache : IDisposable
         int revision = TextureImportSettings.Revision;
         if (gpu.ImportRevision == revision)
             return gpu;
-        if (Equals(ResolveImport(tex, slot), gpu.ImportSettings))
+        if (Equals(ResolveImport(tex, slot, key.LinearColor), gpu.ImportSettings))
         {
             gpu.ImportRevision = revision;
             return gpu;
@@ -463,7 +542,7 @@ public sealed class ResourceCache : IDisposable
         }
     }
 
-    bool TryCreateCompressedTexture(Texture2D tex, MaterialTexture slot, out GPUTexture? gpu, out bool skipFutureCompressionAttempts)
+    bool TryCreateCompressedTexture(Texture2D tex, MaterialTexture slot, bool linearColor, out GPUTexture? gpu, out bool skipFutureCompressionAttempts)
     {
         gpu = null;
         skipFutureCompressionAttempts = false;
@@ -475,6 +554,11 @@ public sealed class ResourceCache : IDisposable
 
         bool hasAlpha = TextureBcCompression.HasMeaningfulAlpha(tex.Rgba, tex.Width, tex.Height);
         var wantFmt = TextureBcCompression.ChooseFormat(slot.Usage, hasAlpha, GpuCompressionCaps.Bptc);
+        // Mobile builds ship ASTC/ETC2 KTX2 sidecars; prefer them where BC cannot upload or the source was not shipped.
+        if (slot.Usage != MaterialTexture.TexUsage.Opacity
+            && (!TextureBcCompression.IsFormatUploadSupported(wantFmt) || MobileTextureCompression.IsCookedSidecarPath(abs))
+            && TryCreateKtxTexture(abs, tex, slot, linearColor, hasAlpha, out gpu))
+            return true;
         if (!TextureBcCompression.IsFormatUploadSupported(wantFmt))
         {
             skipFutureCompressionAttempts = true;
@@ -510,6 +594,10 @@ public sealed class ResourceCache : IDisposable
         // BC1 has no alpha. A leaf or grass card compressed that way draws the whole rectangle.
         if (hasAlpha && TextureBcCompression.DropsAlpha(bcFmt))
             return false;
+        // The sidecar is per image: one baked as BC4 for a roughness slot only carries red.
+        if (bcFmt == BCnEncoder.Shared.CompressionFormat.Bc4
+            && TextureBcCompression.ChooseFormat(slot.Usage, hasAlpha, false) != BCnEncoder.Shared.CompressionFormat.Bc4)
+            return false;
         if (!TextureBcCompression.IsFormatUploadSupported(bcFmt))
         {
             skipFutureCompressionAttempts = true;
@@ -517,7 +605,9 @@ public sealed class ResourceCache : IDisposable
         }
 
         gpu = new GPUTexture(_gl);
-        if (!gpu.TryUploadCompressedFromDds(dds, bcFmt, out bool stripSidecar, ResolveImport(tex, slot)))
+        var ddsImport = ResolveImport(tex, slot, linearColor);
+        int ddsSkip = TextureSkipLevelsFor((int)dds.header.dwWidth, (int)dds.header.dwHeight, ddsImport);
+        if (!gpu.TryUploadCompressedFromDds(dds, bcFmt, out bool stripSidecar, ddsImport, ddsSkip))
         {
             gpu.Dispose();
             gpu = null;
@@ -529,6 +619,51 @@ public sealed class ResourceCache : IDisposable
             return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Upload the best cooked KTX2 sidecar of <paramref name="imagePath"/> the GPU supports (ASTC, then ETC2/EAC).
+    /// Skips sidecars that cannot serve the slot (R11/RG11 for color, no alpha for a cutout) or are older than an
+    /// edited source in the editor. False means: use the BC or RGBA path.
+    /// </summary>
+    bool TryCreateKtxTexture(string imagePath, Texture2D tex, MaterialTexture slot, bool linearColor, bool hasAlpha, out GPUTexture? gpu)
+    {
+        gpu = null;
+        var caps = GpuCompressionCaps.Current;
+        if (!caps.Etc2 && !caps.AstcLdr) return false;
+        foreach (var path in MobileTextureCompression.RuntimeCandidates(imagePath, caps))
+        {
+#if !PLAYER
+            if (!MobileTextureCompression.IsCookedSidecarPath(imagePath) && File.Exists(imagePath)
+                && File.GetLastWriteTimeUtc(path) < File.GetLastWriteTimeUtc(imagePath).AddSeconds(-2))
+                continue;
+#endif
+            Ktx2File file;
+            try { file = Ktx2File.Load(path); }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Texture] Could not read '{path}': {ex.Message}");
+                continue;
+            }
+            uint vk = file.VkFormat;
+            if (!file.LevelsMatchFormat() || !MobileTextureCompression.IsUploadSupported(vk, caps)
+                || !MobileTextureCompression.AcceptsUsage(vk, slot.Usage)
+                || (hasAlpha && !MobileTextureCompression.KeepsAlpha(vk)))
+                continue;
+
+            var import = ResolveImport(tex, slot, linearColor);
+            bool srgb = import is { Srgb: true } && import.Type != TextureImportType.NormalMap;
+            int glFormat = MobileTextureCompression.ToGlInternalFormat(vk, srgb);
+            int skip = TextureSkipLevelsFor(file.Width, file.Height, import);
+            var candidate = new GPUTexture(_gl);
+            if (candidate.TryUploadCompressedLevels(glFormat, file.Levels, file.Width, file.Height, import, skip))
+            {
+                gpu = candidate;
+                return true;
+            }
+            candidate.Dispose();
+        }
+        return false;
     }
 
     /// <summary>

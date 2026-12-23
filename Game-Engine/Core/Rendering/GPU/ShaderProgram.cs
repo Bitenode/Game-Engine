@@ -58,8 +58,15 @@ public sealed class ShaderProgram : IDisposable
     /// </summary>
     public static string? BinaryCacheDirectory { get; set; }
 
+    /// <summary>
+    /// Prefix of every cached binary file name, also hashed into the key. Bump it when shader sources or the
+    /// G-buffer layout change in ways the source hash might not capture; files with another prefix are deleted.
+    /// </summary>
+    internal const string BinaryCacheVersion = "v2";
+
     static string? s_driverTag;
     static string? s_angleStamp;
+    static string? s_cleanedCacheDirectory;
 
     public ShaderProgram(GL gl, string vertexSource, string fragmentSource)
         : this(gl, vertexSource, fragmentSource, null, null, null)
@@ -78,11 +85,12 @@ public sealed class ShaderProgram : IDisposable
         _boundProgram = s_boundPrograms.GetOrCreateValue(gl);
         DebugLabel = debugLabel;
 
-        string? cachePath = BinaryCachePath(vertexSource, fragmentSource);
-        if (cachePath != null && TryLoadBinary(cachePath, out uint cached))
+        string? cachePath = BinaryCachePath(gl, vertexSource, fragmentSource);
+        if (cachePath != null && TryLoadBinary(gl, cachePath, out uint cached))
         {
             Handle = cached;
             BindStandardUniformBlocks();
+            GlDebug.Label(_gl, ObjectIdentifier.Program, Handle, DebugLabel);
             return;
         }
 
@@ -120,9 +128,183 @@ public sealed class ShaderProgram : IDisposable
         _gl.DeleteShader(frag);
 
         BindStandardUniformBlocks();
+        GlDebug.Label(_gl, ObjectIdentifier.Program, Handle, DebugLabel);
 
         if (cachePath != null)
             TrySaveBinary(cachePath);
+    }
+
+    /// <summary>Wraps an already linked (or binary-loaded) program and runs the same post-link work as the public constructor.</summary>
+    private ShaderProgram(GL gl, uint linkedHandle, string? debugLabel, string? saveBinaryPath)
+    {
+        _gl = gl;
+        _boundProgram = s_boundPrograms.GetOrCreateValue(gl);
+        DebugLabel = debugLabel;
+        Handle = linkedHandle;
+
+        BindStandardUniformBlocks();
+        GlDebug.Label(_gl, ObjectIdentifier.Program, Handle, DebugLabel);
+
+        if (saveBinaryPath != null)
+            TrySaveBinary(saveBinaryPath);
+    }
+
+    /// <summary>
+    /// A program whose compile and link were issued without querying status, so a driver with
+    /// <c>KHR_parallel_shader_compile</c> can work on it in the background. Finish it on the GL thread.
+    /// </summary>
+    internal sealed class PendingProgram
+    {
+        readonly GL _gl;
+        readonly string? _label;
+        readonly string? _cachePath;
+        readonly ShaderSourceMap? _vertMap;
+        readonly ShaderSourceMap? _fragMap;
+        uint _program;
+        uint _vert;
+        uint _frag;
+        ShaderProgram? _completed;
+        bool _done;
+
+        internal PendingProgram(GL gl, ShaderProgram completed)
+        {
+            _gl = gl;
+            _completed = completed;
+            _label = completed.DebugLabel;
+        }
+
+        internal PendingProgram(GL gl, uint program, uint vert, uint frag, string? cachePath,
+            ShaderSourceMap? vertMap, ShaderSourceMap? fragMap, string? label)
+        {
+            _gl = gl;
+            _program = program;
+            _vert = vert;
+            _frag = frag;
+            _cachePath = cachePath;
+            _vertMap = vertMap;
+            _fragMap = fragMap;
+            _label = label;
+        }
+
+        /// <summary>
+        /// True once <see cref="Finish"/> will not block: always without parallel compile (the work then happens
+        /// in <see cref="Finish"/>), otherwise when <c>GL_COMPLETION_STATUS_KHR</c> reports the link finished.
+        /// </summary>
+        internal bool IsComplete(bool parallelCompile)
+        {
+            if (_done || _completed != null || !parallelCompile) return true;
+            try
+            {
+                _gl.GetProgram(_program, (ProgramPropertyARB)ShaderParallelCompile.CompletionStatus, out int complete);
+                return complete != 0;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        /// <summary>Query link status and build the <see cref="ShaderProgram"/>; throws with the same messages as the constructor.</summary>
+        internal ShaderProgram Finish()
+        {
+            if (_completed != null)
+            {
+                _done = true;
+                return _completed;
+            }
+            if (_done) throw new InvalidOperationException("Pending shader program was already finished or abandoned.");
+            _done = true;
+
+            string tag = string.IsNullOrEmpty(_label) ? "" : $" [{_label}]";
+            _gl.GetProgram(_program, ProgramPropertyARB.LinkStatus, out int status);
+            if (status == 0)
+            {
+                string message;
+                if (ShaderCompiled(_vert, ShaderType.VertexShader, _vertMap, tag, out message)
+                    && ShaderCompiled(_frag, ShaderType.FragmentShader, _fragMap, tag, out message))
+                    message = $"Shader link error{tag}: {_gl.GetProgramInfoLog(_program)}";
+                DeleteObjects();
+                throw new Exception(message);
+            }
+
+            _gl.DetachShader(_program, _vert);
+            _gl.DetachShader(_program, _frag);
+            _gl.DeleteShader(_vert);
+            _gl.DeleteShader(_frag);
+            _vert = 0;
+            _frag = 0;
+            uint handle = _program;
+            _program = 0;
+            _completed = new ShaderProgram(_gl, handle, _label, _cachePath);
+            return _completed;
+        }
+
+        /// <summary>Delete GL objects of an unfinished program (library disposal).</summary>
+        internal void Abandon()
+        {
+            if (_done) return;
+            _done = true;
+            if (_completed != null)
+            {
+                _completed.Dispose();
+                _completed = null;
+                return;
+            }
+            try { DeleteObjects(); } catch { }
+        }
+
+        bool ShaderCompiled(uint shader, ShaderType type, ShaderSourceMap? map, string tag, out string message)
+        {
+            _gl.GetShader(shader, ShaderParameterName.CompileStatus, out int ok);
+            if (ok != 0)
+            {
+                message = string.Empty;
+                return true;
+            }
+            string log = _gl.GetShaderInfoLog(shader);
+            if (map != null) log = map.FormatErrorLog(log);
+            message = $"Shader compile error ({type}){tag}: {log}";
+            return false;
+        }
+
+        void DeleteObjects()
+        {
+            if (_program != 0) _gl.DeleteProgram(_program);
+            if (_vert != 0) _gl.DeleteShader(_vert);
+            if (_frag != 0) _gl.DeleteShader(_frag);
+            _program = _vert = _frag = 0;
+        }
+    }
+
+    /// <summary>
+    /// Issue compile + link for a program without querying any status (first phase of prewarm).
+    /// A binary-cache hit completes immediately. Must run on the thread that owns <paramref name="gl"/>.
+    /// </summary>
+    internal static PendingProgram BeginCompile(
+        GL gl,
+        string vertexSource,
+        string fragmentSource,
+        ShaderSourceMap? vertexSourceMap,
+        ShaderSourceMap? fragmentSourceMap,
+        string? debugLabel)
+    {
+        string? cachePath = BinaryCachePath(gl, vertexSource, fragmentSource);
+        if (cachePath != null && TryLoadBinary(gl, cachePath, out uint cached))
+            return new PendingProgram(gl, new ShaderProgram(gl, cached, debugLabel, null));
+
+        uint vert = gl.CreateShader(ShaderType.VertexShader);
+        gl.ShaderSource(vert, vertexSource);
+        gl.CompileShader(vert);
+        uint frag = gl.CreateShader(ShaderType.FragmentShader);
+        gl.ShaderSource(frag, fragmentSource);
+        gl.CompileShader(frag);
+
+        uint program = gl.CreateProgram();
+        gl.AttachShader(program, vert);
+        gl.AttachShader(program, frag);
+        gl.LinkProgram(program);
+
+        return new PendingProgram(gl, program, vert, frag, cachePath, vertexSourceMap, fragmentSourceMap, debugLabel);
     }
 
     /// <summary>
@@ -154,9 +336,35 @@ public sealed class ShaderProgram : IDisposable
             _gl.UniformBlockBinding(Handle, boneIdx, GlobalUniforms.BoneBindingPoint);
             HasBoneUniformBlock = true;
         }
+
+        AssignDefaultShadowSamplerUnits();
     }
 
-    string? BinaryCachePath(string vertexSource, string fragmentSource)
+    static readonly string[] s_shadowSamplerNames = { "uShadowMap", "uShadowMapC1", "uShadowMapC2", "uShadowMapC3", "uLocalShadowAtlas" };
+    static readonly int[] s_shadowSamplerUnits = { 7, 8, 9, 10, 13 };
+
+    /// <summary>
+    /// Shadow samplers are <c>sampler2DShadow</c>; left at the default unit 0 they would share a unit with a
+    /// <c>sampler2D</c> and fail draw validation. Park them on the engine's shadow units until a pass binds them.
+    /// </summary>
+    void AssignDefaultShadowSamplerUnits()
+    {
+        int prev = -1;
+        for (int i = 0; i < s_shadowSamplerNames.Length; i++)
+        {
+            int loc = _gl.GetUniformLocation(Handle, s_shadowSamplerNames[i]);
+            if (loc < 0) continue;
+            if (prev < 0)
+            {
+                _gl.GetInteger(GetPName.CurrentProgram, out prev);
+                _gl.UseProgram(Handle);
+            }
+            _gl.Uniform1(loc, s_shadowSamplerUnits[i]);
+        }
+        if (prev >= 0) _gl.UseProgram((uint)prev);
+    }
+
+    static string? BinaryCachePath(GL gl, string vertexSource, string fragmentSource)
     {
         var dir = BinaryCacheDirectory;
         if (string.IsNullOrEmpty(dir)) return null;
@@ -166,14 +374,40 @@ public sealed class ShaderProgram : IDisposable
             // ANGLE report the same GL_VERSION / RENDERER, so the on-disk libGLESv2
             // stamp must be part of the key — otherwise a DLL swap reuses bad binaries
             // and DrawElements can AV (ExecutionEngineException).
-            s_driverTag ??= (_gl.GetStringS(StringName.Renderer) ?? "") + "|" + (_gl.GetStringS(StringName.Version) ?? "");
+            // The preprocessed sources already carry the variant #defines and platform preamble.
+            s_driverTag ??= (gl.GetStringS(StringName.Renderer) ?? "") + "|" + (gl.GetStringS(StringName.Version) ?? "");
             s_angleStamp ??= AngleModuleStamp();
+            DeleteStaleBinaries(dir);
             var bytes = System.Text.Encoding.UTF8.GetBytes(
-                s_driverTag + "\0" + s_angleStamp + "\0" + vertexSource + "\0" + fragmentSource);
+                BinaryCacheVersion + "\0" + s_driverTag + "\0" + s_angleStamp + "\0" + vertexSource + "\0" + fragmentSource);
             var hash = System.Security.Cryptography.SHA256.HashData(bytes);
-            return Path.Combine(dir, Convert.ToHexString(hash, 0, 16) + ".glbin");
+            return Path.Combine(dir, BinaryCacheVersion + "_" + Convert.ToHexString(hash, 0, 16) + ".glbin");
         }
         catch { return null; }
+    }
+
+    /// <summary>Once per folder and process, delete binaries written under another <see cref="BinaryCacheVersion"/>.</summary>
+    static void DeleteStaleBinaries(string dir)
+    {
+        if (string.Equals(s_cleanedCacheDirectory, dir, StringComparison.OrdinalIgnoreCase)) return;
+        s_cleanedCacheDirectory = dir;
+        try
+        {
+            if (!System.IO.Directory.Exists(dir)) return;
+            string prefix = BinaryCacheVersion + "_";
+            foreach (var file in System.IO.Directory.EnumerateFiles(dir, "*.glbin*"))
+            {
+                string name = Path.GetFileName(file);
+                bool binary = name.EndsWith(".glbin", StringComparison.OrdinalIgnoreCase)
+                    || name.EndsWith(".glbin.tmp", StringComparison.OrdinalIgnoreCase);
+                if (!binary || name.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                try { System.IO.File.Delete(file); } catch { }
+            }
+        }
+        catch
+        {
+            // Stale files only cost disk space.
+        }
     }
 
     static string AngleModuleStamp()
@@ -200,7 +434,7 @@ public sealed class ShaderProgram : IDisposable
         return "unknown";
     }
 
-    unsafe bool TryLoadBinary(string path, out uint program)
+    static unsafe bool TryLoadBinary(GL gl, string path, out uint program)
     {
         program = 0;
         try
@@ -210,14 +444,14 @@ public sealed class ShaderProgram : IDisposable
             if (data.Length <= 4) return false;
             var format = (GLEnum)BitConverter.ToUInt32(data, 0);
 
-            while (_gl.GetError() != GLEnum.NoError) { }
-            uint p = _gl.CreateProgram();
+            while (gl.GetError() != GLEnum.NoError) { }
+            uint p = gl.CreateProgram();
             fixed (byte* ptr = &data[4])
-                _gl.ProgramBinary(p, format, ptr, (uint)(data.Length - 4));
-            _gl.GetProgram(p, ProgramPropertyARB.LinkStatus, out int status);
-            if (status == 0 || _gl.GetError() != GLEnum.NoError)
+                gl.ProgramBinary(p, format, ptr, (uint)(data.Length - 4));
+            gl.GetProgram(p, ProgramPropertyARB.LinkStatus, out int status);
+            if (status == 0 || gl.GetError() != GLEnum.NoError)
             {
-                _gl.DeleteProgram(p);
+                gl.DeleteProgram(p);
                 try { System.IO.File.Delete(path); } catch { }
                 return false;
             }

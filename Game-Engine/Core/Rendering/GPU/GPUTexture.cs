@@ -149,7 +149,7 @@ public sealed class GPUTexture : IDisposable
     /// RGBA upload without mipmaps. Required for alpha-tested grass cards — mip
     /// chains average alpha toward zero and the whole blade discards.
     /// </summary>
-    public unsafe void UploadLinearClampNoMip(Texture2D tex)
+    public unsafe void UploadLinearClampNoMip(Texture2D tex, bool srgb = false)
     {
         if (tex == null || tex.Rgba == null) return;
 
@@ -159,13 +159,22 @@ public sealed class GPUTexture : IDisposable
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
         _gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
+        if (srgb)
+            for (int i = 0; i < 16 && _gl.GetError() != GLEnum.NoError; i++) { }
 
         fixed (byte* ptr = tex.Rgba)
         {
             _gl.TexImage2D(TextureTarget.Texture2D, 0,
-                InternalFormat.Rgba8,
+                srgb ? InternalFormat.Srgb8Alpha8 : InternalFormat.Rgba8,
                 (uint)Width, (uint)Height, 0,
                 PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+            if (srgb && _gl.GetError() != GLEnum.NoError)
+            {
+                _gl.TexImage2D(TextureTarget.Texture2D, 0,
+                    InternalFormat.Rgba8,
+                    (uint)Width, (uint)Height, 0,
+                    PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+            }
         }
 
         _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter,
@@ -184,12 +193,30 @@ public sealed class GPUTexture : IDisposable
     /// <paramref name="stripSidecar"/> is true when DDS mip sizes do not match BCn layout — safe to delete sidecar and re-encode.
     /// </summary>
     public unsafe bool TryUploadCompressedFromDds(DdsFile dds, CompressionFormat bcFormat, out bool stripSidecar,
-        TextureImportSettings? import = null)
+        TextureImportSettings? import = null, int skipLevels = 0)
     {
         stripSidecar = false;
         if (dds.Faces.Count == 0 || dds.Faces[0].MipMaps.Length == 0) return false;
         var face = dds.Faces[0];
         var mips = face.MipMaps;
+        if (skipLevels > 0 && import is not { Mipmaps: false })
+        {
+            for (int level = 0; level < mips.Length; level++)
+            {
+                if (mips[level].Data.Length != TextureBcCompression.ExpectedCompressedMipSize((int)mips[level].Width, (int)mips[level].Height, bcFormat))
+                {
+                    stripSidecar = true;
+                    return false;
+                }
+            }
+            var glSkip = TextureBcCompression.ToGlInternalFormat(bcFormat);
+            if ((uint)glSkip == 0) return false;
+            if (import is { Srgb: true } && import.Type != TextureImportType.NormalMap)
+                glSkip = (InternalFormat)TextureImportSettings.ToSrgbCompressedFormat((int)glSkip);
+            var levels = new List<byte[]>(mips.Length);
+            foreach (var m in mips) levels.Add(m.Data);
+            return TryUploadCompressedLevels((int)glSkip, levels, (int)mips[0].Width, (int)mips[0].Height, import, skipLevels);
+        }
         var mip0 = mips[0];
 
         var glFmt = TextureBcCompression.ToGlInternalFormat(bcFormat);
@@ -257,6 +284,53 @@ public sealed class GPUTexture : IDisposable
         _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT,
             (int)TextureWrapMode.Repeat);
         _gl.BindTexture(TextureTarget.Texture2D, 0);
+        return true;
+    }
+
+    /// <summary>
+    /// Upload a pre-built compressed mip chain (KTX2 ETC2/EAC/ASTC levels, or BCn) with
+    /// <paramref name="glInternalFormat"/> already resolved, sRGB variant included. <paramref name="levels"/>[0] is
+    /// <paramref name="width"/>×<paramref name="height"/>; <paramref name="skipLevels"/> drops that many top mips
+    /// (texture quality limit), always keeping at least one. Returns false on a GL error so the caller can fall back.
+    /// </summary>
+    public unsafe bool TryUploadCompressedLevels(int glInternalFormat, IReadOnlyList<byte[]> levels, int width, int height,
+        TextureImportSettings? import = null, int skipLevels = 0)
+    {
+        if (glInternalFormat == 0 || levels == null || levels.Count == 0) return false;
+        int first = Math.Clamp(skipLevels, 0, levels.Count - 1);
+        int available = levels.Count - first;
+        int uploadLevels = import is { Mipmaps: false } ? 1 : available;
+
+        _gl.BindTexture(TextureTarget.Texture2D, Handle);
+        while (_gl.GetError() != GLEnum.NoError) { }
+
+        long bytes = 0;
+        for (int i = 0; i < uploadLevels; i++)
+        {
+            int src = first + i;
+            uint w = (uint)Math.Max(1, width >> src), h = (uint)Math.Max(1, height >> src);
+            var data = levels[src];
+            fixed (byte* p = data)
+            {
+                _gl.CompressedTexImage2D(TextureTarget.Texture2D, i, (InternalFormat)glInternalFormat,
+                    w, h, 0, (uint)data.Length, p);
+            }
+            if (_gl.GetError() != GLEnum.NoError)
+            {
+                Debug.WriteLine($"[GPUTexture] glCompressedTexImage2D failed level={src} internal=0x{glInternalFormat:X} {w}x{h}");
+                _gl.BindTexture(TextureTarget.Texture2D, 0);
+                return false;
+            }
+            bytes += data.Length;
+        }
+
+        Width = Math.Max(1, width >> first);
+        Height = Math.Max(1, height >> first);
+        GpuMemoryStats.SetTexture(this, bytes);
+        var settings = import ?? TextureImportSettings.Default;
+        ApplySamplerParams(TextureImportSettings.ToGl(settings, hasMipChain: uploadLevels > 1), uploadLevels);
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
+        ImportSettings = import?.Clone();
         return true;
     }
 
@@ -633,6 +707,38 @@ public sealed class GPUTexture : IDisposable
         _gl.BindTexture(Target, Handle);
     }
 
+    /// <summary>
+    /// Generic clamp-to-edge render target (velocity RG16F, Hi-Z R32F/R16F, GTAO RG8...). With
+    /// <paramref name="mipLevels"/> &gt; 1 every level is allocated so FBOs can render into each mip.
+    /// </summary>
+    public unsafe void CreateRenderTarget(int width, int height, InternalFormat internalFormat, PixelFormat format,
+        PixelType type, int bytesPerPixel, bool linearFilter, int mipLevels = 1)
+    {
+        Width = width;
+        Height = height;
+        mipLevels = Math.Max(1, mipLevels);
+        TrackMemory(bytesPerPixel, mipmapped: mipLevels > 1);
+        _gl.BindTexture(TextureTarget.Texture2D, Handle);
+        int w = width, h = height;
+        for (int level = 0; level < mipLevels; level++)
+        {
+            _gl.TexImage2D(TextureTarget.Texture2D, level, internalFormat, (uint)w, (uint)h, 0, format, type, null);
+            w = Math.Max(1, w / 2);
+            h = Math.Max(1, h / 2);
+        }
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureBaseLevel, 0);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMaxLevel, mipLevels - 1);
+        var min = mipLevels > 1
+            ? (linearFilter ? TextureMinFilter.LinearMipmapLinear : TextureMinFilter.NearestMipmapNearest)
+            : (linearFilter ? TextureMinFilter.Linear : TextureMinFilter.Nearest);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)min);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter,
+            (int)(linearFilter ? TextureMagFilter.Linear : TextureMagFilter.Nearest));
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
+    }
+
     /// <summary>Normalized R8 atlases (tile meta / light indices), GLES-friendly.</summary>
     public unsafe void CreateR8UNorm(int width, int height)
     {
@@ -895,6 +1001,89 @@ public sealed class GPUTexture : IDisposable
     {
         _gl.ActiveTexture(unit);
         _gl.BindTexture(TextureTarget.TextureCubeMap, Handle);
+    }
+
+    /// <summary>Internal format chosen by the last <see cref="UploadHdrRgb"/> (RGBA16F, or RGB9E5 fallback).</summary>
+    public InternalFormat HdrFormat { get; private set; }
+
+    /// <summary>
+    /// Upload linear float RGB (3 floats per pixel, row 0 = top) as a filterable HDR 2D texture: RGBA16F from
+    /// half-float data (core in GL 3.3 / GLES 3.0, no float-texture extension needed), falling back to shared-exponent
+    /// RGB9E5 if the driver rejects it. Linear filtering, no mipmaps; wrap S repeats (panoramas), T clamps.
+    /// </summary>
+    public unsafe void UploadHdrRgb(ReadOnlySpan<float> rgb, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || rgb.Length < width * height * 3) return;
+        Width = width;
+        Height = height;
+        Target = TextureTarget.Texture2D;
+        int n = width * height;
+
+        while (_gl.GetError() != GLEnum.NoError) { }
+        _gl.BindTexture(TextureTarget.Texture2D, Handle);
+        _gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
+
+        var half = new System.Half[n * 4];
+        for (int i = 0; i < n; i++)
+        {
+            half[i * 4] = (System.Half)SanitizeHdr(rgb[i * 3]);
+            half[i * 4 + 1] = (System.Half)SanitizeHdr(rgb[i * 3 + 1]);
+            half[i * 4 + 2] = (System.Half)SanitizeHdr(rgb[i * 3 + 2]);
+            half[i * 4 + 3] = (System.Half)1f;
+        }
+        fixed (System.Half* p = half)
+        {
+            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba16f, (uint)width, (uint)height, 0,
+                PixelFormat.Rgba, PixelType.HalfFloat, p);
+        }
+        HdrFormat = InternalFormat.Rgba16f;
+        int bpp = 8;
+
+        if (_gl.GetError() != GLEnum.NoError)
+        {
+            var packed = new uint[n];
+            for (int i = 0; i < n; i++)
+                packed[i] = PackRgb9E5(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]);
+            fixed (uint* p = packed)
+            {
+                _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgb9E5, (uint)width, (uint)height, 0,
+                    PixelFormat.Rgb, (PixelType)0x8C3E /* GL_UNSIGNED_INT_5_9_9_9_REV */, p);
+            }
+            HdrFormat = InternalFormat.Rgb9E5;
+            bpp = 4;
+        }
+
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.Repeat);
+        _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+        _gl.BindTexture(TextureTarget.Texture2D, 0);
+        TrackMemory(bpp, mipmapped: false);
+    }
+
+    static float SanitizeHdr(float v) => float.IsFinite(v) ? Math.Clamp(v, 0f, 65000f) : 0f;
+
+    /// <summary>Pack linear RGB into GL_RGB9_E5 (EXT_texture_shared_exponent reference encoding).</summary>
+    public static uint PackRgb9E5(float r, float g, float b)
+    {
+        const int N = 9, B = 15, EMax = 31;
+        const float SharedMax = 65408f; // (2^N - 1) / 2^N * 2^(EMax - B)
+        r = Math.Clamp(SanitizeHdr(r), 0f, SharedMax);
+        g = Math.Clamp(SanitizeHdr(g), 0f, SharedMax);
+        b = Math.Clamp(SanitizeHdr(b), 0f, SharedMax);
+        float maxc = MathF.Max(r, MathF.Max(g, b));
+        int expShared = Math.Max(-B - 1, maxc > 0f ? (int)MathF.Floor(MathF.Log2(maxc)) : -B - 1) + 1 + B;
+        float denom = MathF.Pow(2f, expShared - B - N);
+        int maxm = (int)MathF.Floor(maxc / denom + 0.5f);
+        if (maxm == (1 << N))
+        {
+            denom *= 2f;
+            expShared++;
+        }
+        uint rm = (uint)Math.Clamp((int)MathF.Floor(r / denom + 0.5f), 0, 511);
+        uint gm = (uint)Math.Clamp((int)MathF.Floor(g / denom + 0.5f), 0, 511);
+        uint bm = (uint)Math.Clamp((int)MathF.Floor(b / denom + 0.5f), 0, 511);
+        return rm | (gm << 9) | (bm << 18) | ((uint)Math.Clamp(expShared, 0, EMax) << 27);
     }
 
     public void Dispose()

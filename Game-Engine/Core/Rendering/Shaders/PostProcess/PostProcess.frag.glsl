@@ -3,6 +3,8 @@
 in vec2 vUV;
 
 #include "Common/FrameGlobals.glsl"
+#include "Common/ColorSpace.glsl"
+#include "Common/ToneMapping.glsl"
 
 uniform sampler2D uScene;       // unit 0
 uniform sampler2D uDepthTex;    // unit 1
@@ -42,16 +44,26 @@ uniform float uBrightness;
 uniform float uContrast;
 uniform float uSaturation;
 uniform float uExposure;
-uniform int   uToneMap;        // 0=None, 1=Reinhard, 2=ACES
-uniform int   uToneMapCompare; // 1=3-way split: Left=None, Mid=Reinhard, Right=ACES
+uniform int   uToneMap;        // ToneMapping enum: 0=None, 1=Reinhard, 2=ACES, 3=Neutral, 4=AgX
+uniform int   uToneMapCompare; // 1=5-way split: None | Reinhard | ACES | Neutral | AgX
+uniform int   uToneMapLinear;  // 1 = Linear project: fitted ACES, AgX linearized for the sRGB encode
+
+// Baked grading LUT (ColorGradingLut): replaces GradeColor and the sRGB encode when uGradingLut != 0.
+uniform int       uGradingLut;
+uniform sampler3D uGradingLutTex;    // unit 4
+uniform vec4      uGradingLutParams; // x = shaper bias, y = min log2, z = 1 / (max log2 - min log2), w = LUT size
+
+// Output dither (Linear only): triangular noise of +-1 LSB of the 8-bit target, before the clamp.
+uniform int   uDither;
 
 // Vignette
 uniform int   uVignetteEnabled;
 uniform float uVignetteIntensity;
 uniform float uVignetteSmoothness;
 
-// FXAA
-uniform int   uFXAAEnabled;
+// Linear color space: encode to sRGB right after tone mapping, so grading, vignette and
+// underwater work in display space as they do in Gamma. FXAA runs as a separate pass (Fxaa.frag).
+uniform int   uEncodeSrgb;
 
 // Underwater
 uniform int   uUnderwaterEnabled;
@@ -64,37 +76,19 @@ uniform float uUnderwaterDepth;    // how far below the surface (0 = at surface)
 
 out vec4 FragColor;
 
-vec3 ACESFilm(vec3 x)
-{
-    x *= 0.6;
-    float a = 2.51;
-    float b = 0.03;
-    float c = 2.43;
-    float d = 0.59;
-    float e = 0.14;
-    return clamp((x*(a*x+b))/(x*(c*x+d)+e), 0.0, 1.0);
-}
-
-vec3 ReinhardTonemap(vec3 color)
-{
-    return color / (color + vec3(1.0));
-}
+const float kToneMapComparePanes = 5.0;
 
 vec3 ApplyToneMap(vec3 color)
 {
     if (uToneMapCompare != 0)
     {
-        if (vUV.x < (1.0 / 3.0))
+        int pane = int(clamp(floor(vUV.x * kToneMapComparePanes), 0.0, kToneMapComparePanes - 1.0));
+        if (pane == 0)
             return clamp(color, 0.0, 1.0);
-        else if (vUV.x < (2.0 / 3.0))
-            return ReinhardTonemap(color);
-        else
-            return ACESFilm(color);
+        return ToneMapById(pane, color, uToneMapLinear);
     }
 
-    if (uToneMap == 1) return ReinhardTonemap(color);
-    if (uToneMap == 2) return ACESFilm(color);
-    return color;
+    return ToneMapById(uToneMap, color, uToneMapLinear);
 }
 
 float AutoExposureScale()
@@ -108,6 +102,7 @@ vec3 GradeColor(vec3 color)
 {
     color = max(color, vec3(0.0)) * (vec3(1.0) + uColorFilterAdj) * (uExposure * AutoExposureScale());
     color = ApplyToneMap(color);
+    if (uEncodeSrgb != 0) color = LinearToSrgb(color);
     color += vec3(uBrightness);
     color = ((color - 0.5) * uContrast) + 0.5;
     float gray = dot(color, vec3(0.299, 0.587, 0.114));
@@ -121,50 +116,49 @@ vec3 GradeColor(vec3 color)
     return color;
 }
 
+// Exposure, then the baked LUT (grading + tone map + display encode) through a log2 shaper.
+vec3 SampleGradingLut(vec3 color)
+{
+    color = max(color, vec3(0.0)) * (uExposure * AutoExposureScale());
+    vec3 t = clamp((log2(color + uGradingLutParams.x) - uGradingLutParams.y) * uGradingLutParams.z, 0.0, 1.0);
+    float size = uGradingLutParams.w;
+    vec3 uvw = (t * (size - 1.0) + 0.5) / size;
+    return texture(uGradingLutTex, uvw).rgb;
+}
+
+// HDR scene color -> display-encoded color (grading/tone mapping when enabled).
+vec3 GradeAndEncode(vec3 color)
+{
+    if (uGradingLut != 0)
+        return SampleGradingLut(color);
+    if (uColorGradingEnabled != 0)
+        return GradeColor(color);
+    if (uEncodeSrgb != 0)
+        return LinearToSrgb(color);
+    return color;
+}
+
+float InterleavedGradientNoise(vec2 p)
+{
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+float HashNoise(vec2 p)
+{
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+// Triangular-PDF noise in [-1, 1] (sum of two uniform hashes).
+float DitherNoise(vec2 fragCoord)
+{
+    return InterleavedGradientNoise(fragCoord) + HashNoise(fragCoord) - 1.0;
+}
+
 void main()
 {
     vec3 color = texture(uScene, vUV).rgb;
-
-    // FXAA (simplified)
-    if (uFXAAEnabled != 0)
-    {
-        vec3 rgbNW = texture(uScene, vUV + vec2(-1.0, -1.0) * uTexelSize).rgb;
-        vec3 rgbNE = texture(uScene, vUV + vec2( 1.0, -1.0) * uTexelSize).rgb;
-        vec3 rgbSW = texture(uScene, vUV + vec2(-1.0,  1.0) * uTexelSize).rgb;
-        vec3 rgbSE = texture(uScene, vUV + vec2( 1.0,  1.0) * uTexelSize).rgb;
-
-        vec3 luma = vec3(0.299, 0.587, 0.114);
-        float lumaNW = dot(rgbNW, luma);
-        float lumaNE = dot(rgbNE, luma);
-        float lumaSW = dot(rgbSW, luma);
-        float lumaSE = dot(rgbSE, luma);
-        float lumaM  = dot(color, luma);
-
-        float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
-        float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
-        float lumaRange = lumaMax - lumaMin;
-
-        if (lumaRange > max(0.0312, lumaMax * 0.0625))
-        {
-            vec2 dir;
-            dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
-            dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
-
-            float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.25 * 0.25, 1.0/128.0);
-            float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
-            dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * uTexelSize;
-
-            vec3 rgbA = 0.5 * (
-                texture(uScene, vUV + dir * (1.0/3.0 - 0.5)).rgb +
-                texture(uScene, vUV + dir * (2.0/3.0 - 0.5)).rgb);
-            vec3 rgbB = rgbA * 0.5 + 0.25 * (
-                texture(uScene, vUV + dir * -0.5).rgb +
-                texture(uScene, vUV + dir *  0.5).rgb);
-
-            float lumaB = dot(rgbB, luma);
-            color = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
-        }
-    }
 
     // Bloom (before tone mapping): mip-chain texture, or legacy bright-pass + 9-tap gather
     if (uBloomEnabled != 0 && uBloomMode != 0)
@@ -230,9 +224,8 @@ void main()
         }
     }
 
-    // Exposure + Single-Pass Tone Mapping (HDR -> LDR) + Display-Space Color Grading
-    if (uColorGradingEnabled != 0)
-        color = GradeColor(color);
+    // Exposure + Single-Pass Tone Mapping (HDR -> LDR) + Color Grading (display-space or baked LUT)
+    color = GradeAndEncode(color);
 
     // Vignette
     if (uVignetteEnabled != 0)
@@ -253,8 +246,7 @@ void main()
         color = texture(uScene, distortedUV).rgb;
 
         // Re-apply exposure, tone mapping, and color grading on distorted sample
-        if (uColorGradingEnabled != 0)
-            color = GradeColor(color);
+        color = GradeAndEncode(color);
 
         // Underwater fog (depth-based tinting — stronger further below surface)
         float depthFactor = clamp(uUnderwaterDepth * uUnderwaterFogDensity, 0.0, 0.85);
@@ -298,15 +290,21 @@ void main()
         color *= 1.0 - uwVig * 0.4;
     }
 
+    // Break up 8-bit banding in smooth gradients (display-encoded value, before quantization).
+    if (uDither != 0)
+        color += vec3(DitherNoise(gl_FragCoord.xy) * (1.0 / 255.0));
+
     color = clamp(color, 0.0, 1.0);
     // A NaN from an earlier pass (D3D pow/normalize) would survive clamp and present black.
     color *= step(color, color);
 
-    // 1px dark vertical dividers at x = 1/3 and x = 2/3 in ToneMapCompare mode
+    // 1px dark vertical dividers between the ToneMapCompare panes
     if (uToneMapCompare != 0)
     {
         float halfPx = max(uTexelSize.x * 0.55, 0.0005);
-        if (abs(vUV.x - (1.0 / 3.0)) < halfPx || abs(vUV.x - (2.0 / 3.0)) < halfPx)
+        float panePos = vUV.x * kToneMapComparePanes;
+        float edgeDist = abs(panePos - floor(panePos + 0.5)) / kToneMapComparePanes;
+        if (edgeDist < halfPx && vUV.x > halfPx && vUV.x < 1.0 - halfPx)
             color = vec3(0.05);
     }
 

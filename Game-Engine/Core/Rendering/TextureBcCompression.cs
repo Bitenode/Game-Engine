@@ -18,8 +18,10 @@ public static class TextureBcCompression
     public static bool ShouldCompressMaterialSlot(MaterialTexture slot, Texture2D tex)
     {
         if (!slot.CompressTextures) return false;
-        if (tex.Width <= 512 && tex.Height <= 512) return false;
-        return true;
+        if (tex.Width > TextureImportSettings.SmallTextureEdge || tex.Height > TextureImportSettings.SmallTextureEdge) return true;
+        var path = tex.SourcePath;
+        if (string.IsNullOrEmpty(path)) path = ResolveAbsoluteImagePath(slot.SourcePath);
+        return TextureImportSettings.PassesCompressionSizeRule(tex.Width, tex.Height, TextureImportSettings.Resolve(path));
     }
 
     public static CompressionFormat ChooseFormat(MaterialTexture.TexUsage usage, bool hasAlpha, bool bptc)
@@ -27,9 +29,10 @@ public static class TextureBcCompression
         return usage switch
         {
             MaterialTexture.TexUsage.Normal => CompressionFormat.Bc5,
+            // Single-channel maps (shaders read .r): BC4 keeps 8-bit-class precision where BC1 quantizes to 5:6:5.
             MaterialTexture.TexUsage.Metallic or MaterialTexture.TexUsage.Roughness
-                or MaterialTexture.TexUsage.Specular or MaterialTexture.TexUsage.AmbientOcclusion
-                or MaterialTexture.TexUsage.Opacity => CompressionFormat.Bc1,
+                or MaterialTexture.TexUsage.Specular or MaterialTexture.TexUsage.AmbientOcclusion => CompressionFormat.Bc4,
+            MaterialTexture.TexUsage.Opacity => CompressionFormat.Bc1,
             _ => bptc
                 ? CompressionFormat.Bc7
                 : (hasAlpha ? CompressionFormat.Bc3 : CompressionFormat.Bc1)
@@ -68,12 +71,13 @@ public static class TextureBcCompression
                     return true;
             }
 
-            if (!ignoreRuntimeCaps && !GpuCompressionCaps.S3tc && format is CompressionFormat.Bc1 or CompressionFormat.Bc1WithAlpha or CompressionFormat.Bc3 or CompressionFormat.Bc4 or CompressionFormat.Bc5)
+            if (!ignoreRuntimeCaps && format is CompressionFormat.Bc1 or CompressionFormat.Bc1WithAlpha or CompressionFormat.Bc3
+                    or CompressionFormat.Bc4 or CompressionFormat.Bc5
+                && !IsFormatUploadSupported(format))
                 return false;
+            // Offline bakes (ignoreRuntimeCaps) target another device, so an explicit BC7 request is kept.
             var encFormat = format;
             if (!ignoreRuntimeCaps && encFormat == CompressionFormat.Bc7 && !GpuCompressionCaps.Bptc)
-                encFormat = HasMeaningfulAlpha(rgba, width, height) ? CompressionFormat.Bc3 : CompressionFormat.Bc1;
-            if (ignoreRuntimeCaps && encFormat == CompressionFormat.Bc7)
                 encFormat = HasMeaningfulAlpha(rgba, width, height) ? CompressionFormat.Bc3 : CompressionFormat.Bc1;
 
             var enc = new BCnEncoder.Encoder.BcEncoder(encFormat);
@@ -159,7 +163,10 @@ public static class TextureBcCompression
     public static bool IsFormatUploadSupported(CompressionFormat fmt) => fmt switch
     {
         CompressionFormat.Bc1 or CompressionFormat.Bc1WithAlpha or CompressionFormat.Bc2 or CompressionFormat.Bc3
-            or CompressionFormat.Bc4 or CompressionFormat.Bc5 => GpuCompressionCaps.S3tc,
+            => GpuCompressionCaps.S3tc,
+        // RGTC is core in desktop GL 3.0. S3TC still enables it so drivers that only advertise S3TC keep trying;
+        // a rejected upload falls back to RGBA.
+        CompressionFormat.Bc4 or CompressionFormat.Bc5 => GpuCompressionCaps.Rgtc || GpuCompressionCaps.S3tc,
         CompressionFormat.Bc7 => GpuCompressionCaps.Bptc,
         _ => false
     };

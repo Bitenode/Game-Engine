@@ -71,6 +71,177 @@ public static class GameRenderPipeline
     }
 
     /// <summary>
+    /// Shared play-view TAA setup. Outputs the unjittered view-projection (store it as next frame's
+    /// <paramref name="prevViewProjNoJitter"/>), its inverse and the previous one for the resolve, so a
+    /// static camera reprojects onto the same history pixel. When <paramref name="useTaa"/> is set,
+    /// <paramref name="proj"/> then receives this frame's Halton sub-pixel jitter.
+    /// </summary>
+    public static void PrepareTemporalAA(bool useTaa, ref int frameCounter, bool resetHistory,
+        in SN.Matrix4x4 prevViewProjNoJitter, in SN.Matrix4x4 view, ref SN.Matrix4x4 proj, int W, int H,
+        out SN.Matrix4x4 viewProjNoJitter, out SN.Matrix4x4 invVpCurr, out SN.Matrix4x4 prevVp,
+        Temporal.TemporalState? temporal = null)
+    {
+        viewProjNoJitter = view * proj;
+        SN.Matrix4x4.Invert(viewProjNoJitter, out invVpCurr);
+        prevVp = resetHistory ? viewProjNoJitter : prevViewProjNoJitter;
+        if (!useTaa)
+        {
+            temporal?.Record(false, frameCounter, SN.Vector2.Zero, in viewProjNoJitter, in prevVp, resetHistory, in view, in proj);
+            return;
+        }
+
+        frameCounter++;
+        var jitter = Temporal.TemporalMath.JitterNdc(frameCounter, W, H);
+        var projNoJitter = proj;
+        ApplyClipJitter(ref proj, jitter.X, jitter.Y);
+        temporal?.Record(true, frameCounter, jitter, in viewProjNoJitter, in prevVp, resetHistory, in view, in projNoJitter);
+    }
+
+    /// <summary>Clears G-buffer RT3 to the "unknown motion" sentinel (sky and undrawn pixels reproject from depth).</summary>
+    static unsafe void ClearVelocityToUnknown(GL g)
+    {
+        float* v = stackalloc float[4] { Temporal.TemporalMath.InvalidVelocity + 1f, 0f, 0f, 1f };
+        g.ClearBuffer(BufferKind.Color, 3, v);
+    }
+
+    /// <summary>
+    /// Whether TAA runs this frame. Legacy keeps the old rule (deferred, off planets); MotionVectors also allows
+    /// the forward path and planets when the quality tier enables them.
+    /// </summary>
+    public static bool TemporalAAActive(PostProcessSettings? post, bool deferred, bool onPlanet)
+    {
+        if (post?.TAAEnabled != true) return false;
+        var q = ProjectQualitySettings.Current;
+        if (q.TemporalAA != TaaMode.MotionVectors) return deferred && !onPlanet;
+        if (!deferred && !q.TaaForwardPath) return false;
+        return !onPlanet || q.TaaOnPlanets;
+    }
+
+    /// <summary>
+    /// Dynamic resolution scale for this frame (1 when off). Feeds the summed GPU pass timers of the last measured
+    /// frame, or <paramref name="cpuFrameMs"/> when the context has no timer queries.
+    /// </summary>
+    public static float UpdateDynamicResolution(ViewRenderResources res, double cpuFrameMs)
+    {
+        var q = ProjectQualitySettings.Current;
+        float ms = 0f;
+        if (q.DynamicResolution)
+        {
+            var t = res.GpuTimers;
+            if (t != null && t.IsWorking)
+            {
+                for (var p = (GpuPass)0; p < GpuPass.Count; p++) ms += (float)t.GetMs(p);
+            }
+            else
+            {
+                ms = (float)cpuFrameMs;
+            }
+        }
+        return res.DynamicRes.Update(ms, q.DynamicResolutionBudgetMs(), q.DynamicResolutionMinScale,
+            q.DynamicResolutionMaxScale, q.DynamicResolution);
+    }
+
+    /// <summary>
+    /// Offsets NDC x/y by (<paramref name="jx"/>, <paramref name="jy"/>) for row-vector
+    /// (<c>v * M</c>) projections: clip.xy += jitter * clip.w.
+    /// </summary>
+    public static void ApplyClipJitter(ref SN.Matrix4x4 proj, float jx, float jy)
+    {
+        proj.M11 += jx * proj.M14; proj.M21 += jx * proj.M24; proj.M31 += jx * proj.M34; proj.M41 += jx * proj.M44;
+        proj.M12 += jy * proj.M14; proj.M22 += jy * proj.M24; proj.M32 += jy * proj.M34; proj.M42 += jy * proj.M44;
+    }
+
+    /// <summary>
+    /// Play views: draws world particles (depth-tested against the scene) and weather precipitation into
+    /// the framebuffer that owns <paramref name="finalSceneTex"/>, so they go through post (tone map, fog,
+    /// bloom, sRGB encode) with the rest of the frame. Returns false when that framebuffer is unknown and
+    /// the caller should draw particles after presenting instead.
+    /// </summary>
+    public static bool RenderParticlesIntoScene(GL g, ViewRenderResources res, GPUFramebuffer? sceneFbo,
+        GPUTexture finalSceneTex, GPUTexture? sceneDepthTex, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, int W, int H)
+    {
+        if (res.Particle == null || res.Cache == null) return true;
+
+        static bool Owns(GPUFramebuffer? fbo, GPUTexture tex, int w, int h)
+            => fbo?.ColorTexture != null && fbo.ColorTexture == tex && fbo.Width == w && fbo.Height == h;
+
+        GPUFramebuffer? target =
+            Owns(sceneFbo, finalSceneTex, W, H) ? sceneFbo
+            : Owns(res.SsrFbo, finalSceneTex, W, H) ? res.SsrFbo
+            : Owns(res.VolFogFbo, finalSceneTex, W, H) ? res.VolFogFbo
+            : Owns(res.TaaTempFbo, finalSceneTex, W, H) ? res.TaaTempFbo
+            : null;
+        if (target == null) return false;
+
+        using var dbg = GlDebug.Group(g, "Particles");
+        target.Bind();
+        // The scene FBO's own depth attachment already holds scene depth; sampling it while it is
+        // attached would be a feedback loop (ANGLE rejects it), so use the hardware depth test there.
+        bool ownDepth = target == sceneFbo || sceneDepthTex == null || target.DepthTexture == sceneDepthTex;
+        SceneRenderer.ScanParticleFeatures(out bool anySoft, out bool anyHalfRes);
+
+        // Soft particles and the half-resolution pass read scene depth as a texture: the separate depth
+        // texture, or a blit copy of the target's own depth attachment.
+        GPUTexture? depthTex = ownDepth ? null : sceneDepthTex;
+        bool targetHoldsSceneDepth = target == sceneFbo || (sceneDepthTex != null && target.DepthTexture == sceneDepthTex);
+        if (depthTex == null && targetHoldsSceneDepth && (anySoft || anyHalfRes))
+        {
+            res.EffectTargets ??= new SceneEffectTargets(g);
+            res.EffectTargets.CopyFrom(target, color: false, depth: true, out _, out depthTex);
+        }
+
+        ShaderProgram? composite = anyHalfRes && depthTex != null && res.FsQuad != null
+            ? res.Shaders?.GetBuiltin(ShaderSources.Paths.FullscreenVert, SceneEffectTargets.ParticleCompositeFrag, throwOnInitialError: false)
+            : null;
+
+        if (ownDepth) g.Enable(EnableCap.DepthTest);
+        SceneRenderer.RenderParticles(g, res.Particle, res.Cache, in view, in proj, W, H,
+            overlayPass: false, skipWeather: true, sceneDepth: ownDepth ? null : sceneDepthTex,
+            softDepth: ownDepth ? depthTex : null,
+            resolution: composite != null ? ParticleResolutionFilter.FullResolution : ParticleResolutionFilter.All);
+        if (composite != null)
+            RenderHalfResolutionParticles(g, res, target, composite, depthTex!, in view, in proj, W, H);
+        SceneRenderer.RenderParticles(g, res.Particle, res.Cache, in view, in proj, W, H,
+            overlayPass: true, weatherOnly: true);
+        return true;
+    }
+
+    /// <summary>
+    /// Draws <see cref="ParticleEmitter.HalfResolution"/> emitters into a half-size buffer (depth-tested in the
+    /// shader against full-resolution <paramref name="sceneDepth"/>) and composites it onto
+    /// <paramref name="target"/> with a bilinear upsample.
+    /// </summary>
+    static void RenderHalfResolutionParticles(GL g, ViewRenderResources res, GPUFramebuffer target, ShaderProgram composite,
+        GPUTexture sceneDepth, in SN.Matrix4x4 view, in SN.Matrix4x4 proj, int W, int H)
+    {
+        using var dbg = GlDebug.Group(g, "Half-Res Particles");
+        res.EffectTargets ??= new SceneEffectTargets(g);
+        var half = res.EffectTargets.HalfResolutionTarget(W, H, target.IsHdr);
+        if (half.ColorTexture == null) return;
+        half.Bind();
+        g.ClearColor(0f, 0f, 0f, 1f);
+        g.Clear(ClearBufferMask.ColorBufferBit);
+        SceneRenderer.RenderParticles(g, res.Particle!, res.Cache!, in view, in proj, half.Width, half.Height,
+            overlayPass: false, skipWeather: true, sceneDepth: sceneDepth,
+            resolution: ParticleResolutionFilter.HalfResolution, accumulate: true);
+
+        target.Bind();
+        g.Disable(EnableCap.DepthTest);
+        g.Disable(EnableCap.CullFace);
+        g.Enable(EnableCap.Blend);
+        // scene = particles.rgb + scene * transmittance; the scene alpha is left untouched.
+        g.BlendFuncSeparate(BlendingFactor.One, BlendingFactor.SrcAlpha, BlendingFactor.Zero, BlendingFactor.One);
+        composite.Use();
+        half.ColorTexture.Bind(TextureUnit.Texture0);
+        composite.SetTexture("uParticles", 0);
+        res.FsQuad!.Draw();
+        g.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        g.Disable(EnableCap.Blend);
+        g.Enable(EnableCap.CullFace);
+        g.Enable(EnableCap.DepthTest);
+    }
+
+    /// <summary>
     /// True when the project quality allows shadows and the main light casts them. When false the
     /// caller should pass no shadow map so receivers are fully lit.
     /// </summary>
@@ -84,6 +255,8 @@ public static class GameRenderPipeline
         res.EnsureShadowConfig(
             q.EffectiveShadowResolution(mainLight?.ShadowResolution ?? 2048),
             q.EffectiveCascadeCount(mainLight?.CascadeCount ?? 4));
+        if (res.CascadedShadow != null)
+            res.CascadedShadow.MaxShadowDistance = q.EffectiveShadowDistance(ProjectQualitySettings.ActivePlatform);
     }
 
     /// <summary>
@@ -108,6 +281,7 @@ public static class GameRenderPipeline
         out CascadedShadowMap? activeCsm,
         Light? light = null)
     {
+        using var dbg = GlDebug.Group(g, "Shadows");
         shadowFbo = null;
         shadowVP = SN.Matrix4x4.Identity;
         activeCsm = null;
@@ -235,7 +409,8 @@ public static class GameRenderPipeline
         GPUFramebuffer? shadowFbo, SN.Matrix4x4 shadowVP, SN.Vector3 sunSD,
         SN.Vector3 lightColor, Light? light, SN.Vector3 fallbackSun,
         CascadedShadowMap? cascadedShadow = null,
-        bool allowWholePlanetForestCanopies = false)
+        bool allowWholePlanetForestCanopies = false,
+        bool planetGBufferAvailable = false)
     {
         if (res.Cache == null || res.PlanetTerrain == null || res.Standard == null) return;
 
@@ -243,6 +418,8 @@ public static class GameRenderPipeline
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
             if (planet?.Config == null) continue;
+            // Drawn into the G-buffer by RenderPlanetTerrainGBuffer; vegetation below stays forward.
+            if (TerrainRenderPaths.DrawsDeferred(planet.RenderPath, planetGBufferAvailable)) continue;
             var tp = planet.gameObject?.Transform?.Position;
             var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
@@ -256,11 +433,71 @@ public static class GameRenderPipeline
             allowWholePlanetForestCanopies: allowWholePlanetForestCanopies);
     }
 
+    /// <summary>
+    /// Draws planets that resolve to <see cref="TerrainRenderPath.Deferred"/> into the bound G-buffer. Returns
+    /// whether the planet G-buffer shader was available; pass it to <see cref="RenderPlanetSurface"/> so those
+    /// planets are not drawn again forward.
+    /// </summary>
+    static bool RenderPlanetTerrainGBuffer(
+        GL g, ViewRenderResources res,
+        SN.Matrix4x4 view, SN.Matrix4x4 proj,
+        SN.Vector3 camPos, SN.Vector3 lightDir, float diffuseK, float ambient,
+        GPUFramebuffer? shadowFbo, SN.Matrix4x4 shadowVP,
+        Light? light, SN.Vector3 fallbackSun, CascadedShadowMap? cascadedShadow)
+    {
+        if (res.Cache == null || res.PlanetTerrain == null) return false;
+        bool any = false;
+        foreach (var planet in PlanetTerrain.ActivePlanets)
+        {
+            if (planet?.Config != null && TerrainRenderPaths.DrawsDeferred(planet.RenderPath, deferredAvailable: true))
+            {
+                any = true;
+                break;
+            }
+        }
+        if (!any) return false;
+        var shader = res.RequestPlanetTerrainGBuffer();
+        if (shader == null) return false;
+
+        using var dbg = GlDebug.Group(g, "Planet Terrain G-Buffer");
+        FrameProfile.Enter(FrameProfile.Part.PlanetGround);
+        foreach (var planet in PlanetTerrain.ActivePlanets)
+        {
+            if (planet?.Config == null || !TerrainRenderPaths.DrawsDeferred(planet.RenderPath, deferredAvailable: true)) continue;
+            var tp = planet.gameObject?.Transform?.Position;
+            var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+            var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
+            SceneRenderer.RenderPlanetTerrain(g, shader, res.Cache, view, proj, planet, atmo,
+                lightDir, diffuseK, camPos, pc, shadowFbo, shadowVP, cascadedShadow: cascadedShadow);
+        }
+        FrameProfile.Enter(FrameProfile.Part.Scene);
+        return true;
+    }
+
+    /// <summary>
+    /// Opaque scene texture for physically based water (Unity's opaque texture): blits the color and depth of
+    /// <paramref name="sceneTarget"/> when a water that refracts or traces reflections is on screen. Nothing is
+    /// copied when drawing straight to the presentation framebuffer (water keeps its alpha-blended look).
+    /// </summary>
+    static void CopyOpaqueSceneForWater(GL g, ViewRenderResources res, GPUFramebuffer? sceneTarget, in SN.Matrix4x4 viewProj,
+        out GPUTexture? opaqueColor, out GPUTexture? opaqueDepth)
+    {
+        opaqueColor = null;
+        opaqueDepth = null;
+        if (sceneTarget?.ColorTexture == null || !SceneRenderer.AnyVisibleWaterNeedsSceneCopy(in viewProj))
+            return;
+        if (g.GetInteger(GetPName.DrawFramebufferBinding) != (int)sceneTarget.Handle)
+            return;
+        res.EffectTargets ??= new SceneEffectTargets(g);
+        res.EffectTargets.CopyFrom(sceneTarget, color: true, depth: true, out opaqueColor, out opaqueDepth);
+    }
+
     static void RenderWorldEffects(
         GL g, ViewRenderResources res,
         SN.Matrix4x4 view, SN.Matrix4x4 proj,
         SN.Vector3 camPos, SN.Vector3 lightDir, float diffuseK, float ambient,
-        Light? light, Skybox? sky, SN.Vector3 fallbackSun)
+        Light? light, Skybox? sky, SN.Vector3 fallbackSun,
+        GPUFramebuffer? sceneTarget = null, SN.Vector3? lightColor = null)
     {
         if (res.Cache == null) return;
 
@@ -270,7 +507,9 @@ public static class GameRenderPipeline
             var skyC = sky != null
                 ? new SN.Vector3(sky.Top.R / 255f, sky.Top.G / 255f, sky.Top.B / 255f)
                 : new SN.Vector3(0.5f, 0.6f, 0.8f);
-            SceneRenderer.RenderWater(g, res.Water, res.Cache, view, proj, lightDir, ambient, diffuseK, camPos, skyC);
+            CopyOpaqueSceneForWater(g, res, sceneTarget, view * proj, out var opaqueColor, out var opaqueDepth);
+            SceneRenderer.RenderWater(g, res.Water, res.Cache, view, proj, lightDir, ambient, diffuseK, camPos, skyC,
+                opaqueColor, opaqueDepth, lightColor);
         }
 
         FrameProfile.Enter(FrameProfile.Part.Atmosphere);
@@ -353,13 +592,22 @@ public static class GameRenderPipeline
         if (res.GBuffer == null || res.Cache == null || res.FsQuad == null || res.DeferredLight == null || res.Sky == null)
             return null;
 
+        using var dbg = GlDebug.Group(g, "Deferred Scene");
         FrameProfile.Enter(FrameProfile.Part.Scene);
+        var temporal = res.TaaState;
+        var mvShader = temporal?.WantsMotionVectors == true ? res.RequestGBufferMotion() : null;
+        bool motionVectors = mvShader != null;
+        var gbufferShader = mvShader ?? res.GBuffer;
         if (res.GBufferFbo == null) res.GBufferFbo = new GPUFramebuffer(g);
-        if (res.GBufferW != W || res.GBufferH != H)
+        if (res.GBufferW != W || res.GBufferH != H || res.GBufferHasVelocity != motionVectors)
         {
-            res.GBufferFbo.SetupGBuffer(W, H);
+            res.GBufferFbo.SetupGBuffer(W, H, withVelocity: motionVectors);
             res.GBufferW = W; res.GBufferH = H;
+            res.GBufferHasVelocity = motionVectors;
         }
+        var frameGlobals = GlobalUniforms.ForContext(g);
+        if (temporal != null) temporal.ApplyToGlobals(frameGlobals);
+        else Temporal.TemporalState.ClearGlobals(frameGlobals);
 
         if (!res.GBufferFbo.GBufferComplete)
         {
@@ -374,11 +622,37 @@ public static class GameRenderPipeline
         res.GBufferFbo.Bind();
         g.ClearColor(0f, 0f, 0f, 0f);
         g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
-        SceneRenderer.RenderGBufferPass(g, res.GBuffer, res.Cache, view, proj, camPos, shadowFbo, shadowVP, sunSD, res.IsES);
+        if (res.GBufferFbo.VelocityTexture != null)
+            ClearVelocityToUnknown(g);
+        if (motionVectors) temporal!.MotionVectors.BeginFrame(WindSystem.Time);
+        try
+        {
+            SceneRenderer.RenderGBufferPass(g, gbufferShader!, res.Cache, view, proj, camPos, shadowFbo, shadowVP, sunSD, res.IsES,
+                terrainGBufferShader: res.RequestTerrainGBuffer, motionVectors: motionVectors);
+        }
+        finally
+        {
+            temporal?.MotionVectors.EndFrame();
+        }
+        bool planetGBuffer = PlanetTerrain.ActivePlanets.Count > 0
+            && RenderPlanetTerrainGBuffer(g, res, view, proj, camPos, SN.Vector3.Normalize(-L), diffuseK, ambient,
+                shadowFbo, shadowVP, light, fallbackSun, cascadedShadow);
+        DecalGBufferPass.Render(g, res, in view, in proj, camPos);
 
         GPUTexture? ssaoResult = null;
+        int specOcclusionMode = 0;
         bool useSSAO = postSettings?.SSAOEnabled == true;
-        if (useSSAO && res.Ssao != null && res.SsaoBlur != null)
+        if (useSSAO && ProjectQualitySettings.Current.AoMethod == AmbientOcclusionMethod.Gtao)
+        {
+            res.Gtao ??= new Temporal.GtaoPass(g);
+            ssaoResult = res.Gtao.Run(res, W, H, postSettings, in view, in proj);
+            if (ssaoResult != null) specOcclusionMode = 1;
+        }
+        else
+        {
+            res.Gtao?.InvalidateHistory();
+        }
+        if (ssaoResult == null && useSSAO && res.Ssao != null && res.SsaoBlur != null)
         {
             int ssaoW = Math.Max(1, W / 2);
             int ssaoH = Math.Max(1, H / 2);
@@ -426,10 +700,11 @@ public static class GameRenderPipeline
 
         g.BindVertexArray(res.FsQuad.VAO);
         float ssaoIntensity = postSettings != null ? postSettings.SSAOIntensity : 1f;
+        Temporal.ClusteredLightSystem.Prepare(g, res, in view, in proj, camPos, W, H);
         // Probes are picked inside RenderDeferredLighting (best two, box-blended per pixel).
         SceneRenderer.RenderDeferredLighting(g, res.DeferredLight, res.FsQuad, res.GBufferFbo, ssaoResult, shadowFbo,
             view, proj, camPos, shadowVP, sunSD, ambient, 0.008f, ssaoIntensity, res.TiledLights, W, H,
-            null, 0f, cascadedShadow);
+            null, 0f, cascadedShadow, specOcclusionMode, res.Clusters);
         g.BindVertexArray(0);
 
         res.SceneFbo.Bind();
@@ -463,10 +738,12 @@ public static class GameRenderPipeline
                 drawWorldBeforeTransparency: PlanetTerrain.ActivePlanets.Count == 0 ? null : () =>
                     RenderPlanetSurface(g, res, view, proj, camPos, lightDir, diffuseK, ambient,
                         lightIsPoint, lightPosW, lightRange, shadowFbo, shadowVP, sunSD, lightColor,
-                        light, fallbackSun, cascadedShadow));
+                        light, fallbackSun, cascadedShadow, planetGBufferAvailable: planetGBuffer),
+                terrainGBufferAvailable: res.TerrainGBufferReady);
         }
 
-        RenderWorldEffects(g, res, view, proj, camPos, lightDir, diffuseK, ambient, light, sky, fallbackSun);
+        RenderWorldEffects(g, res, view, proj, camPos, lightDir, diffuseK, ambient, light, sky, fallbackSun,
+            sceneTarget: res.SceneFbo, lightColor: lightColor);
         }
         finally
         {
@@ -476,6 +753,26 @@ public static class GameRenderPipeline
         return res.SceneFbo.ColorTexture;
     }
 
+    /// <summary>
+    /// Binds the forward scene target: the multisampled <see cref="Temporal.ForwardMsaaTarget"/> when
+    /// <paramref name="msaaSamples"/> &gt; 1 and supported (resolve into <paramref name="sceneFbo"/> after the world),
+    /// otherwise <paramref name="sceneFbo"/>. Returns true when MSAA is bound.
+    /// </summary>
+    public static bool BindForwardSceneTarget(GL g, ViewRenderResources res, GPUFramebuffer sceneFbo, int msaaSamples)
+    {
+        if (msaaSamples > 1)
+        {
+            res.ForwardMsaa ??= new Temporal.ForwardMsaaTarget(g);
+            if (res.ForwardMsaa.Ensure(sceneFbo.Width, sceneFbo.Height, msaaSamples, sceneFbo.IsHdr))
+            {
+                res.ForwardMsaa.Bind();
+                return true;
+            }
+        }
+        sceneFbo.Bind();
+        return false;
+    }
+
     public static void RenderForwardWorld(
         GL g, ViewRenderResources res,
         SN.Matrix4x4 view, SN.Matrix4x4 proj,
@@ -483,22 +780,79 @@ public static class GameRenderPipeline
         bool lightIsPoint, SN.Vector3 lightPosW, float lightRange,
         GPUFramebuffer? shadowFbo, SN.Matrix4x4 shadowVP, SN.Vector3 sunSD,
         SN.Vector3 lightColor, Light? light, Skybox? sky, SN.Vector3 fallbackSun,
-        CascadedShadowMap? cascadedShadow = null)
+        CascadedShadowMap? cascadedShadow = null, GPUFramebuffer? sceneTarget = null)
     {
         if (res.Standard == null || res.Depth == null || res.Cache == null) return;
+        using var dbg = GlDebug.Group(g, "Forward Scene");
         var lightDir = SN.Vector3.Normalize(-L);
         FrameProfile.Enter(FrameProfile.Part.Scene);
-        SceneRenderer.RenderGPU(g, res.Standard, res.Depth, res.Cache,
-            view, proj, lightDir, diffuseK, ambient,
-            lightIsPoint, lightPosW, lightRange,
-            shadowFbo, shadowVP, camPos, sunSD,
-            terrainShader: res.Terrain, isES: res.IsES, lightColor: lightColor,
-            cascadedShadow: cascadedShadow,
-            drawWorldBeforeTransparency: PlanetTerrain.ActivePlanets.Count == 0 ? null : () =>
-                RenderPlanetSurface(g, res, view, proj, camPos, lightDir, diffuseK, ambient,
-                    lightIsPoint, lightPosW, lightRange, shadowFbo, shadowVP, sunSD, lightColor,
-                    light, fallbackSun, cascadedShadow));
-        RenderWorldEffects(g, res, view, proj, camPos, lightDir, diffuseK, ambient, light, sky, fallbackSun);
+        int clusterW = sceneTarget?.Width ?? 0, clusterH = sceneTarget?.Height ?? 0;
+        if (clusterW <= 0 || clusterH <= 0)
+        {
+            Span<int> vpRect = stackalloc int[4];
+            g.GetInteger(GetPName.Viewport, vpRect);
+            clusterW = vpRect[2]; clusterH = vpRect[3];
+        }
+        Temporal.ClusteredLightSystem.Prepare(g, res, in view, in proj, camPos, clusterW, clusterH);
+        var motionStore = sceneTarget != null && ForwardMotionWanted(res) ? res.TaaState!.MotionVectors : null;
+        if (motionStore != null)
+        {
+            motionStore.BeginFrame(WindSystem.Time);
+            SceneRenderer.BeginForwardMotionCapture(motionStore);
+        }
+        try
+        {
+            SceneRenderer.RenderGPU(g, res.Standard, res.Depth, res.Cache,
+                view, proj, lightDir, diffuseK, ambient,
+                lightIsPoint, lightPosW, lightRange,
+                shadowFbo, shadowVP, camPos, sunSD,
+                terrainShader: res.Terrain, isES: res.IsES, lightColor: lightColor,
+                cascadedShadow: cascadedShadow,
+                drawWorldBeforeTransparency: PlanetTerrain.ActivePlanets.Count == 0 ? null : () =>
+                    RenderPlanetSurface(g, res, view, proj, camPos, lightDir, diffuseK, ambient,
+                        lightIsPoint, lightPosW, lightRange, shadowFbo, shadowVP, sunSD, lightColor,
+                        light, fallbackSun, cascadedShadow));
+        }
+        finally
+        {
+            SceneRenderer.EndForwardMotionCapture();
+        }
+        RenderWorldEffects(g, res, view, proj, camPos, lightDir, diffuseK, ambient, light, sky, fallbackSun,
+            sceneTarget: sceneTarget, lightColor: lightColor);
+    }
+
+    /// <summary>Forward TAA with motion vectors: the forward world records per-object motion for <see cref="RenderForwardVelocity"/>.</summary>
+    static bool ForwardMotionWanted(ViewRenderResources res)
+        => res.TaaState?.WantsMotionVectors == true && ProjectQualitySettings.Current.TaaForwardPath;
+
+    /// <summary>
+    /// Forward-path per-object motion for TAA. Runs after the MSAA resolve (so it works with any sample count):
+    /// moving and skinned opaque renderers recorded by <see cref="RenderForwardWorld"/> are redrawn into an RG16F
+    /// velocity target over the single-sample scene depth. Returns null when motion-vector TAA is off or no float
+    /// target is renderable; TAA then reprojects from depth only. <paramref name="proj"/> is the jittered projection.
+    /// </summary>
+    public static GPUTexture? RenderForwardVelocity(GL g, ViewRenderResources res, in SN.Matrix4x4 view,
+        in SN.Matrix4x4 proj, SN.Vector3 camPos, float ambient, GPUFramebuffer? sceneFbo)
+    {
+        var temporal = res.TaaState;
+        try
+        {
+            if (temporal == null || !ForwardMotionWanted(res) || sceneFbo?.DepthTexture == null || res.Cache == null)
+                return null;
+            var shader = res.RequestForwardVelocity();
+            if (shader == null) return null;
+            using var dbg = GlDebug.Group(g, "Forward velocity");
+            res.ForwardVelocity ??= new Temporal.ForwardVelocityTarget(g);
+            bool ok = SceneRenderer.RenderForwardVelocity(g, shader, res.Cache, res.ForwardVelocity,
+                sceneFbo.DepthTexture, sceneFbo.Width, sceneFbo.Height, temporal, in view, in proj, camPos, ambient, res.IsES);
+            sceneFbo.Bind();
+            return ok ? res.ForwardVelocity.Texture : null;
+        }
+        finally
+        {
+            temporal?.MotionVectors.EndFrame();
+            SceneRenderer.ClearForwardVelocityItems();
+        }
     }
 
     /// <summary>
@@ -513,14 +867,17 @@ public static class GameRenderPipeline
         PostProcessSettings? postSettings,
         bool useTaa, in SN.Matrix4x4 invVpCurr, in SN.Matrix4x4 prevVp,
         ref bool taaResetHistory,
-        ref GPUTexture? finalSceneTex)
+        ref GPUTexture? finalSceneTex,
+        CascadedShadowMap? cascadedShadow = null)
     {
         if (res.FsQuad == null) return;
+        using var dbg = GlDebug.Group(g, "SSR / Volumetric Fog / TAA");
         finalSceneTex ??= res.SceneFbo?.ColorTexture;
         var depthTex = res.SceneFbo?.DepthTexture ?? res.GBufferFbo?.DepthTexture;
 
         // 1. SSR — screen-space reflections
         bool sceneIsHdr = res.SceneFbo?.IsHdr == true;
+        bool ssrHiZActive = false;
         if (postSettings?.SSREnabled == true && res.Ssr != null && res.SceneFbo?.ColorTexture != null && res.GBufferFbo != null)
         {
             if (res.SsrFbo == null) res.SsrFbo = new GPUFramebuffer(g);
@@ -534,16 +891,29 @@ public static class GameRenderPipeline
             g.ClearColor(0f, 0f, 0f, 1f);
             g.Clear(ClearBufferMask.ColorBufferBit);
 
-            g.BindVertexArray(res.FsQuad.VAO);
-            SceneRenderer.RenderSSR(g, res.Ssr, res.FsQuad, res.SceneFbo.ColorTexture, res.GBufferFbo,
-                view, proj, camPos, W, H,
-                postSettings.SSRMaxRaySteps,
-                postSettings.SSRRoughnessCutoff,
-                postSettings.SSRMaxRayDistance);
-            g.BindVertexArray(0);
+            bool hiZDone = false;
+            if (ProjectQualitySettings.Current.SsrMode == SsrMode.HiZ)
+            {
+                res.SsrHiZ ??= new Temporal.SsrHiZPass(g);
+                hiZDone = res.SsrHiZ.Run(res, W, H, res.SceneFbo.ColorTexture, sceneIsHdr, in view, in proj, camPos,
+                    postSettings, res.SsrFbo);
+            }
+            if (!hiZDone)
+            {
+                res.SsrFbo.Bind();
+                g.BindVertexArray(res.FsQuad.VAO);
+                SceneRenderer.RenderSSR(g, res.Ssr, res.FsQuad, res.SceneFbo.ColorTexture, res.GBufferFbo,
+                    view, proj, camPos, W, H,
+                    postSettings.SSRMaxRaySteps,
+                    postSettings.SSRRoughnessCutoff,
+                    postSettings.SSRMaxRayDistance);
+                g.BindVertexArray(0);
+            }
 
             finalSceneTex = res.SsrFbo.ColorTexture;
+            ssrHiZActive = hiZDone;
         }
+        if (!ssrHiZActive) res.SsrHiZ?.InvalidateHistory();
 
         // 2. Volumetric Fog — ray-marched fullscreen pass
         if (res.VolFog != null && postSettings?.VolumetricFogEnabled == true
@@ -566,21 +936,76 @@ public static class GameRenderPipeline
                 view, proj, camPos,
                 sunSD, lightColor,
                 shadowFbo, shadowVP, postSettings,
-                (float)Time.time);
+                (float)Time.time, cascadedShadow);
             g.BindVertexArray(0);
 
             finalSceneTex = res.VolFogFbo.ColorTexture;
         }
 
         // 3. TAA — temporal resolve
+        RunTemporalResolve(g, res, W, H, postSettings, useTaa, in invVpCurr, in prevVp, depthTex, sceneIsHdr,
+            ref taaResetHistory, ref finalSceneTex);
+
+        if (ssrHiZActive && finalSceneTex != null)
+            res.SsrHiZ!.CaptureHistory(res, finalSceneTex, W, H, sceneIsHdr);
+    }
+
+    /// <summary>
+    /// TAA step shared by the deferred chain and the forward path (<see cref="ProjectQualitySettings.TaaForwardPath"/>).
+    /// MotionVectors mode uses <see cref="Temporal.TemporalState.Resolve"/>; Legacy keeps the original resolve.
+    /// </summary>
+    public static void RunTemporalResolve(
+        GL g, ViewRenderResources res, int W, int H, PostProcessSettings? postSettings,
+        bool useTaa, in SN.Matrix4x4 invVpCurr, in SN.Matrix4x4 prevVp,
+        GPUTexture? depthTex, bool sceneIsHdr,
+        ref bool taaResetHistory, ref GPUTexture? finalSceneTex, GPUTexture? sceneAlphaTex = null,
+        bool allowVelocity = true, GPUTexture? velocityOverride = null)
+    {
+        if (res.FsQuad == null) return;
+        var mvShader = useTaa && ProjectQualitySettings.Current.TemporalAA == TaaMode.MotionVectors
+            ? res.Optional(ShaderSources.Paths.TaaResolveMVFrag) : null;
+        if (mvShader != null && finalSceneTex != null && depthTex != null)
+        {
+            using var dbgMv = GlDebug.Group(g, "TAA (motion vectors)");
+            var temporal = res.EnsureTemporal();
+            if (res.TaaTempFbo == null) res.TaaTempFbo = new GPUFramebuffer(g);
+            if (res.TaaTempFbo.Width != W || res.TaaTempFbo.Height != H || res.TaaTempFbo.IsHdr != sceneIsHdr)
+            {
+                if (sceneIsHdr) res.TaaTempFbo.SetupHdrColorDepth(W, H);
+                else res.TaaTempFbo.SetupColorDepth(W, H);
+                taaResetHistory = true;
+            }
+            // FSR's RCAS sharpens after the upscale; sharpening twice halos.
+            float sharpen = postSettings?.TAASharpen ?? 0.35f;
+            if (ProjectQualitySettings.Current.Upscaler == UpscaleFilter.Fsr1) sharpen = 0f;
+            var velocity = velocityOverride
+                ?? (allowVelocity && res.GBufferHasVelocity ? res.GBufferFbo?.VelocityTexture : null);
+            var sceneAlpha = sceneAlphaTex ?? res.SceneFbo?.ColorTexture;
+            if (temporal.Resolve(mvShader, res.FsQuad, finalSceneTex, depthTex, velocity, sceneAlpha, res.TaaTempFbo,
+                    W, H, sceneIsHdr, postSettings?.TAAFrameBlend ?? 0.12f, sharpen, taaResetHistory))
+            {
+                finalSceneTex = res.TaaTempFbo.ColorTexture;
+                taaResetHistory = false;
+            }
+            return;
+        }
+
         if (useTaa && res.TaaResolve != null && finalSceneTex != null && depthTex != null)
         {
+            // History must keep the input's range: RGBA8 clamps HDR radiance and breaks the tone map.
             if (res.TaaHistoryFbo == null) res.TaaHistoryFbo = new GPUFramebuffer(g);
-            if (res.TaaHistoryFbo.Width != W || res.TaaHistoryFbo.Height != H)
-                res.TaaHistoryFbo.SetupColorDepth(W, H);
+            if (res.TaaHistoryFbo.Width != W || res.TaaHistoryFbo.Height != H || res.TaaHistoryFbo.IsHdr != sceneIsHdr)
+            {
+                if (sceneIsHdr) res.TaaHistoryFbo.SetupHdrColorDepth(W, H);
+                else res.TaaHistoryFbo.SetupColorDepth(W, H);
+                taaResetHistory = true;
+            }
             if (res.TaaTempFbo == null) res.TaaTempFbo = new GPUFramebuffer(g);
-            if (res.TaaTempFbo.Width != W || res.TaaTempFbo.Height != H)
-                res.TaaTempFbo.SetupColorDepth(W, H);
+            if (res.TaaTempFbo.Width != W || res.TaaTempFbo.Height != H || res.TaaTempFbo.IsHdr != sceneIsHdr)
+            {
+                if (sceneIsHdr) res.TaaTempFbo.SetupHdrColorDepth(W, H);
+                else res.TaaTempFbo.SetupColorDepth(W, H);
+            }
 
             res.TaaTempFbo.Bind();
             g.Viewport(0, 0, (uint)W, (uint)H);
@@ -625,6 +1050,7 @@ public static class GameRenderPipeline
         if (finalSceneTex == null || res.PostProcess == null || res.FsQuad == null)
             return;
 
+        using var dbg = GlDebug.Group(g, "Post Process + Present");
         // Ensure FrameGlobals UBO carries accurate near/far and invView/invProj for Depth Fog & DoF
         ExtractNearFar(in proj, out float nearP, out float farP);
         GlobalUniforms.ForContext(g).UpdateFrame(in view, in proj, camPos, time, W, H, nearP, farP);
@@ -678,9 +1104,34 @@ public static class GameRenderPipeline
             }
         }
 
+        // FSR 1.0: post (and FXAA) run at scene size into an LDR target, then EASU + RCAS upscale to the output.
+        bool fsr = ProjectQualitySettings.Current.Upscaler == UpscaleFilter.Fsr1
+                   && (W != outW || H != outH) && !SceneRenderer.IsDiagnosticDebugView
+                   && Temporal.FsrPass.Available(res);
+        if (fsr)
+        {
+            res.Fsr ??= new Temporal.FsrPass(g);
+            fsr = res.Fsr.EnsureTargets(W, H, outW, outH);
+        }
+        uint chainFb = fsr ? res.Fsr!.InputFbo : targetFb;
+        int chainW = fsr ? W : outW, chainH = fsr ? H : outH;
+
+        // FXAA runs on the tone-mapped, display-encoded output, so the post pass renders to an
+        // intermediate LDR target first.
+        bool fxaa = postSettings?.FXAAEnabled == true && res.Fxaa != null && !SceneRenderer.IsDiagnosticDebugView;
+        uint postFb = chainFb;
+        if (fxaa)
+        {
+            res.FxaaFbo ??= new GPUFramebuffer(g);
+            if (res.FxaaFbo.Width != chainW || res.FxaaFbo.Height != chainH)
+                res.FxaaFbo.SetupColorDepth(chainW, chainH);
+            postFb = res.FxaaFbo.Handle;
+        }
+
         // Final PostProcess / Blit -> target framebuffer
-        g.BindFramebuffer(FramebufferTarget.Framebuffer, targetFb);
-        g.Viewport(0, 0, (uint)outW, (uint)outH);
+        g.BindFramebuffer(FramebufferTarget.Framebuffer, postFb);
+        if (fsr && !fxaa) GPUFramebuffer.DrawColorTo(g, postFb);
+        g.Viewport(0, 0, (uint)chainW, (uint)chainH);
         g.Disable(EnableCap.DepthTest);
         g.ClearColor(0.12f, 0.12f, 0.15f, 1f);
         g.Clear(ClearBufferMask.ColorBufferBit);
@@ -688,6 +1139,29 @@ public static class GameRenderPipeline
         SceneRenderer.ApplyPostProcessing(g, res.PostProcess, finalSceneTex, W, H,
             postSettings, underwater, time, sceneDepthTex, hdrInput: hdrInput,
             bloomTexture: bloomTex, bloomLevels: bloomLevels, exposureTexture: exposureTex);
+
+        if (fxaa && res.FxaaFbo?.ColorTexture != null)
+        {
+            g.BindFramebuffer(FramebufferTarget.Framebuffer, chainFb);
+            g.Viewport(0, 0, (uint)chainW, (uint)chainH);
+            GPUFramebuffer.DrawColorTo(g, chainFb);
+            res.Fxaa!.Use();
+            res.FxaaFbo.ColorTexture.Bind(TextureUnit.Texture0);
+            res.Fxaa.SetTexture("uScene", 0);
+            res.Fxaa.SetVector2("uTexelSize", 1f / chainW, 1f / chainH);
+            g.Disable(EnableCap.DepthTest);
+            g.Disable(EnableCap.Blend);
+            g.Disable(EnableCap.CullFace);
+            g.DrawArrays(PrimitiveType.Triangles, 0, 3);
+            g.Enable(EnableCap.CullFace);
+        }
+
+        if (fsr)
+        {
+            res.Fsr!.Run(res, targetFb, W, H, outW, outH, ProjectQualitySettings.Current.FsrSharpness);
+            g.BindVertexArray(res.FsQuad.VAO);
+        }
+
         g.BindVertexArray(0);
         g.Enable(EnableCap.DepthTest);
     }

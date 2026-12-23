@@ -98,6 +98,12 @@ public sealed class PreprocessedShader
     /// this shader (including the root file and all transitively included headers).
     /// </summary>
     public required IReadOnlyList<string> IncludedFiles { get; init; }
+
+    /// <summary>
+    /// Bodies of <c>#pragma multi_compile ...</c> / <c>#pragma shader_feature ...</c> lines found in the root
+    /// file and its includes (e.g. <c>"multi_compile _ DEBUG_VIEW"</c>). These lines are removed from <see cref="Source"/>.
+    /// </summary>
+    public IReadOnlyList<string> KeywordPragmas { get; init; } = Array.Empty<string>();
 }
 
 /// <summary>
@@ -298,12 +304,12 @@ public static class ShaderPreprocessor
         {
             return glsl.Replace(
                 "#version 330 core",
-                "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DArray;\nprecision highp samplerCube;\n#define TARGET_ES 1");
+                "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DArray;\nprecision highp samplerCube;\nprecision highp sampler3D;\nprecision highp sampler2DShadow;\n#define TARGET_ES 1");
         }
 
         if (!glsl.StartsWith("#version", StringComparison.Ordinal))
         {
-            return "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DArray;\nprecision highp samplerCube;\n#define TARGET_ES 1\n" + glsl;
+            return "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DArray;\nprecision highp samplerCube;\nprecision highp sampler3D;\nprecision highp sampler2DShadow;\n#define TARGET_ES 1\n" + glsl;
         }
 
         return glsl;
@@ -323,6 +329,7 @@ public static class ShaderPreprocessor
         var includedFilesSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pragmaOnceFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var activeStack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var keywordPragmas = new List<string>();
 
         void RecordDependency(string dep)
         {
@@ -347,6 +354,9 @@ public static class ShaderPreprocessor
             AppendMappedLine("precision highp sampler2D;", "<preamble>", preambleLine++);
             AppendMappedLine("precision highp sampler2DArray;", "<preamble>", preambleLine++);
             AppendMappedLine("precision highp samplerCube;", "<preamble>", preambleLine++);
+            // GLSL ES 3.00 has no default precision for these sampler types.
+            AppendMappedLine("precision highp sampler3D;", "<preamble>", preambleLine++);
+            AppendMappedLine("precision highp sampler2DShadow;", "<preamble>", preambleLine++);
             AppendMappedLine("#define TARGET_ES 1", "<preamble>", preambleLine++);
         }
         else
@@ -391,13 +401,15 @@ public static class ShaderPreprocessor
             AppendMappedLine,
             RecordDependency,
             pragmaOnceFiles,
-            activeStack);
+            activeStack,
+            keywordPragmas);
 
         return new PreprocessedShader
         {
             Source = output.ToString(),
             SourceMap = new ShaderSourceMap(lineMap),
-            IncludedFiles = includedFiles
+            IncludedFiles = includedFiles,
+            KeywordPragmas = keywordPragmas
         };
     }
 
@@ -412,7 +424,8 @@ public static class ShaderPreprocessor
         Action<string, string, int> emitLine,
         Action<string> recordDependency,
         HashSet<string> pragmaOnceFiles,
-        HashSet<string> activeStack)
+        HashSet<string> activeStack,
+        List<string> keywordPragmas)
     {
         string stackKey = !string.IsNullOrEmpty(diskPath) ? Path.GetFullPath(diskPath) : fileId;
         if (!activeStack.Add(stackKey))
@@ -451,6 +464,13 @@ public static class ShaderPreprocessor
                                 pragmaOnceFiles.Add(stackKey);
                                 continue;
                             }
+
+                            // multi_compile / shader_feature are engine-side variant declarations, not GLSL.
+                            if (ShaderKeywordDeclarations.IsKeywordPragma(rest))
+                            {
+                                keywordPragmas.Add(rest);
+                                continue;
+                            }
                         }
 
                         // Handle #include "path"
@@ -487,7 +507,8 @@ public static class ShaderPreprocessor
                                 emitLine,
                                 recordDependency,
                                 pragmaOnceFiles,
-                                activeStack);
+                                activeStack,
+                                keywordPragmas);
                             continue;
                         }
                     }

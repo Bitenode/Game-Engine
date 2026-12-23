@@ -1,0 +1,55 @@
+#version 330 core
+
+// Forward-path velocity pass (TaaMode.MotionVectors + TaaForwardPath). Paired with the MOTION_VECTORS variant of
+// Core/Standard.vert.glsl. Moving and skinned opaque renderers are redrawn against the resolved scene depth
+// (depth test LEQUAL, no depth writes); every other pixel keeps the "unknown" sentinel and TAA reprojects it
+// from depth. Alpha cutout mirrors Core/GBuffer.frag.glsl so clipped texels do not claim motion.
+
+in vec3 vWorldPos;
+in vec2 vUV;
+in vec3 vPrevWorldPos;
+
+uniform vec4  uBaseColor;
+uniform float uAlphaCutoff;
+uniform int   uTransparent;
+
+uniform sampler2D uAlbedoTex;
+uniform int       uHasAlbedoTex;
+uniform sampler2D uOpacityTex;
+uniform int       uHasOpacityTex;
+uniform float     uLumaClip;
+
+layout(location = 0) out vec4 FragVelocity;
+
+#include "Common/FrameGlobals.glsl"
+#include "Common/MotionVectors.glsl"
+#include "Common/ColorSpace.glsl"
+
+void main()
+{
+    vec4 albedo = uBaseColor;
+    if (uHasAlbedoTex != 0)
+        albedo *= texture(uAlbedoTex, vUV);
+
+    float maskA = albedo.a;
+    if (uHasOpacityTex != 0)
+    {
+        float albedoA = albedo.a < 0.001 ? 1.0 : albedo.a;
+        maskA = albedoA * texture(uOpacityTex, vUV).r;
+    }
+
+    vec3 clipRgb = uLinearColorSpace ? LinearToSrgb(albedo.rgb) : albedo.rgb;
+    float luma = dot(clipRgb, vec3(0.299, 0.587, 0.114));
+    float mx = max(clipRgb.r, max(clipRgb.g, clipRgb.b));
+    bool darkBackdrop = (uLumaClip > 0.0) && (luma < uLumaClip) && (mx < 0.23);
+
+    bool clipAlpha = false;
+    if (uTransparent != 0)
+        clipAlpha = maskA < uAlphaCutoff;
+    else if (uHasAlbedoTex != 0)
+        clipAlpha = ((uAlphaCutoff > 0.0005) && (maskA < uAlphaCutoff)) || darkBackdrop;
+    if (clipAlpha)
+        discard;
+
+    FragVelocity = EncodeVelocity(ComputeVelocity(vWorldPos, vPrevWorldPos));
+}

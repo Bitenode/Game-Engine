@@ -343,6 +343,7 @@ layout(location = 2) in vec2 aTexCoord;
 #include ""Common/FrameGlobals.glsl""
 #include ""Common/LightingGlobals.glsl""
 #include ""Common/Skinning.glsl""
+#include ""Common/VertexTangent.glsl""
 
 uniform mat4 uModel;
 uniform mat4 uNormalMatrix;
@@ -351,27 +352,33 @@ out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec2 vTexCoord;
 out vec4 vShadowCoord;
+out vec4 vWorldTangent;
 
 void main()
 {
     vec3 localPos  = aPosition;
     vec3 localNorm = aNormal;
-    ApplySkinning(localPos, localNorm);
+    vec4 localTan  = aTangent;
+    ApplySkinning(localPos, localNorm, localTan.xyz);
 
     vec4 worldPos = uModel * vec4(localPos, 1.0);
     vWorldPos     = worldPos.xyz;
     vWorldNormal  = normalize((uNormalMatrix * vec4(localNorm, 0.0)).xyz);
+    vWorldTangent = TransformTangent(mat3(uModel), localTan);
     vTexCoord     = aTexCoord;
     vShadowCoord  = uShadowVP * worldPos;
     gl_Position   = uProj * uView * worldPos;
 }
 ";
 
-    private static string GenerateSurfaceHeader(string propUniforms) =>
+    /// <param name="vertexTangent">True when paired with <see cref="GenerateSurfaceVert"/>, which outputs <c>vWorldTangent</c>
+    /// (a user VERTEX block may not).</param>
+    private static string GenerateSurfaceHeader(string propUniforms, bool vertexTangent = false) =>
 $@"in vec3 vWorldPos;
 in vec3 vWorldNormal;
 in vec2 vTexCoord;
 in vec4 vShadowCoord;
+{(vertexTangent ? "in vec4 vWorldTangent;" : "")}
 
 #include ""Common/FrameGlobals.glsl""
 #include ""Common/LightingGlobals.glsl""
@@ -398,6 +405,7 @@ uniform samplerCube uEnvMap;
 uniform int         uHasEnvMap;
 uniform float       uEnvIntensity;
 uniform float       uEnvMaxMip;
+uniform vec2        uEnvGgx;
 
 // HDR output toggle (0 = Reinhard in-shader for LDR targets, 1 = linear HDR for PostProcess)
 uniform int         uHdrOutput;
@@ -406,6 +414,9 @@ uniform int         uHdrOutput;
 
 #include ""Common/NormalMapping.glsl""
 #include ""Common/PBR.glsl""
+#include ""Common/AmbientSH.glsl""
+#include ""Common/ColorSpace.glsl""
+#include ""Common/GBufferNormal.glsl""
 #define SHADOW_CASCADES
 #include ""Common/Shadows.glsl""
 
@@ -438,8 +449,9 @@ struct SurfaceOutput
         string clipThreshold = Math.Clamp(parsed.RenderState.AlphaClipThreshold, 0f, 1f)
             .ToString("0.0###", CultureInfo.InvariantCulture);
 
+        bool vertexTangent = parsed.VertexSource == null;
         var sb = new StringBuilder();
-        sb.Append(GenerateSurfaceHeader(propUniforms));
+        sb.Append(GenerateSurfaceHeader(propUniforms, vertexTangent));
         sb.AppendLine("out vec4 FragColor;");
         sb.AppendLine("uniform int uNoReceiveShadows;");
         sb.AppendLine();
@@ -469,6 +481,9 @@ struct SurfaceOutput
         sb.AppendLine("    surf(IN, OUT);");
         if (alphaTest)
             sb.AppendLine($"    if (OUT.Alpha < {clipThreshold}) discard;");
+        sb.AppendLine("    // Surface colors are authored in sRGB (material textures bind without sRGB decode).");
+        sb.AppendLine("    bool linearCs = uLinearColorSpace;");
+        sb.AppendLine("    if (linearCs) { OUT.Albedo = SrgbToLinear(OUT.Albedo); OUT.Emission = SrgbToLinearHdr(OUT.Emission); g_ShadowMinVisibility = 0.0; }");
         sb.AppendLine();
         sb.AppendLine("    vec3 N = geoN;");
         sb.AppendLine("    if (OUT.NormalIsWorldSpace)");
@@ -478,7 +493,7 @@ struct SurfaceOutput
         sb.AppendLine("    }");
         sb.AppendLine("    else if (length(OUT.Normal - vec3(0.0, 0.0, 1.0)) > 0.001)");
         sb.AppendLine("    {");
-        sb.AppendLine("        mat3 TBN = CotangentFrame(geoN, vWorldPos, vTexCoord);");
+        sb.AppendLine(SurfaceTbnLine(vertexTangent));
         sb.AppendLine("        N = normalize(TBN * normalize(OUT.Normal));");
         sb.AppendLine("        if (dot(N, geoN) < 0.1) N = normalize(mix(N, geoN, 0.5));");
         sb.AppendLine("    }");
@@ -525,7 +540,7 @@ struct SurfaceOutput
             sb.AppendLine("        {");
             sb.AppendLine("            vec3 pL = pDist > 0.0001 ? toP / pDist : vec3(0.0, 1.0, 0.0);");
             sb.AppendLine("            float pr = clamp(1.0 - pDist / pRange, 0.0, 1.0);");
-            sb.AppendLine("            float pAtten = pr * pr;");
+            sb.AppendLine("            float pAtten = uLocalLightFalloff == 0 ? pr * pr : LocalLightAttenuation(pDist, pRange, 1);");
             sb.AppendLine("            vec3 pRad = uPointColor[pi].rgb * max(uPointColor[pi].a, 0.0) * pAtten;");
             sb.AppendLine("            Lo += EvaluateCookTorrance(N, V, pL, OUT.Albedo, metallic, roughness, F0, pRad);");
             sb.AppendLine("        }");
@@ -533,11 +548,14 @@ struct SurfaceOutput
             sb.AppendLine("    vec3 R = reflect(-V, N);");
             sb.AppendLine("    vec3 Fenv = FresnelSchlickRoughness(max(dot(N, V), 0.0), F0, roughness);");
             sb.AppendLine("    vec3 envSpec = (uHasEnvMap != 0)");
-            sb.AppendLine("        ? textureLod(uEnvMap, R, roughness * max(uEnvMaxMip, 0.0)).rgb * Fenv * uEnvIntensity");
-            sb.AppendLine("        : ProceduralSkyIBL(R, roughness, uAmbient) * Fenv * (0.35 + 0.65 * metallic);");
-            sb.AppendLine("    float amb = uAmbient < 0.01 ? 0.15 : uAmbient;");
+            sb.AppendLine("    float envLod = (uEnvGgx.x > 0.5 ? roughness * (1.7 - 0.7 * roughness) : roughness) * max(uEnvMaxMip, 0.0);");
+            sb.AppendLine("    vec3 envSpec = (uHasEnvMap != 0)");
+            sb.AppendLine("        ? textureLod(uEnvMap, R, envLod).rgb * Fenv * uEnvIntensity");
+            sb.AppendLine("        : ProceduralSkyIBL(R, roughness, uAmbient, linearCs ? 0.0 : 0.08) * Fenv * (0.35 + 0.65 * metallic);");
+            sb.AppendLine("    float amb = linearCs ? uAmbient : (uAmbient < 0.01 ? 0.15 : uAmbient);");
+            sb.AppendLine("    vec3 ambIrr = uHasAmbientSH != 0 ? EvaluateAmbientSH(N) : vec3(amb);");
             sb.AppendLine("    vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);");
-            sb.AppendLine("    vec3 color = (kD * vec3(amb) * OUT.Albedo + envSpec) * OUT.AO + Lo + OUT.Emission;");
+            sb.AppendLine("    vec3 color = (kD * ambIrr * OUT.Albedo + envSpec) * OUT.AO + Lo + OUT.Emission;");
             sb.AppendLine("    if (uHdrOutput == 0) color = color / (color + vec3(1.0));");
         }
         sb.AppendLine("    FragColor = vec4(color, OUT.Alpha);");
@@ -551,11 +569,14 @@ struct SurfaceOutput
         string clipThreshold = Math.Clamp(parsed.RenderState.AlphaClipThreshold, 0f, 1f)
             .ToString("0.0###", CultureInfo.InvariantCulture);
 
+        bool vertexTangent = parsed.VertexSource == null;
         var sb = new StringBuilder();
-        sb.Append(GenerateSurfaceHeader(propUniforms));
+        sb.Append(GenerateSurfaceHeader(propUniforms, vertexTangent));
         sb.AppendLine("layout(location = 0) out vec4 gAlbedoMetallic;");
         sb.AppendLine("layout(location = 1) out vec4 gNormalRoughness;");
         sb.AppendLine("layout(location = 2) out vec4 gEmissiveAO;");
+        sb.AppendLine("layout(location = 3) out vec4 gVelocity;");
+        sb.AppendLine("#include \"Common/MotionVectors.glsl\"");
         sb.AppendLine("uniform int uNoReceiveShadows;");
         sb.AppendLine();
         sb.AppendLine(parsed.SurfaceSource);
@@ -593,17 +614,24 @@ struct SurfaceOutput
         sb.AppendLine("    }");
         sb.AppendLine("    else if (length(OUT.Normal - vec3(0.0, 0.0, 1.0)) > 0.001)");
         sb.AppendLine("    {");
-        sb.AppendLine("        mat3 TBN = CotangentFrame(geoN, vWorldPos, vTexCoord);");
+        sb.AppendLine(SurfaceTbnLine(vertexTangent));
         sb.AppendLine("        N = normalize(TBN * normalize(OUT.Normal));");
         sb.AppendLine("        if (dot(N, geoN) < 0.1) N = normalize(mix(N, geoN, 0.5));");
         sb.AppendLine("    }");
+        sb.AppendLine("    // RT0 holds sRGB-encoded albedo in Linear color space (DeferredLighting decodes); OUT.Albedo already is.");
         sb.AppendLine("    gAlbedoMetallic  = vec4(OUT.Albedo, clamp(OUT.Metallic, 0.0, 1.0));");
-        sb.AppendLine("    gNormalRoughness = vec4(N * 0.5 + 0.5, clamp(OUT.Roughness, 0.04, 1.0));");
+        sb.AppendLine("    gNormalRoughness = vec4(EncodeGBufferNormal(N), 1.0, clamp(OUT.Roughness, 0.04, 1.0));");
         sb.AppendLine("    float aoPacked = (clamp(OUT.AO, 0.0, 1.0) * 127.0 + (uNoReceiveShadows == 0 ? 128.0 : 0.0)) / 255.0;");
-        sb.AppendLine("    gEmissiveAO      = vec4(OUT.Emission, aoPacked);");
+        sb.AppendLine("    vec3 emission = uLinearColorSpace ? SrgbToLinearHdr(OUT.Emission) : OUT.Emission;");
+        sb.AppendLine("    gEmissiveAO      = vec4(max(emission, vec3(0.0)), aoPacked);");
+        sb.AppendLine("    gVelocity        = EncodeVelocity(ComputeCameraVelocity(vWorldPos));");
         sb.AppendLine("}");
         return sb.ToString();
     }
+
+    private static string SurfaceTbnLine(bool vertexTangent) => vertexTangent
+        ? "        mat3 TBN = TangentFrame(geoN, vWorldTangent, vWorldPos, vTexCoord);"
+        : "        mat3 TBN = CotangentFrame(geoN, vWorldPos, vTexCoord);";
 
     private static string GenerateSurfaceShadowVert() =>
 @"layout(location = 0) in vec3 aPosition;

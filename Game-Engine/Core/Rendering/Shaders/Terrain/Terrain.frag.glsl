@@ -14,6 +14,7 @@ in vec4 vShadowCoord;
 //   unit 2  : uLayerAlbedos  (sampler2DArray, 8 layers)
 //   unit 3  : uLayerNormals  (sampler2DArray, 8 layers)
 //   unit 7..10 : uShadowMap, uShadowMapC1..C3 (sampler2D, 4-cascade CSM)
+// GBUFFER_PASS variant: units 0..3 only; writes the GBuffer.frag MRT layout and is lit by DeferredLighting.
 uniform sampler2D      uSplatmap0;    // layers 0-3
 uniform sampler2D      uSplatmap1;    // layers 4-7
 uniform int            uLayerCount;   // how many layers are active (0-8)
@@ -38,9 +39,13 @@ uniform float uParallaxStrength;
 // Global UBOs + 4-cascade CSM shadows (units 7..10)
 #include "Common/FrameGlobals.glsl"
 #include "Common/LightingGlobals.glsl"
+#include "Common/ColorSpace.glsl"
+#ifndef GBUFFER_PASS
 #define SHADOW_CASCADES
+#endif
 #include "Common/Shadows.glsl"
 #include "Common/PBR.glsl"
+#include "Common/GBufferNormal.glsl"
 
 uniform float uShadowBias;
 uniform vec3  uSunDir;
@@ -49,12 +54,20 @@ uniform vec3  uSunDir;
 uniform vec4  uBaseColor;
 uniform int   uHdrOutput;
 
+#ifdef GBUFFER_PASS
+layout(location = 0) out vec4 gAlbedoMetallic;
+layout(location = 1) out vec4 gNormalRoughness;
+layout(location = 2) out vec4 gEmissiveAO;
+layout(location = 3) out vec4 gVelocity;
+#include "Common/MotionVectors.glsl"
+#else
 out vec4 FragColor;
 
 float ShadowCalc(vec3 geoN)
 {
     return SampleShadowCascaded(vWorldPos, geoN, uSunDir, max(uShadowBias, 0.002), 0.04);
 }
+#endif
 
 float layerW(int i, vec4 s0, vec4 s1)
 {
@@ -96,6 +109,10 @@ void main()
 {
     vec3 Ngeom = normalize(vWorldNormal);
     vec2 uvDetail = vUV;
+    bool linearCs = uLinearColorSpace;
+#ifndef GBUFFER_PASS
+    if (linearCs) g_ShadowMinVisibility = 0.0;
+#endif
 
     vec4 albedo = vec4(1.0);
     float rough = 0.8;
@@ -146,6 +163,8 @@ void main()
             albedo += texture(uLayerAlbedos, vec3(uvDetail * layerTiling(i), float(i))) * wi;
         }
         albedo.a = 1.0;
+        // Layer arrays are uploaded as UNORM RGBA8 (sRGB-authored).
+        if (linearCs) albedo.rgb = SrgbToLinear(albedo.rgb);
 
         // Roughness / metallic
         float rw = 0.0;
@@ -199,6 +218,13 @@ void main()
     rough = clamp(rough, 0.04, 1.0);
     metal = clamp(metal, 0.0, 1.0);
 
+#ifdef GBUFFER_PASS
+    // Forward terrain ignores MeshRenderer.ReceiveShadows, so the deferred one always receives too.
+    gAlbedoMetallic  = vec4(linearCs ? LinearToSrgb(albedo.rgb) : albedo.rgb, metal);
+    gNormalRoughness = vec4(EncodeGBufferNormal(N), 1.0, rough);
+    gEmissiveAO      = vec4(0.0, 0.0, 0.0, PackAoReceiveShadows(1.0, true));
+    gVelocity        = EncodeVelocity(ComputeCameraVelocity(vWorldPos));
+#else
     vec3 L;
     float atten = 1.0;
     if (uLightIsPoint != 0)
@@ -207,12 +233,7 @@ void main()
         float dist = length(toLight);
         L = toLight / max(dist, 0.0001);
         if (uLightRange > 0.0)
-        {
-            // Match deferred local lights: smooth quadratic falloff to range.
-            float t = dist / uLightRange;
-            atten = clamp(1.0 - t * t, 0.0, 1.0);
-            atten *= atten;
-        }
+            atten = LocalLightAttenuation(dist, uLightRange, uLocalLightFalloff);
     }
     else
     {
@@ -242,10 +263,11 @@ void main()
     }
 
     float ambShadow = mix(0.72, 1.0, shadow);
-    vec3 ambient = EvaluateAmbientPBR(albedo.rgb, metal, rough, N, V, max(uAmbient, 0.18), 1.0, ambShadow);
+    vec3 ambient = EvaluateAmbientPBR(albedo.rgb, metal, rough, N, V, linearCs ? uAmbient : max(uAmbient, 0.18), 1.0, ambShadow, !linearCs);
     vec3 color = ambient + Lo;
     if (uHdrOutput == 0)
         color = color / (color + vec3(1.0));
 
     FragColor = vec4(color, 1.0);
+#endif
 }

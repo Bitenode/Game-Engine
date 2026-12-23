@@ -10,9 +10,21 @@ namespace Game_Engine.Core.Rendering.GPU;
 /// Manages a VAO / VBO / EBO on the GPU for an engine Mesh.
 /// Non-skinned layout: [Position3, Normal3, UV2] = 32 bytes interleaved.
 /// Skinned layout:     [Position3, Normal3, UV2, BoneIdx4_as_float, BoneWeight4] = 64 bytes interleaved.
+/// When the mesh requested tangents (<see cref="Mesh.TangentsRequested"/>) and has UV0, a Tangent4 is
+/// appended to either layout (48 / 80 bytes) at <see cref="TangentLocation"/>. Planet meshes never carry one.
 /// </summary>
 public sealed class GPUMesh : IDisposable
 {
+    /// <summary>Attribute location of the tangent (xyz) + bitangent sign (w). 0–2 vertex, 3–4 bones/blend, 5–8 instancing.</summary>
+    public const uint TangentLocation = 9;
+    public const int StaticStrideBytes = 32;
+    public const int StaticTangentStrideBytes = 48;
+    public const int SkinnedStrideBytes = 64;
+    public const int SkinnedTangentStrideBytes = 80;
+
+    /// <summary>Byte offset of the tangent inside a vertex: right after the static or skinned attributes.</summary>
+    public static int TangentOffsetBytes(bool skinned) => skinned ? SkinnedStrideBytes : StaticStrideBytes;
+
     private readonly GL _gl;
 
     public uint VAO { get; private set; }
@@ -23,6 +35,15 @@ public sealed class GPUMesh : IDisposable
 
     /// <summary>True if the last Upload() included bone data.</summary>
     public bool IsSkinned { get; private set; }
+
+    /// <summary>True if the last Upload() included a tangent stream at <see cref="TangentLocation"/>.</summary>
+    public bool HasTangents { get; private set; }
+
+    /// <summary><see cref="Mesh.TangentsRequested"/> at the last Upload(); the cache re-uploads when the mesh's flag changes.</summary>
+    public bool TangentsRequestedAtUpload { get; private set; }
+
+    /// <summary>Vertex stride in bytes of the last upload.</summary>
+    public int VertexStrideBytes { get; private set; } = StaticStrideBytes;
 
     private uint _lineEBO;
     private long _vertexBytes, _indexBytes, _lineBytes;
@@ -56,6 +77,7 @@ public sealed class GPUMesh : IDisposable
         var uvs = mesh.UVs;
         var tris = mesh.TriIndices;
         var lines = mesh.LineIndices;
+        TangentsRequestedAtUpload = mesh.TangentsRequested;
 
         if (verts == null || tris == null) return;
 
@@ -79,10 +101,16 @@ public sealed class GPUMesh : IDisposable
 
         if (mesh.IsPlanetMesh)
             UploadPlanet(mesh, mesh.PlanetBlendIndices, mesh.PlanetBlendWeights);
-        else if (IsSkinned)
-            UploadSkinned(mesh, vertCount);
         else
-            UploadStatic(mesh, vertCount);
+        {
+            IsPlanet = false;
+            var tangents = mesh.TangentsRequested ? mesh.EnsureTangents() : null;
+            if (tangents != null && tangents.Length < vertCount) tangents = null;
+            if (IsSkinned)
+                UploadSkinned(mesh, vertCount, tangents);
+            else
+                UploadStatic(mesh, vertCount, tangents);
+        }
 
         // Line EBO (for wireframe). The element-buffer binding belongs to the VAO that
         // is still current on Xbox (binding array 0 is illegal there). Putting 0 in
@@ -101,15 +129,15 @@ public sealed class GPUMesh : IDisposable
         _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, EBO);
     }
 
-    /// <summary>Upload non-skinned mesh: [Pos3, Norm3, UV2] = 32 bytes/vert.</summary>
-    private unsafe void UploadStatic(Mesh mesh, int vertCount)
+    /// <summary>Upload non-skinned mesh: [Pos3, Norm3, UV2] = 32 bytes/vert, plus [Tangent4] = 48 bytes/vert when given.</summary>
+    private unsafe void UploadStatic(Mesh mesh, int vertCount, SN.Vector4[]? tangents)
     {
         var verts = mesh.Vertices;
         var normals = mesh.Normals;
         var uvs = mesh.UVs;
         var tris = mesh.TriIndices;
 
-        const int STRIDE = 8; // 8 floats = 32 bytes
+        int STRIDE = (tangents != null ? StaticTangentStrideBytes : StaticStrideBytes) / sizeof(float);
         float[] data = new float[vertCount * STRIDE];
 
         for (int i = 0; i < vertCount; i++)
@@ -142,6 +170,14 @@ public sealed class GPUMesh : IDisposable
                 data[off + 6] = 0f;
                 data[off + 7] = 0f;
             }
+
+            if (tangents != null)
+            {
+                data[off + 8] = tangents[i].X;
+                data[off + 9] = tangents[i].Y;
+                data[off + 10] = tangents[i].Z;
+                data[off + 11] = tangents[i].W;
+            }
         }
 
         _gl.BindVertexArray(VAO);
@@ -155,7 +191,9 @@ public sealed class GPUMesh : IDisposable
             _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(tris.Length * sizeof(int)), ptr, BufferUsageARB.DynamicDraw);
         ReportGpuBytes((long)data.Length * sizeof(float), (long)tris.Length * sizeof(int));
 
-        const uint stride = STRIDE * sizeof(float);
+        HasTangents = tangents != null;
+        VertexStrideBytes = STRIDE * sizeof(float);
+        uint stride = (uint)VertexStrideBytes;
 
         _gl.EnableVertexAttribArray(0);
         _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
@@ -167,14 +205,15 @@ public sealed class GPUMesh : IDisposable
         // Disable bone attribs in case this VAO was previously skinned
         _gl.DisableVertexAttribArray(3);
         _gl.DisableVertexAttribArray(4);
+        BindTangentAttrib();
 
 #if !XBOX_UWP
         _gl.BindVertexArray(0);
 #endif
     }
 
-    /// <summary>Upload skinned mesh: [Pos3, Norm3, UV2, BoneIdx4_as_float, BoneWeight4] = 64 bytes/vert.</summary>
-    private unsafe void UploadSkinned(Mesh mesh, int vertCount)
+    /// <summary>Upload skinned mesh: [Pos3, Norm3, UV2, BoneIdx4_as_float, BoneWeight4] = 64 bytes/vert, plus [Tangent4] = 80 bytes/vert when given.</summary>
+    private unsafe void UploadSkinned(Mesh mesh, int vertCount, SN.Vector4[]? tangents)
     {
         var verts = mesh.Vertices;
         var normals = mesh.Normals;
@@ -183,7 +222,7 @@ public sealed class GPUMesh : IDisposable
         var boneIndices = mesh.BoneIndices;
         var boneWeights = mesh.BoneWeights;
 
-        const int STRIDE = 16; // 16 floats = 64 bytes
+        int STRIDE = (tangents != null ? SkinnedTangentStrideBytes : SkinnedStrideBytes) / sizeof(float);
         float[] data = new float[vertCount * STRIDE];
 
         for (int i = 0; i < vertCount; i++)
@@ -226,6 +265,14 @@ public sealed class GPUMesh : IDisposable
             {
                 data[off + 12] = 1f; // default: all weight on bone 0
             }
+
+            if (tangents != null)
+            {
+                data[off + 16] = tangents[i].X;
+                data[off + 17] = tangents[i].Y;
+                data[off + 18] = tangents[i].Z;
+                data[off + 19] = tangents[i].W;
+            }
         }
 
         _gl.BindVertexArray(VAO);
@@ -239,7 +286,9 @@ public sealed class GPUMesh : IDisposable
             _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(tris.Length * sizeof(int)), ptr, BufferUsageARB.DynamicDraw);
         ReportGpuBytes((long)data.Length * sizeof(float), (long)tris.Length * sizeof(int));
 
-        const uint stride = STRIDE * sizeof(float); // 64 bytes
+        HasTangents = tangents != null;
+        VertexStrideBytes = STRIDE * sizeof(float);
+        uint stride = (uint)VertexStrideBytes; // 64 or 80 bytes
 
         // location 0: position (vec3)
         _gl.EnableVertexAttribArray(0);
@@ -260,6 +309,9 @@ public sealed class GPUMesh : IDisposable
         // location 4: bone weights (vec4)
         _gl.EnableVertexAttribArray(4);
         _gl.VertexAttribPointer(4, 4, VertexAttribPointerType.Float, false, stride, (void*)(12 * sizeof(float)));
+
+        // location 9: tangent (vec4), when present
+        BindTangentAttrib();
 
 #if !XBOX_UWP
         _gl.BindVertexArray(0);
@@ -349,10 +401,32 @@ public sealed class GPUMesh : IDisposable
         _gl.VertexAttribPointer(3, 4, VertexAttribPointerType.Float, false, stride, (void*)(8 * sizeof(float)));
         _gl.EnableVertexAttribArray(4);
         _gl.VertexAttribPointer(4, 4, VertexAttribPointerType.Float, false, stride, (void*)(12 * sizeof(float)));
+        HasTangents = false;
+        VertexStrideBytes = (int)stride;
+        BindTangentAttrib();
 
 #if !XBOX_UWP
         _gl.BindVertexArray(0);
 #endif
+    }
+
+    /// <summary>
+    /// Point <see cref="TangentLocation"/> at this mesh's tangent stream, or disable it so the shader reads the
+    /// generic value (0,0,0,1), which it treats as "no tangent". Expects VAO and VBO bound.
+    /// </summary>
+    private unsafe void BindTangentAttrib()
+    {
+        if (HasTangents)
+        {
+            _gl.EnableVertexAttribArray(TangentLocation);
+            _gl.VertexAttribPointer(TangentLocation, 4, VertexAttribPointerType.Float, false,
+                (uint)VertexStrideBytes, (void*)TangentOffsetBytes(IsSkinned));
+        }
+        else
+        {
+            _gl.DisableVertexAttribArray(TangentLocation);
+            _gl.VertexAttrib4(TangentLocation, 0f, 0f, 0f, 1f);
+        }
     }
 
     /// <summary>Draw triangles.</summary>
@@ -377,7 +451,7 @@ public sealed class GPUMesh : IDisposable
         _gl.DisableVertexAttribArray(8);
         if (IsPlanet || IsSkinned)
         {
-            const uint stride = 64;
+            uint stride = (uint)VertexStrideBytes;
             _gl.EnableVertexAttribArray(0);
             _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
             _gl.EnableVertexAttribArray(1);
@@ -391,7 +465,7 @@ public sealed class GPUMesh : IDisposable
         }
         else
         {
-            const uint stride = 32;
+            uint stride = (uint)VertexStrideBytes;
             _gl.EnableVertexAttribArray(0);
             _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
             _gl.EnableVertexAttribArray(1);
@@ -401,6 +475,7 @@ public sealed class GPUMesh : IDisposable
             _gl.DisableVertexAttribArray(3);
             _gl.DisableVertexAttribArray(4);
         }
+        BindTangentAttrib();
         _gl.DrawElements(PrimitiveType.Triangles, (uint)IndexCount, DrawElementsType.UnsignedInt, (void*)0);
         Profiler.CountDrawCall();
         Profiler.CountTriangles(IndexCount / 3);
@@ -428,7 +503,7 @@ public sealed class GPUMesh : IDisposable
         _gl.VertexAttribDivisor(2, 0);
         _gl.VertexAttribDivisor(3, 0);
 
-        const uint vertStride = 32;
+        uint vertStride = (uint)VertexStrideBytes;
         _gl.EnableVertexAttribArray(0);
         _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, vertStride, (void*)0);
         _gl.EnableVertexAttribArray(1);
@@ -437,6 +512,7 @@ public sealed class GPUMesh : IDisposable
         _gl.VertexAttribPointer(2, 2, VertexAttribPointerType.Float, false, vertStride, (void*)(6 * sizeof(float)));
         _gl.DisableVertexAttribArray(3);
         _gl.DisableVertexAttribArray(4);
+        BindTangentAttrib();
 
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, instanceVbo);
         _gl.EnableVertexAttribArray(5);
@@ -515,7 +591,7 @@ public sealed class GPUMesh : IDisposable
         _gl.VertexAttribDivisor(2, 0);
         _gl.VertexAttribDivisor(3, 0);
 
-        const uint vertStride = 32;
+        uint vertStride = (uint)VertexStrideBytes;
         _gl.EnableVertexAttribArray(0);
         _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, vertStride, (void*)0);
         _gl.EnableVertexAttribArray(1);
@@ -524,6 +600,7 @@ public sealed class GPUMesh : IDisposable
         _gl.VertexAttribPointer(2, 2, VertexAttribPointerType.Float, false, vertStride, (void*)(6 * sizeof(float)));
         _gl.DisableVertexAttribArray(3);
         _gl.DisableVertexAttribArray(4);
+        BindTangentAttrib();
 
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, instanceVbo);
         _gl.EnableVertexAttribArray(5);

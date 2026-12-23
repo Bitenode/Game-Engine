@@ -96,7 +96,7 @@ public sealed class ShaderVariantKey : IEquatable<ShaderVariantKey>
 ///   <see cref="ShaderProgram"/> active, logs the line-mapped error, and retries automatically on the next save.</item>
 /// </list>
 /// </summary>
-public sealed class ShaderLibrary : IDisposable
+public sealed partial class ShaderLibrary : IDisposable
 {
     private readonly record struct BuiltinKey(string VertPath, string FragPath, ShaderVariantKey Variant);
     private readonly record struct CustomKey(string NormalizedAbsPath, ShaderPassType Pass, ShaderVariantKey Variant);
@@ -248,9 +248,15 @@ public sealed class ShaderLibrary : IDisposable
         if (!entry.IsDirty)
             return entry.Program;
 
+        // A prewarm job already in flight for this key is finished now instead of compiling twice.
+        if (TryFinishPrewarmNow(key) && !entry.IsDirty)
+            return entry.Program;
+
+        ShaderParallelCompile.EnsureInitialized(_gl);
+
         long targetVersion = Volatile.Read(ref entry.DirtyVersion);
         bool isReload = entry.Program != null;
-        string label = $"{normVert} + {normFrag}" + (key.Variant.IsEmpty ? "" : $" [{key.Variant}]");
+        string label = BuiltinLabel(key);
 
         try
         {
@@ -590,6 +596,8 @@ public sealed class ShaderLibrary : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+
+        AbandonPrewarm();
 
         List<ShaderProgram> toDispose = new();
         lock (_entryLock)

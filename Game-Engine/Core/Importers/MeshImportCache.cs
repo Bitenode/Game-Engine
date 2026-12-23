@@ -18,7 +18,8 @@ namespace Game_Engine.Core.Importers;
 /// </summary>
 public static class MeshImportCache
 {
-    public const int FormatVersion = 1;
+    /// <summary>2: optional per-vertex tangents (flag bit 6); 1: no tangents.</summary>
+    public const int FormatVersion = 2;
     static readonly byte[] Magic = [(byte)'G', (byte)'E', (byte)'M', (byte)'C'];
 
     const int MaxBonesLimit = 4096;
@@ -299,6 +300,9 @@ public static class MeshImportCache
         if (mesh.BoneWeights != null) flags |= 1 << 3;
         if (mesh.BoneIndices != null) flags |= 1 << 4;
         if (mesh.Skeleton != null && ReferenceEquals(mesh.Skeleton, sharedSkeleton)) flags |= 1 << 5;
+        var tangents = mesh.Tangents;
+        if (tangents != null && tangents.Length != (mesh.Vertices?.Length ?? 0)) tangents = null;
+        if (tangents != null) flags |= 1 << 6;
         bw.Write(flags);
 
         WriteVector3Array(bw, mesh.Vertices ?? Array.Empty<SN.Vector3>());
@@ -310,6 +314,7 @@ public static class MeshImportCache
         if (mesh.UV2 != null) WriteVector2Array(bw, mesh.UV2);
         if (mesh.BoneWeights != null) WriteVector4Array(bw, mesh.BoneWeights);
         if (mesh.BoneIndices != null) WriteIntArray(bw, mesh.BoneIndices);
+        if (tangents != null) WriteVector4Array(bw, tangents);
     }
 
     static Mesh ReadMesh(BinaryReader br, Skeleton? sharedSkeleton)
@@ -336,6 +341,13 @@ public static class MeshImportCache
         if ((flags & (1 << 3)) != 0) mesh.BoneWeights = ReadVector4Array(br, MaxVerticesLimit);
         if ((flags & (1 << 4)) != 0) mesh.BoneIndices = ReadIntArray(br, MaxVerticesLimit * 4);
         if ((flags & (1 << 5)) != 0) mesh.Skeleton = sharedSkeleton;
+        if ((flags & (1 << 6)) != 0)
+        {
+            var tangents = ReadVector4Array(br, MaxVerticesLimit);
+            if (tangents.Length != verts.Length)
+                throw new InvalidDataException($"Tangent count {tangents.Length} does not match vertex count {verts.Length}.");
+            mesh.Tangents = tangents;
+        }
 
         return mesh;
     }

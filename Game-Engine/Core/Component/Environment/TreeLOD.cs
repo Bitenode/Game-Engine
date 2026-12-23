@@ -98,7 +98,7 @@ namespace Game_Engine.Core.Component
             // Compute distance from camera to object center
             var worldMat = SceneGraphUtil.AccumulateWorld(gameObject);
             var objPos = new SN.Vector3(worldMat.M41, worldMat.M42, worldMat.M43);
-            float dist = SN.Vector3.Distance(cameraPos, objPos);
+            float dist = Game_Engine.Core.Rendering.ProjectQualitySettings.Current.LodDistance(SN.Vector3.Distance(cameraPos, objPos));
 
             // Pick LOD mesh
             var picked = PickMeshOrNullForBillboard(dist, _originalMesh);

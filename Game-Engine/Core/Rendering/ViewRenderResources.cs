@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using Game_Engine.Core.Rendering.GPU;
+using Game_Engine.Core.Rendering.Temporal;
 using Game_Engine.Core.Rendering.UI;
 using Silk.NET.OpenGL;
 
@@ -21,7 +22,7 @@ public sealed class ViewRenderResources : IDisposable
     public ShaderProgram? GBuffer, DeferredLight, Ssao, SsaoBlur, Ssr, VolFog, TaaResolve, DepthCopy;
     public ShaderProgram? Grid, Wireframe;
     /// <summary>Optional passes: null when their shader failed to compile (callers fall back).</summary>
-    public ShaderProgram? BloomShader, ExposureShader, DecalShader;
+    public ShaderProgram? BloomShader, ExposureShader, DecalShader, Fxaa;
 
     public FullscreenQuad? FsQuad;
     public ResourceCache? Cache;
@@ -34,7 +35,9 @@ public sealed class ViewRenderResources : IDisposable
     public DecalRenderer? Decals;
     public GPUFramebuffer? SceneFbo, GBufferFbo, SsaoFbo, SsaoBlurFbo;
     public GPUFramebuffer? SsrFbo, VolFogFbo, TaaHistoryFbo, TaaTempFbo;
-    public GPUFramebuffer? DofTempFbo, DofOutFbo;
+    public GPUFramebuffer? DofTempFbo, DofOutFbo, FxaaFbo;
+    /// <summary>Opaque scene copy and half-resolution particle targets (created on first use).</summary>
+    public SceneEffectTargets? EffectTargets;
     public uint ProbeCaptureFbo, ProbeCaptureDepthRbo;
     public int ProbeCaptureSize;
     public int SceneW, SceneH, GBufferW, GBufferH;
@@ -42,6 +45,56 @@ public sealed class ViewRenderResources : IDisposable
 
     /// <summary>GPU pass timers (null when the context has no timer queries).</summary>
     public GpuPassTimers? GpuTimers { get; private set; }
+
+    // ── Milestone 3 features (created on first use) ──
+    public TemporalState? TaaState;
+    public GtaoPass? Gtao;
+    public SsrHiZPass? SsrHiZ;
+    public FsrPass? Fsr;
+    public ForwardMsaaTarget? ForwardMsaa;
+    public ForwardVelocityTarget? ForwardVelocity;
+    public ClusteredLightSystem? Clusters;
+    public DecalGBufferPass? DecalGBuffer;
+    public DynamicResolution DynamicRes { get; } = new();
+    /// <summary>G-buffer was allocated with the velocity target (RT3).</summary>
+    public bool GBufferHasVelocity;
+
+    public TemporalState EnsureTemporal() => TaaState ??= new TemporalState(_gl!);
+
+    readonly System.Collections.Generic.Dictionary<(string, string, ShaderVariantKey), ShaderProgram?> _optional = new();
+    long _optionalGen = -1;
+
+    /// <summary>
+    /// Optional fullscreen (or <paramref name="vert"/>) program compiled on first request and cached per reload
+    /// generation; null when the deferred set is not built or compilation failed (callers fall back).
+    /// </summary>
+    public ShaderProgram? Optional(string frag, ShaderVariantKey? variant = null, string? vert = null)
+    {
+        var lib = Shaders;
+        if (lib == null) return null;
+        if (_optionalGen != lib.ReloadGeneration)
+        {
+            _optional.Clear();
+            _optionalGen = lib.ReloadGeneration;
+        }
+        var key = (vert ?? "", frag, variant ?? ShaderVariantKey.Empty);
+        if (_optional.TryGetValue(key, out var prog)) return prog;
+        prog = lib.GetBuiltin(vert ?? ShaderSources.Paths.FullscreenVert, frag, variant, throwOnInitialError: false);
+        _optional[key] = prog;
+        return prog;
+    }
+
+    static readonly ShaderVariantKey s_motionVectorsVariant = ShaderVariantKey.Of(("MOTION_VECTORS", null));
+
+    /// <summary><c>MOTION_VECTORS</c> variant of the G-buffer program (previous transforms → RT3 velocity).</summary>
+    public ShaderProgram? RequestGBufferMotion()
+        => GBuffer == null ? null : Optional(ShaderSources.Paths.GBufferFrag, s_motionVectorsVariant, ShaderSources.Paths.GBufferVert);
+
+    /// <summary>Forward-path velocity program (<c>MOTION_VECTORS</c> Standard vertex shader + velocity output).</summary>
+    public ShaderProgram? RequestForwardVelocity()
+        => Optional(ShaderSources.Paths.ForwardVelocityFrag, s_motionVectorsVariant, ShaderSources.Paths.StandardVert);
+
+    internal static ShaderVariantKey MotionVectorsVariant => s_motionVectorsVariant;
 
     /// <summary>Incremented whenever <see cref="EnsureShadowConfig"/> rebuilds the shadow maps.</summary>
     public int ShadowGeneration { get; private set; }
@@ -55,6 +108,84 @@ public sealed class ViewRenderResources : IDisposable
     private bool _includeVolFog;
     private ShaderVariantKey _terrainVariant = ShaderVariantKey.Empty;
     private long _seenReloadGen;
+    private bool _terrainGBufferRequested, _planetTerrainGBufferRequested;
+    private ShaderProgram? _terrainGBuffer, _planetTerrainGBuffer;
+
+    /// <summary>
+    /// <c>GBUFFER_PASS</c> variant of the terrain shader, compiled on first request (only scenes with a deferred
+    /// terrain pay for it). Null when the deferred set is not built or the variant failed to compile.
+    /// </summary>
+    public ShaderProgram? RequestTerrainGBuffer()
+    {
+        if (!_terrainGBufferRequested)
+        {
+            _terrainGBufferRequested = true;
+            CompileTerrainGBufferShaders(logProgress: true);
+        }
+        return _terrainGBuffer;
+    }
+
+    /// <summary><c>GBUFFER_PASS</c> variant of the planet terrain shader; same rules as <see cref="RequestTerrainGBuffer"/>.</summary>
+    public ShaderProgram? RequestPlanetTerrainGBuffer()
+    {
+        if (!_planetTerrainGBufferRequested)
+        {
+            _planetTerrainGBufferRequested = true;
+            CompileTerrainGBufferShaders(logProgress: true);
+        }
+        return _planetTerrainGBuffer;
+    }
+
+    /// <summary>Terrain G-buffer variant already compiled (no compile is triggered).</summary>
+    public bool TerrainGBufferReady => _terrainGBuffer != null;
+
+    /// <summary>Base terrain variant of this view (texture-unit dependent).</summary>
+    public ShaderVariantKey TerrainVariant => _terrainVariant;
+
+    /// <summary><paramref name="terrainVariant"/> plus <c>GBUFFER_PASS</c> (the key the deferred terrain pass compiles).</summary>
+    public static ShaderVariantKey TerrainGBufferVariant(ShaderVariantKey terrainVariant)
+    {
+        var defines = new System.Collections.Generic.Dictionary<string, string?>(StringComparer.Ordinal);
+        if (terrainVariant.ToDictionary() is { } baseDefines)
+            foreach (var kv in baseDefines) defines[kv.Key] = kv.Value;
+        defines["GBUFFER_PASS"] = null;
+        return ShaderVariantKey.FromDefines(defines);
+    }
+
+    /// <summary>Background compilation of lazily used programs (see <see cref="ShaderPrewarmScheduler"/>).</summary>
+    public ShaderPrewarmScheduler Prewarm { get; } = new();
+
+    /// <summary>
+    /// Advance the shader prewarm for this view (re-planned on scene / quality changes) within its per-frame budget.
+    /// Call at the start of a frame, before any draw. Returns true while work remains.
+    /// </summary>
+    public bool PumpShaderPrewarm(bool deferred)
+    {
+        if (_gl == null || Shaders == null) return false;
+        bool pending = Prewarm.Tick(_gl, this, deferred, out bool didWork);
+        if (didWork)
+            ShaderProgram.NotifyProgramUnbound(_gl);
+        return pending;
+    }
+
+    private void CompileTerrainGBufferShaders(bool logProgress)
+    {
+        var lib = Shaders;
+        if (lib == null || !_includeDeferred || GBuffer == null || DeferredLight == null) return;
+
+        if (_terrainGBufferRequested)
+        {
+            if (logProgress) Game_Engine.Core.Log.Info("[Shader] terrain-gbuffer");
+            _terrainGBuffer = lib.GetBuiltin(ShaderSources.Paths.TerrainVert, ShaderSources.Paths.TerrainFrag,
+                TerrainGBufferVariant(_terrainVariant), throwOnInitialError: false);
+        }
+        if (_planetTerrainGBufferRequested)
+        {
+            if (logProgress) Game_Engine.Core.Log.Info("[Shader] planet-gbuffer");
+            _planetTerrainGBuffer = lib.GetBuiltin(ShaderSources.Paths.PlanetTerrainVert, ShaderSources.Paths.PlanetTerrainFrag,
+                ShaderVariantKey.Of(("GBUFFER_PASS", null)), throwOnInitialError: false);
+        }
+    }
 
     public void Initialize(
         GL g,
@@ -179,6 +310,8 @@ public sealed class ViewRenderResources : IDisposable
         Globals?.BindAll();
         LocalShadowAtlas.Active = LocalShadows;
         DecalRenderer.Active = Decals;
+        MotionVectorStore.Active = TaaState?.MotionVectors;
+        ClusteredLightSystem.Active = Clusters;
 
         if (Shaders == null)
             return;
@@ -253,6 +386,7 @@ public sealed class ViewRenderResources : IDisposable
         BloomShader = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.BloomFrag, throwOnInitialError: false);
         ExposureShader = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.ExposureFrag, throwOnInitialError: false);
         DecalShader = lib.GetBuiltin(ShaderSources.Paths.DecalVert, ShaderSources.Paths.DecalFrag, throwOnInitialError: false);
+        Fxaa = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.FxaaFrag, throwOnInitialError: false);
 
         if (_includeVolFog && !_includeDeferred)
         {
@@ -312,6 +446,7 @@ public sealed class ViewRenderResources : IDisposable
                 DepthCopy = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DepthCopyFrag);
 #endif
             }
+            CompileTerrainGBufferShaders(logProgress);
         }
         else if (logProgress)
         {
@@ -336,6 +471,17 @@ public sealed class ViewRenderResources : IDisposable
         TaaTempFbo?.Dispose(); TaaTempFbo = null;
         DofTempFbo?.Dispose(); DofTempFbo = null;
         DofOutFbo?.Dispose(); DofOutFbo = null;
+        FxaaFbo?.Dispose(); FxaaFbo = null;
+        EffectTargets?.Dispose(); EffectTargets = null;
+        TaaState?.Dispose(); TaaState = null;
+        Gtao?.Dispose(); Gtao = null;
+        SsrHiZ?.Dispose(); SsrHiZ = null;
+        Fsr?.Dispose(); Fsr = null;
+        ForwardMsaa?.Dispose(); ForwardMsaa = null;
+        ForwardVelocity?.Dispose(); ForwardVelocity = null;
+        Clusters?.Dispose(); Clusters = null;
+        DecalGBuffer?.Dispose(); DecalGBuffer = null;
+        GBufferHasVelocity = false;
 
         if (_gl != null)
         {
@@ -366,7 +512,8 @@ public sealed class ViewRenderResources : IDisposable
         Standard = Depth = Sky = Terrain = Particle = Water = null;
         PlanetTerrain = PlanetWater = PlanetWaterfall = PlanetAtmosphere = PlanetRings = PlanetCloud = PlanetForestCanopy = PostProcess = DepthOfField = null;
         GBuffer = DeferredLight = Ssao = SsaoBlur = Ssr = VolFog = TaaResolve = DepthCopy = null;
+        _terrainGBuffer = _planetTerrainGBuffer = null;
         Grid = Wireframe = null;
-        BloomShader = ExposureShader = DecalShader = null;
+        BloomShader = ExposureShader = DecalShader = Fxaa = null;
     }
 }

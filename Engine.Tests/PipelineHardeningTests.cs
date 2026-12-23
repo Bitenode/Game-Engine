@@ -187,6 +187,46 @@ public sealed class PipelineHardeningTests : IDisposable
     }
 
     [Fact]
+    public void Collector_ShipsHdrSkiesAndCubeLuts_AndReportsMissingOnes()
+    {
+        var hdr = Path.GetFullPath(Write("P/Assets/Sky/studio.hdr", "#?RADIANCE"));
+        var lut = Path.GetFullPath(Write("P/Assets/Luts/look.cube", "LUT_3D_SIZE 2"));
+        var goneAbs = Path.Combine(_tempDir, "Elsewhere", "old.cube").Replace('\\', '/');
+        var scene = Write("P/Assets/Scenes/Level.scene", $$"""
+            { "version": 2, "root": [ { "name": "A", "behaviors": [
+              { "type": "Game_Engine.Core.Component.Skybox", "properties": { "HdriPath": "Assets/Sky/studio.hdr" } },
+              { "type": "Game_Engine.Core.Component.PostProcessVolume", "properties": { "LutPath": "Assets/Luts/look.cube" } },
+              { "type": "Game_Engine.Core.Component.Skybox", "properties": { "HdriPath": "Assets/Sky/gone.hdr" } },
+              { "type": "Game_Engine.Core.Component.PostProcessVolume", "properties": { "LutPath": "Assets/Luts/gone.cube" } },
+              { "type": "Game_Engine.Core.Component.PostProcessVolume", "properties": { "LutPath": "{{goneAbs}}" } },
+              { "type": "Game_Engine.Core.Component.Skybox", "properties": { "TexturePath": "Assets/Tex/gone.png" } }
+            ] } ] }
+            """);
+        var proj = new Project { Id = Guid.NewGuid(), Name = "L", RootPath = Path.Combine(_tempDir, "P") };
+
+        var result = BuildAssetCollector.Collect(proj, new[] { scene });
+
+        Assert.Contains(".hdr", BuildAssetCollector.KnownAssetExtensions);
+        Assert.Contains(".cube", BuildAssetCollector.KnownAssetExtensions);
+        Assert.Contains(hdr, result.Files);
+        Assert.Contains(lut, result.Files);
+        Assert.Contains("Assets/Sky/gone.hdr", result.Unresolved);
+        Assert.Contains("Assets/Luts/gone.cube", result.Unresolved);
+        Assert.Contains(goneAbs, result.Unresolved);
+        // Missing relative paths of other types are still not reported.
+        Assert.DoesNotContain("Assets/Tex/gone.png", result.Unresolved);
+
+        var reportPath = Path.Combine(_tempDir, "Out", "BuildAssetsReport.txt");
+        BuildAssetCollector.WriteReport(result, reportPath);
+        var report = File.ReadAllText(reportPath);
+        Assert.Contains("Missing: 3 referenced file(s)", report);
+        Assert.Contains("Assets/Luts/gone.cube  <-  scene Assets/Scenes/Level.scene", report);
+        Assert.Contains("Assets/Sky/gone.hdr", report);
+        Assert.Contains(hdr, report);
+        Assert.Contains(lut, report);
+    }
+
+    [Fact]
     public void ValidateForBuild_ReportsUnknownComponentAndNewerFormat()
     {
         var bad = Write("P/Assets/Bad.scene",

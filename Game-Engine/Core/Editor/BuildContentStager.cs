@@ -139,13 +139,25 @@ public static class BuildContentStager
         IReadOnlyList<(string Source, string Entry)> cooked,
         BuildAssetCollector.Result collected,
         out int dropped)
+        => DropSourcesReplacedByCooked(entries, cooked, collected, e => Path.ChangeExtension(e, ".dds"), out dropped);
+
+    /// <summary>
+    /// <see cref="DropSourcesReplacedByDds"/> for any cooked format: <paramref name="cookedEntryFor"/> maps an image
+    /// entry to the cooked entry the player falls back to (<c>.dds</c>, or <c>.etc2.ktx2</c> on Android).
+    /// </summary>
+    public static List<(string Source, string Entry)> DropSourcesReplacedByCooked(
+        IReadOnlyList<(string Source, string Entry)> entries,
+        IReadOnlyList<(string Source, string Entry)> cooked,
+        BuildAssetCollector.Result collected,
+        Func<string, string> cookedEntryFor,
+        out int dropped)
     {
         var ddsEntries = new HashSet<string>(cooked.Select(c => c.Entry), StringComparer.OrdinalIgnoreCase);
         var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (source, entry) in entries)
         {
             if (!IsBakeableImage(entry)) continue;
-            if (!ddsEntries.Contains(Path.ChangeExtension(entry, ".dds").Replace('\\', '/'))) continue;
+            if (!ddsEntries.Contains(cookedEntryFor(entry).Replace('\\', '/'))) continue;
             var full = Path.GetFullPath(source);
             if (!collected.MaterialTextures.Contains(full) || collected.NonMaterialFiles.Contains(full)) continue;
             replaced.Add(entry);
@@ -161,7 +173,7 @@ public static class BuildContentStager
                 var image = entry[..^suffix.Length];
                 if (replaced.Contains(image))
                 {
-                    result.Add((source, Path.ChangeExtension(image, ".dds").Replace('\\', '/') + suffix));
+                    result.Add((source, cookedEntryFor(image).Replace('\\', '/') + suffix));
                     continue;
                 }
             }
@@ -320,8 +332,9 @@ public static class BuildContentStager
                     File.SetLastWriteTimeUtc(staged, File.GetLastWriteTimeUtc(image));
                 }
                 var dds = TextureBcCompression.GetSidecarDdsPath(staged);
-                bool fresh = File.Exists(dds) && File.GetLastWriteTimeUtc(dds) >= File.GetLastWriteTimeUtc(staged);
-                if (fresh || BakeTexture(staged, ignoreRuntimeCaps: true))
+                var import = TextureImportSettings.Load(image);
+                bool fresh = IsCookedDdsCurrent(staged, dds, import);
+                if (fresh || BakeTexture(staged, ignoreRuntimeCaps: true, import))
                 {
                     if (File.Exists(dds)) result.Add((dds, ddsEntry));
                 }
@@ -335,15 +348,50 @@ public static class BuildContentStager
     }
 
     /// <summary>
-    /// Write a BC-compressed sidecar <c>.dds</c> for <paramref name="imagePath"/>. Small images (the renderer only
-    /// compresses above 512 px) and failures return false. Normal maps get BC5, other maps BC1/BC3.
+    /// True when <paramref name="ddsPath"/> is a usable cook of <paramref name="imagePath"/>: at least as new as the
+    /// image and still wanted by the size rule. A cook of a small image whose Force Compression was turned off
+    /// since is deleted, so the build ships the source again.
     /// </summary>
-    public static bool BakeTexture(string imagePath, bool ignoreRuntimeCaps)
+    internal static bool IsCookedDdsCurrent(string imagePath, string ddsPath, TextureImportSettings? import)
+    {
+        if (!File.Exists(ddsPath)) return false;
+        if (TryReadDdsSize(ddsPath, out int w, out int h) && !TextureImportSettings.PassesCompressionSizeRule(w, h, import))
+        {
+            try { MakeWritable(ddsPath); File.Delete(ddsPath); }
+            catch (Exception ex) { Log.Warning($"[Build] Could not remove stale compressed texture '{ddsPath}': {ex.Message}"); }
+            return false;
+        }
+        return File.GetLastWriteTimeUtc(ddsPath) >= File.GetLastWriteTimeUtc(imagePath);
+    }
+
+    static bool TryReadDdsSize(string ddsPath, out int width, out int height)
+    {
+        width = height = 0;
+        try
+        {
+            Span<byte> head = stackalloc byte[20];
+            using var fs = File.OpenRead(ddsPath);
+            if (fs.Read(head) != head.Length || head[0] != 'D' || head[1] != 'D' || head[2] != 'S' || head[3] != ' ')
+                return false;
+            height = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(head[12..]);
+            width = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(head[16..]);
+            return width > 0 && height > 0;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Write a BC-compressed sidecar <c>.dds</c> for <paramref name="imagePath"/>. Small images (the renderer only
+    /// compresses above 512 px unless the import settings force it) and failures return false. Normal maps get BC5,
+    /// other maps BC1/BC3. <paramref name="import"/> defaults to the image's own sidecar.
+    /// </summary>
+    public static bool BakeTexture(string imagePath, bool ignoreRuntimeCaps, TextureImportSettings? import = null)
     {
         try
         {
             var tex = Texture2D.FromFileUncached(imagePath);
-            if (tex.Width <= 512 && tex.Height <= 512) return false;
+            if (!TextureImportSettings.PassesCompressionSizeRule(tex.Width, tex.Height, import ?? TextureImportSettings.Load(imagePath)))
+                return false;
             bool alpha = TextureBcCompression.HasMeaningfulAlpha(tex.Rgba, tex.Width, tex.Height);
             var usage = GuessUsage(imagePath);
             // bptc: false. BC7 needs feature level 11, which an Xbox One UWP title and older GPUs lack.

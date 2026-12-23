@@ -39,14 +39,23 @@ public static class BuildAssetCollector
         /// </summary>
         public Dictionary<string, string> PathRemap { get; } = new(StringComparer.Ordinal);
 
-        /// <summary>Absolute paths that were found neither on this machine nor under Assets.</summary>
+        /// <summary>
+        /// Referenced files that were found neither on this machine nor under Assets: absolute paths, and
+        /// project-relative paths of types only ever loaded by path (HDR skies, <c>.cube</c> LUTs).
+        /// </summary>
         public List<string> Unresolved { get; } = new();
+
+        /// <summary>The first scene or document that named each <see cref="Unresolved"/> path.</summary>
+        public Dictionary<string, string> UnresolvedReasons { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// Images named by a <c>.material</c> file. Only these go through the renderer's compressed-texture
         /// path; sky, terrain-layer and UI images are uploaded as plain RGBA.
         /// </summary>
         public HashSet<string> MaterialTextures { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Material slots (the <c>textures</c> keys) each material image fills, for picking a block format.</summary>
+        public Dictionary<string, HashSet<MaterialTexture.TexUsage>> MaterialTextureUsages { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Files also referenced outside a <c>.material</c> (scenes, terrain, UI, folders).</summary>
         public HashSet<string> NonMaterialFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -92,6 +101,25 @@ public static class BuildAssetCollector
         ".cs", ".meta", ".scene", ".csproj", ".sln", ".dll", ".exe", ".pdb", ".bak"
     };
 
+    // A referenced file with one of these extensions that cannot be found is reported as missing.
+    private static readonly HashSet<string> AssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tif", ".tiff", ".dds", ".hdr", ".pic", ".cube",
+        ".fbx", ".obj", ".gltf", ".glb", ".dae",
+        ".wav", ".mp3", ".ogg", ".flac",
+        ".material", ".prefab", ".json", ".boneanim", ".ttf", ".otf"
+    };
+
+    // Loaded only through a component path (Skybox.HdriPath, PostProcessVolume.LutPath), never found by name,
+    // so a project-relative reference that does not exist is reported as missing too.
+    private static readonly HashSet<string> PathOnlyExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".hdr", ".pic", ".cube"
+    };
+
+    /// <summary>Extensions whose unresolvable references are reported (tests / docs).</summary>
+    public static IReadOnlyCollection<string> KnownAssetExtensions => AssetExtensions;
+
     /// <summary>
     /// Text report of what the build ships and why, largest reasons first, then every file with its reason.
     /// Returns the reasons with their file count and size, largest first.
@@ -107,6 +135,15 @@ public static class BuildAssetCollector
         var sb = new StringBuilder();
         sb.AppendLine($"Build assets: {rows.Count} file(s), {rows.Sum(r => r.Bytes) / (1024.0 * 1024.0):F0} MB");
         sb.AppendLine();
+        if (result.Unresolved.Count > 0)
+        {
+            sb.AppendLine($"Missing: {result.Unresolved.Count} referenced file(s) not found, so not in the build:");
+            foreach (var missing in result.Unresolved)
+                sb.AppendLine(result.UnresolvedReasons.TryGetValue(missing, out var why)
+                    ? $"  {missing}  <-  {why}"
+                    : $"  {missing}");
+            sb.AppendLine();
+        }
         sb.AppendLine("By reason (largest first):");
         foreach (var g in groups)
             sb.AppendLine($"  {g.Bytes / (1024.0 * 1024.0),9:F1} MB  {g.Files,6} file(s)  {g.Reason}");
@@ -141,6 +178,7 @@ public static class BuildAssetCollector
         var triedStrings = new HashSet<string>(StringComparer.Ordinal);
         Dictionary<string, List<string>>? byName = null; // file name → every file under Assets with that name
         bool inMaterial = false;                           // the document being read is a .material
+        MaterialTexture.TexUsage? materialUsage = null;    // the material slot being read (its "textures" key)
         bool planetContentAdded = false;
         string reason = "";
 
@@ -207,7 +245,7 @@ public static class BuildAssetCollector
 
         void Reference(string raw, bool fromScene)
         {
-            if (!triedStrings.Add((fromScene ? "s|" : inMaterial ? "m|" : "d|") + raw)) return;
+            if (!triedStrings.Add((fromScene ? "s|" : inMaterial ? "m" + materialUsage + "|" : "d|") + raw)) return;
             var stored = Unescape(raw).Trim();
             if (stored.Length == 0) return;
 
@@ -217,14 +255,25 @@ public static class BuildAssetCollector
                 return;
             }
 
+            bool exists = false;
             foreach (var candidate in new[] { Combine(rootPath, stored), Combine(assetsRoot, stored) })
             {
-                if (candidate != null && File.Exists(candidate) && IsUnder(candidate, assetsRoot))
+                if (candidate == null || !File.Exists(candidate)) continue;
+                exists = true;
+                if (IsUnder(candidate, assetsRoot))
                 {
                     AddFile(candidate);
                     return;
                 }
             }
+            if (!exists && PathOnlyExtensions.Contains(Path.GetExtension(stored)))
+                AddUnresolved(stored);
+        }
+
+        void AddUnresolved(string stored)
+        {
+            if (unresolved.Add(stored))
+                result.UnresolvedReasons.TryAdd(stored, reason);
         }
 
         void ReferenceRooted(string raw, string stored, bool fromScene)
@@ -285,7 +334,7 @@ public static class BuildAssetCollector
             }
             else if (LooksLikeAsset(stored))
             {
-                unresolved.Add(stored);
+                AddUnresolved(stored);
             }
         }
 
@@ -314,7 +363,16 @@ public static class BuildAssetCollector
             abs = Path.GetFullPath(abs);
             var ext = Path.GetExtension(abs);
             if (NeverPacked.Contains(ext)) return;
-            if (inMaterial) result.MaterialTextures.Add(abs);
+            if (inMaterial)
+            {
+                result.MaterialTextures.Add(abs);
+                if (materialUsage is { } slotUsage)
+                {
+                    if (!result.MaterialTextureUsages.TryGetValue(abs, out var usages))
+                        result.MaterialTextureUsages[abs] = usages = new HashSet<MaterialTexture.TexUsage>();
+                    usages.Add(slotUsage);
+                }
+            }
             else result.NonMaterialFiles.Add(abs);
             if (!files.Add(abs)) return;
             result.Reasons.TryAdd(abs, reason);
@@ -481,7 +539,9 @@ public static class BuildAssetCollector
                     var value = prop.Value.GetString();
                     if (string.IsNullOrWhiteSpace(value)) continue;
                     // GetString() already unescaped it. Reference() expects the text as written in the file.
-                    Reference(value.Replace("\\", "\\\\"), fromScene: false);
+                    materialUsage = Enum.TryParse<MaterialTexture.TexUsage>(prop.Name, ignoreCase: true, out var u) ? u : null;
+                    try { Reference(value.Replace("\\", "\\\\"), fromScene: false); }
+                    finally { materialUsage = null; }
                 }
             }
             catch (Exception ex)
@@ -576,13 +636,7 @@ public static class BuildAssetCollector
         => char.IsLetterOrDigit(c) || c is '_' or '-' or '.' or ' ' or '(' or ')' or '&' or '\'';
 
     private static bool LooksLikeAsset(string stored)
-    {
-        var ext = Path.GetExtension(stored).ToLowerInvariant();
-        return ext is ".png" or ".jpg" or ".jpeg" or ".tga" or ".bmp" or ".tif" or ".tiff" or ".dds" or ".hdr"
-            or ".fbx" or ".obj" or ".gltf" or ".glb" or ".dae"
-            or ".wav" or ".mp3" or ".ogg" or ".flac"
-            or ".material" or ".prefab" or ".json" or ".boneanim" or ".ttf" or ".otf";
-    }
+        => AssetExtensions.Contains(Path.GetExtension(stored));
 
     /// <summary>JSON and C# string escapes that occur in paths: <c>\\</c>, <c>\/</c> and <c>\"</c>.</summary>
     private static string Unescape(string raw)

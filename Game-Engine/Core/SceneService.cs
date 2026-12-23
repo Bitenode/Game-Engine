@@ -38,10 +38,16 @@ namespace Game_Engine.Core
 
                 _root = value ?? new ObservableCollection<GameObject>();
                 _root.CollectionChanged += OnRootChanged;
+                Interlocked.Increment(ref s_sceneGeneration);
 
                 Changed?.Invoke();
             }
         }
+
+        static long s_sceneGeneration;
+
+        /// <summary>Incremented whenever the whole scene is replaced (load, clear, new root collection).</summary>
+        public static long SceneGeneration => Interlocked.Read(ref s_sceneGeneration);
 
         /// <summary>Replace the current root collection (e.g. when loading a scene).</summary>
         public static void AttachRoot(ObservableCollection<GameObject> root) => Root = root;
@@ -183,6 +189,7 @@ namespace Game_Engine.Core
             _root.CollectionChanged += OnRootChanged;
             if (RuntimeLifecycle.IsPlaying)
                 foreach (var go in new List<GameObject>(_root)) RuntimeLifecycle.OnAttached(go);
+            Interlocked.Increment(ref s_sceneGeneration);
             RaiseChanged(markDirty: true);
         }
 
@@ -209,6 +216,7 @@ namespace Game_Engine.Core
             _root.CollectionChanged -= OnRootChanged;
             _root.Clear();
             _root.CollectionChanged += OnRootChanged;
+            Interlocked.Increment(ref s_sceneGeneration);
             RaiseChanged(markDirty: true);
         }
 

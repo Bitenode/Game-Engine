@@ -61,6 +61,11 @@ public sealed class TextureImportSettings : IEquatable<TextureImportSettings>
     public int Anisotropy { get; set; } = MaxAnisotropyLevel;
     /// <summary>Upload as an sRGB internal format so sampling returns linear color. Off keeps the engine's current look.</summary>
     public bool Srgb { get; set; }
+    /// <summary>
+    /// Block-compress this image in material slots even when it is 512 px or smaller (those normally stay RGBA
+    /// because compression saves little and costs quality). Applies to runtime BC sidecars and build cooks.
+    /// </summary>
+    public bool ForceCompression { get; set; }
 
     /// <summary>Engine defaults; identical to uploads without a sidecar.</summary>
     public static TextureImportSettings Default => new();
@@ -123,6 +128,19 @@ public sealed class TextureImportSettings : IEquatable<TextureImportSettings>
 
     public TextureImportSettings Clone() => (TextureImportSettings)MemberwiseClone();
 
+    /// <summary>
+    /// <paramref name="import"/> (or the image's implicit defaults) with <see cref="Srgb"/> on, for color textures
+    /// in Linear color space. Normal maps are returned unchanged.
+    /// </summary>
+    public static TextureImportSettings? WithSrgb(TextureImportSettings? import, string? imagePath)
+    {
+        var baseline = import ?? ImplicitDefaultFor(imagePath);
+        if (baseline.Srgb || baseline.Type == TextureImportType.NormalMap) return import;
+        var copy = baseline.Clone();
+        copy.Srgb = true;
+        return copy;
+    }
+
     /// <summary>Clamp out-of-range values read from a hand-edited sidecar.</summary>
     public void Sanitize()
     {
@@ -135,10 +153,20 @@ public sealed class TextureImportSettings : IEquatable<TextureImportSettings>
 
     public bool Equals(TextureImportSettings? o) =>
         o != null && Type == o.Type && Filter == o.Filter && Wrap == o.Wrap
-        && Mipmaps == o.Mipmaps && Anisotropy == o.Anisotropy && Srgb == o.Srgb;
+        && Mipmaps == o.Mipmaps && Anisotropy == o.Anisotropy && Srgb == o.Srgb
+        && ForceCompression == o.ForceCompression;
 
     public override bool Equals(object? obj) => obj is TextureImportSettings s && Equals(s);
-    public override int GetHashCode() => HashCode.Combine(Type, Filter, Wrap, Mipmaps, Anisotropy, Srgb);
+    public override int GetHashCode() => HashCode.Combine(Type, Filter, Wrap, Mipmaps, Anisotropy, Srgb, ForceCompression);
+
+    /// <summary>
+    /// The size rule shared by runtime compression and build cooks: images up to 512 px per side stay uncompressed
+    /// unless the import settings force compression.
+    /// </summary>
+    public const int SmallTextureEdge = 512;
+
+    public static bool PassesCompressionSizeRule(int width, int height, TextureImportSettings? import)
+        => (import?.ForceCompression ?? false) || width > SmallTextureEdge || height > SmallTextureEdge;
 
     // ---------------- GL mapping (pure, no GL context needed) ----------------
 

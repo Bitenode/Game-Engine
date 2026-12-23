@@ -21,13 +21,11 @@ vec3 RGBToYCoCg(vec3 c)
     return vec3(Y, Co, Cg);
 }
 
+// Exact inverse of RGBToYCoCg (mirrored by TemporalMath.YCoCgToRgb).
 vec3 YCoCgToRGB(vec3 ycocg)
 {
-    float t = ycocg.x - ycocg.z * 0.5;
-    float g = ycocg.x + ycocg.z * 0.5;
-    float b = t - ycocg.y * 0.5;
-    float r = t + ycocg.y * 0.5;
-    return vec3(r, g, b);
+    float t = ycocg.x - ycocg.z;
+    return vec3(t + ycocg.y, ycocg.x + ycocg.z, t - ycocg.y);
 }
 
 vec3 WorldPosFromDepth(float depth, vec2 uv)
@@ -53,22 +51,19 @@ void main()
     vec2 huv = pclip.xy / pclip.w * 0.5 + 0.5;
     vec3 hist = texture(uHistory, huv).rgb;
 
-    vec3 minC = curr, maxC = curr;
+    // Neighbourhood box built in YCoCg per sample (RGB min/max do not map to a valid YCoCg box).
+    vec3 yMin = RGBToYCoCg(curr), yMax = yMin;
     for (int x = -1; x <= 1; x++)
     {
         for (int y = -1; y <= 1; y++)
         {
-            vec3 s = texture(uCurr, vUV + vec2(float(x), float(y)) * uTexel).rgb;
-            minC = min(minC, s);
-            maxC = max(maxC, s);
+            vec3 s = RGBToYCoCg(texture(uCurr, vUV + vec2(float(x), float(y)) * uTexel).rgb);
+            yMin = min(yMin, s);
+            yMax = max(yMax, s);
         }
     }
 
-    vec3 yHist = RGBToYCoCg(hist);
-    vec3 yMin = RGBToYCoCg(minC);
-    vec3 yMax = RGBToYCoCg(maxC);
-    yHist = clamp(yHist, yMin, yMax);
-    hist = YCoCgToRGB(yHist);
+    hist = YCoCgToRGB(clamp(RGBToYCoCg(hist), yMin, yMax));
 
     vec3 resolved = mix(hist, curr, uAlpha);
     vec3 blur = (texture(uCurr, vUV + vec2(uTexel.x, 0.0)).rgb

@@ -11,12 +11,21 @@ uniform int   uAlignVelocity;
 uniform int   uParticleLook;       // 0 soft circle / textured billboard, 1 rain streak, 2 flame
 uniform float uStretchLength;
 uniform vec3  uFallDir;
+uniform int   uFlipbookBlend;      // 1 = cross-fade toward the next sprite-sheet frame
 
 out vec4 vColor;
 out vec2 vUV;
+out vec3 vUV2Blend;                // xy = next frame UV, z = blend weight
 out vec2 vQuadUV;
 out vec3 vWorldPos;
 flat out int vInstanceID;
+
+vec2 FlipbookCellUV(float frame, float cols, float rows, vec2 baseUV)
+{
+    float row = floor((frame + 0.5) / cols);
+    float col = frame - row * cols;
+    return vec2((col + baseUV.x) / cols, (row + baseUV.y) / rows);
+}
 
 void main()
 {
@@ -36,14 +45,17 @@ void main()
     if (totalFrames > 1.5)
     {
         float age01 = clamp(aInstParams.y, 0.0, 0.9999);
-        float frameIdx = floor(age01 * totalFrames);
-        float col = mod(frameIdx, cols);
-        float row = floor(frameIdx / cols);
-        vUV = vec2((col + baseUV.x) / cols, (row + baseUV.y) / rows);
+        float f = age01 * totalFrames;
+        float frame0 = min(floor(f), totalFrames - 1.0);
+        float frame1 = min(frame0 + 1.0, totalFrames - 1.0);
+        vUV = FlipbookCellUV(frame0, cols, rows, baseUV);
+        float blend = (uFlipbookBlend != 0 && frame1 > frame0) ? clamp(f - frame0, 0.0, 1.0) : 0.0;
+        vUV2Blend = vec3(FlipbookCellUV(frame1, cols, rows, baseUV), blend);
     }
     else
     {
         vUV = baseUV;
+        vUV2Blend = vec3(baseUV, 0.0);
     }
 
     vec3 camRight = vec3(uView[0][0], uView[1][0], uView[2][0]);

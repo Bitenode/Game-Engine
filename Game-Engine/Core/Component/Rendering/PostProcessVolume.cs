@@ -4,8 +4,31 @@ using SN = System.Numerics;
 
 namespace Game_Engine.Core.Component
 {
-    /// <summary>Tone mapping operator for HDR → LDR conversion.</summary>
-    public enum ToneMapping { None, Reinhard, ACES }
+    /// <summary>
+    /// Tone mapping operator for HDR → LDR conversion. Saved by value: append new members only.
+    /// ACES is Hill's ACESFitted in Linear projects and the legacy Narkowicz curve in Gamma projects.
+    /// </summary>
+    public enum ToneMapping { None, Reinhard, ACES, Neutral, AgX }
+
+    /// <summary>How <see cref="PostProcessVolume"/> exposure is specified.</summary>
+    public enum ExposureMode
+    {
+        /// <summary>Linear multiplier (<see cref="PostProcessVolume.Exposure"/>) × 2^compensation.</summary>
+        Multiplier,
+        /// <summary>Physical camera: 2^compensation / (1.2 · 2^EV100).</summary>
+        EV100,
+    }
+
+    /// <summary>Where color grading runs.</summary>
+    public enum GradingMode
+    {
+        /// <summary>Lut in Linear projects, Legacy in Gamma projects.</summary>
+        Auto,
+        /// <summary>Tone map, then brightness/contrast/saturation/lift-gamma-gain in display space (pre-2.0 look).</summary>
+        Legacy,
+        /// <summary>Baked 32³ LUT: white balance, log contrast and the rest in linear HDR before tone mapping.</summary>
+        Lut,
+    }
 
     /// <summary>
     /// Post-processing volume component. Attach to a camera or a volume trigger
@@ -80,6 +103,37 @@ namespace Game_Engine.Core.Component
         [Persist] public SN.Vector3 Gamma { get; set; } = SN.Vector3.One;
         /// <summary>Highlight multiplier per channel (1 = neutral).</summary>
         [Persist] public SN.Vector3 Gain { get; set; } = SN.Vector3.One;
+        /// <summary>Auto: baked LUT in Linear projects, legacy display-space grading in Gamma projects.</summary>
+        [Persist] public GradingMode GradingMode { get; set; } = GradingMode.Auto;
+        /// <summary>Multiplier uses <see cref="Exposure"/>; EV100 uses <see cref="ExposureEV100"/>. Both add <see cref="ExposureCompensation"/>.</summary>
+        [Persist] public ExposureMode ExposureMode { get; set; } = ExposureMode.Multiplier;
+        /// <summary>Camera exposure value at ISO 100 (EV100 mode). Higher = darker image.</summary>
+        [Persist] public float ExposureEV100 { get; set; } = 0f;
+        /// <summary>Exposure offset in stops (both modes).</summary>
+        [Persist] public float ExposureCompensation { get; set; } = 0f;
+        /// <summary>White balance temperature (Lut grading). Positive = warmer.</summary>
+        [Persist, Range(-100f, 100f)] public float Temperature { get; set; } = 0f;
+        /// <summary>White balance tint (Lut grading). Positive = magenta, negative = green.</summary>
+        [Persist, Range(-100f, 100f)] public float Tint { get; set; } = 0f;
+        /// <summary>Shadows tint multiplier (Lut grading, 1 = neutral).</summary>
+        [Persist] public SN.Vector3 Shadows { get; set; } = SN.Vector3.One;
+        /// <summary>Midtones tint multiplier (Lut grading, 1 = neutral).</summary>
+        [Persist] public SN.Vector3 Midtones { get; set; } = SN.Vector3.One;
+        /// <summary>Highlights tint multiplier (Lut grading, 1 = neutral).</summary>
+        [Persist] public SN.Vector3 Highlights { get; set; } = SN.Vector3.One;
+        /// <summary>Scene luminance where the shadows weight starts to fall off.</summary>
+        [Persist, Range(0f, 1f)] public float ShadowsStart { get; set; } = 0f;
+        /// <summary>Scene luminance where the shadows weight reaches 0.</summary>
+        [Persist, Range(0f, 1f)] public float ShadowsEnd { get; set; } = 0.3f;
+        /// <summary>Scene luminance where the highlights weight starts to rise.</summary>
+        [Persist, Range(0f, 1f)] public float HighlightsStart { get; set; } = 0.55f;
+        /// <summary>Scene luminance where the highlights weight reaches 1.</summary>
+        [Persist, Range(0f, 1f)] public float HighlightsEnd { get; set; } = 1f;
+        /// <summary>Optional <c>.cube</c> 3D LUT applied in display space (Lut grading).</summary>
+        [Persist, AssetPath(".cube", DialogTitle = "Import Color LUT", FilterName = "Cube LUT")]
+        public string LutPath { get; set; } = "";
+        /// <summary>Blend between the graded image (0) and the user LUT result (1).</summary>
+        [Persist, Range(0f, 1f)] public float LutContribution { get; set; } = 1f;
 
         // ── Vignette ──
         [Persist] public bool VignetteEnabled { get; set; } = false;
@@ -365,6 +419,30 @@ namespace Game_Engine.Core.Component
         public SN.Vector3 Lift = SN.Vector3.Zero;
         public SN.Vector3 Gamma = SN.Vector3.One;
         public SN.Vector3 Gain = SN.Vector3.One;
+        public GradingMode GradingMode = GradingMode.Auto;
+        public ExposureMode ExposureMode = ExposureMode.Multiplier;
+        public float ExposureEV100;
+        public float ExposureCompensation;
+        public float Temperature;
+        public float Tint;
+        public SN.Vector3 Shadows = SN.Vector3.One;
+        public SN.Vector3 Midtones = SN.Vector3.One;
+        public SN.Vector3 Highlights = SN.Vector3.One;
+        public float ShadowsStart;
+        public float ShadowsEnd = 0.3f;
+        public float HighlightsStart = 0.55f;
+        public float HighlightsEnd = 1f;
+        public string LutPath = "";
+        public float LutContribution = 1f;
+
+        /// <summary>Final exposure multiplier (before auto exposure) from the exposure mode, value and compensation.</summary>
+        public float EffectiveExposure => ExposureMode == ExposureMode.EV100
+            ? Game_Engine.Core.Rendering.ToneMappingMath.ExposureFromEv100(ExposureEV100, ExposureCompensation)
+            : Exposure * MathF.Pow(2f, ExposureCompensation);
+
+        /// <summary>True when grading runs through the baked LUT (<see cref="GradingMode.Auto"/> follows the color space).</summary>
+        public bool UsesLutGrading(bool linearColorSpace)
+            => GradingMode == GradingMode.Lut || (GradingMode == GradingMode.Auto && linearColorSpace);
 
         // Vignette
         public bool VignetteEnabled;
@@ -454,6 +532,21 @@ namespace Game_Engine.Core.Component
             Lift = v.Lift;
             Gamma = v.Gamma;
             Gain = v.Gain;
+            GradingMode = v.GradingMode;
+            ExposureMode = v.ExposureMode;
+            ExposureEV100 = v.ExposureEV100;
+            ExposureCompensation = v.ExposureCompensation;
+            Temperature = v.Temperature;
+            Tint = v.Tint;
+            Shadows = v.Shadows;
+            Midtones = v.Midtones;
+            Highlights = v.Highlights;
+            ShadowsStart = v.ShadowsStart;
+            ShadowsEnd = v.ShadowsEnd;
+            HighlightsStart = v.HighlightsStart;
+            HighlightsEnd = v.HighlightsEnd;
+            LutPath = v.LutPath ?? "";
+            LutContribution = v.LutContribution;
 
             VignetteEnabled = v.VignetteEnabled;
             VignetteIntensity = v.VignetteIntensity;
@@ -497,6 +590,23 @@ namespace Game_Engine.Core.Component
             Lift = SN.Vector3.Lerp(SN.Vector3.Zero, Lift, t);
             Gamma = SN.Vector3.Lerp(SN.Vector3.One, Gamma, t);
             Gain = SN.Vector3.Lerp(SN.Vector3.One, Gain, t);
+            if (ExposureMode == ExposureMode.EV100)
+            {
+                // Fade from neutral in stops and continue as a plain multiplier.
+                Exposure = MathF.Pow(2f, t * MathF.Log2(MathF.Max(EffectiveExposure, 1e-6f)));
+                ExposureMode = ExposureMode.Multiplier;
+                ExposureCompensation = 0f;
+            }
+            else
+            {
+                ExposureCompensation *= t;
+            }
+            Temperature *= t;
+            Tint *= t;
+            Shadows = SN.Vector3.Lerp(SN.Vector3.One, Shadows, t);
+            Midtones = SN.Vector3.Lerp(SN.Vector3.One, Midtones, t);
+            Highlights = SN.Vector3.Lerp(SN.Vector3.One, Highlights, t);
+            LutContribution *= t;
             VignetteIntensity *= t;
             VolumetricFogDensity *= t;
             DoFMaxBlurRadius *= t;
@@ -544,6 +654,8 @@ namespace Game_Engine.Core.Component
             FogHeightBased = t >= 0.5f ? v.FogHeightBased : FogHeightBased;
             FogHeightFalloff = Lerp(FogHeightFalloff, v.FogHeightFalloff, t);
 
+            float prevEffectiveExposure = EffectiveExposure;
+            ExposureMode prevExposureMode = ExposureMode;
             ColorGradingEnabled = ColorGradingEnabled || v.ColorGradingEnabled;
             Brightness = Lerp(Brightness, v.ColorGradingEnabled ? v.Brightness : 0f, t);
             Contrast = Lerp(Contrast, v.ColorGradingEnabled ? v.Contrast : 1f, t);
@@ -554,6 +666,7 @@ namespace Game_Engine.Core.Component
             Lift = SN.Vector3.Lerp(Lift, v.ColorGradingEnabled ? v.Lift : SN.Vector3.Zero, t);
             Gamma = SN.Vector3.Lerp(Gamma, v.ColorGradingEnabled ? v.Gamma : SN.Vector3.One, t);
             Gain = SN.Vector3.Lerp(Gain, v.ColorGradingEnabled ? v.Gain : SN.Vector3.One, t);
+            BlendGradingExtras(v, t, prevEffectiveExposure, prevExposureMode);
 
             VignetteEnabled = VignetteEnabled || v.VignetteEnabled;
             VignetteIntensity = Lerp(VignetteIntensity, v.VignetteEnabled ? v.VignetteIntensity : 0f, t);
@@ -582,6 +695,60 @@ namespace Game_Engine.Core.Component
             DoFMaxBlurRadius = Lerp(DoFMaxBlurRadius, v.DepthOfFieldEnabled ? v.DoFMaxBlurRadius : 0f, t);
             DoFNearBlurScale = Lerp(DoFNearBlurScale, v.DoFNearBlurScale, t);
             DoFFarBlurScale = Lerp(DoFFarBlurScale, v.DoFFarBlurScale, t);
+        }
+
+        void BlendGradingExtras(PostProcessVolume v, float t, float prevEffectiveExposure, ExposureMode prevExposureMode)
+        {
+            bool vg = v.ColorGradingEnabled;
+            if (t >= 0.5f && vg) GradingMode = v.GradingMode;
+
+            var vMode = vg ? v.ExposureMode : ExposureMode.Multiplier;
+            if (prevExposureMode == vMode)
+            {
+                ExposureEV100 = Lerp(ExposureEV100, v.ExposureEV100, t);
+                ExposureCompensation = Lerp(ExposureCompensation, vg ? v.ExposureCompensation : 0f, t);
+            }
+            else
+            {
+                // Mixed modes: blend the resulting multipliers in stops and continue as a multiplier.
+                float vExposure = !vg ? 1f
+                    : vMode == ExposureMode.EV100
+                        ? Game_Engine.Core.Rendering.ToneMappingMath.ExposureFromEv100(v.ExposureEV100, v.ExposureCompensation)
+                        : v.Exposure * MathF.Pow(2f, v.ExposureCompensation);
+                float a = MathF.Log2(MathF.Max(prevEffectiveExposure, 1e-6f));
+                float b = MathF.Log2(MathF.Max(vExposure, 1e-6f));
+                Exposure = MathF.Pow(2f, Lerp(a, b, t));
+                ExposureMode = ExposureMode.Multiplier;
+                ExposureCompensation = 0f;
+                ExposureEV100 = Lerp(ExposureEV100, v.ExposureEV100, t);
+            }
+
+            Temperature = Lerp(Temperature, vg ? v.Temperature : 0f, t);
+            Tint = Lerp(Tint, vg ? v.Tint : 0f, t);
+            Shadows = SN.Vector3.Lerp(Shadows, vg ? v.Shadows : SN.Vector3.One, t);
+            Midtones = SN.Vector3.Lerp(Midtones, vg ? v.Midtones : SN.Vector3.One, t);
+            Highlights = SN.Vector3.Lerp(Highlights, vg ? v.Highlights : SN.Vector3.One, t);
+            ShadowsStart = Lerp(ShadowsStart, v.ShadowsStart, t);
+            ShadowsEnd = Lerp(ShadowsEnd, v.ShadowsEnd, t);
+            HighlightsStart = Lerp(HighlightsStart, v.HighlightsStart, t);
+            HighlightsEnd = Lerp(HighlightsEnd, v.HighlightsEnd, t);
+
+            // One LUT at a time: same file cross-fades its contribution, a different file fades out then in.
+            string vPath = vg ? (v.LutPath ?? "") : "";
+            float vContribution = vPath.Length > 0 ? v.LutContribution : 0f;
+            if (string.Equals(LutPath, vPath, StringComparison.OrdinalIgnoreCase))
+            {
+                LutContribution = Lerp(LutContribution, vContribution, t);
+            }
+            else if (t < 0.5f)
+            {
+                LutContribution *= 1f - 2f * t;
+            }
+            else
+            {
+                LutPath = vPath;
+                LutContribution = vContribution * (2f * t - 1f);
+            }
         }
 
         private static float Lerp(float a, float b, float t) => a + (b - a) * t;

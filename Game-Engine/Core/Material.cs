@@ -137,6 +137,8 @@ namespace Game_Engine.Core
             string ext = Path.GetExtension(path).ToLowerInvariant();
             if (ext == ".dds")
                 return DecodeDds(path);
+            if (ext == ".ktx2")
+                return MobileTextureCompression.DecodeToTexture2D(path);
 
 #if XBOX_UWP
             // The Xbox build converts Photoshop grass cards to a PNG beside the original path.

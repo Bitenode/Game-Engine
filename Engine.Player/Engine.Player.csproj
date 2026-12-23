@@ -46,6 +46,18 @@
     <Content Include="Assets\**\*" />
   </ItemGroup>
 
+  <!-- Opt-in native player window prototype (GLFW window + own GL swap chain): Windows desktop only.
+       Enabled at runtime with the native-window switch or GAMEENGINE_NATIVE_WINDOW=1; see NativeHost/. -->
+  <PropertyGroup Condition="'$(TargetFramework)'=='net9.0-windows'">
+    <DefineConstants>$(DefineConstants);NATIVE_WINDOW_HOST</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TargetFramework)'=='net9.0-windows'">
+    <PackageReference Include="Silk.NET.GLFW" Version="2.23.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)'!='net9.0-windows'">
+    <Compile Remove="NativeHost\Windows\**" />
+  </ItemGroup>
+
   <!-- Player-specific define so shared Core files can #if !PLAYER -->
   <PropertyGroup>
     <DefineConstants>$(DefineConstants);PLAYER</DefineConstants>

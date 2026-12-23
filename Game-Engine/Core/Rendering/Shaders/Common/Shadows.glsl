@@ -18,15 +18,78 @@ float UnpackAo(float packedA)
     return clamp((v >= 127.5 ? v - 128.0 : v) / 127.0, 0.0, 1.0);
 }
 
-// 3x3 PCF shadow sampling on a single shadow map (minimum visibility 0.10)
-float SampleShadowSingle(sampler2D shadowMap, vec2 uv, float compareDepth)
+// Minimum shadow visibility. Gamma keeps the legacy 0.10; Linear-color-space shaders set 0 in main().
+float g_ShadowMinVisibility = 0.10;
+
+// Shadow maps use hardware depth compare (GL_COMPARE_REF_TO_TEXTURE, LEQUAL) with linear filtering,
+// so each texture() tap returns a 2x2 bilinear PCF result in [0, 1].
+#define SHADOW_FILTER_HARD 0
+#define SHADOW_FILTER_PCF  1
+#define SHADOW_FILTER_SOFT 2
+
+#if defined(TARGET_ES)
+#define SHADOW_SOFT_TAPS 8
+#else
+#define SHADOW_SOFT_TAPS 16
+#endif
+
+// Legacy 3x3 compare: taps snapped to texel centers so the bilinear compare degenerates to the
+// old nearest-texel test (Gamma projects keep their exact shadow edges).
+float SampleShadowHard(sampler2DShadow shadowMap, vec2 uv, float compareDepth)
+{
+    vec2 size = vec2(textureSize(shadowMap, 0));
+    vec2 texelSize = 1.0 / size;
+    vec2 base = (floor(uv * size) + 0.5) * texelSize;
+    float result = 0.0;
+    for (int x = -1; x <= 1; ++x)
+        for (int y = -1; y <= 1; ++y)
+            result += texture(shadowMap, vec3(base + vec2(x, y) * texelSize, compareDepth));
+    return result / 9.0;
+}
+
+// 3x3 bilinear PCF taps: a smooth 4x4-texel tent.
+float SampleShadowPCF(sampler2DShadow shadowMap, vec2 uv, float compareDepth)
 {
     vec2 texelSize = 1.0 / vec2(textureSize(shadowMap, 0));
     float result = 0.0;
     for (int x = -1; x <= 1; ++x)
         for (int y = -1; y <= 1; ++y)
-            result += (compareDepth > texture(shadowMap, uv + vec2(x, y) * texelSize).r) ? 0.0 : 1.0;
-    return max(result / 9.0, 0.10);
+            result += texture(shadowMap, vec3(uv + vec2(x, y) * texelSize, compareDepth));
+    return result / 9.0;
+}
+
+float ShadowInterleavedGradientNoise(vec2 p)
+{
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+// Vogel-disk PCF rotated per pixel; radiusTexels is the disk radius in shadow-map texels.
+float SampleShadowSoft(sampler2DShadow shadowMap, vec2 uv, float compareDepth, float radiusTexels)
+{
+    vec2 texelSize = 1.0 / vec2(textureSize(shadowMap, 0));
+    float phi = ShadowInterleavedGradientNoise(gl_FragCoord.xy) * 6.28318530718;
+    vec2 scale = texelSize * max(radiusTexels, 0.5);
+    float result = 0.0;
+    for (int i = 0; i < SHADOW_SOFT_TAPS; ++i)
+    {
+        float r = sqrt((float(i) + 0.5) / float(SHADOW_SOFT_TAPS));
+        float theta = float(i) * 2.39996323 + phi;
+        result += texture(shadowMap, vec3(uv + vec2(cos(theta), sin(theta)) * r * scale, compareDepth));
+    }
+    return result / float(SHADOW_SOFT_TAPS);
+}
+
+float SampleShadowFiltered(sampler2DShadow shadowMap, vec2 uv, float compareDepth, int mode, float radiusTexels)
+{
+    if (mode == SHADOW_FILTER_SOFT) return SampleShadowSoft(shadowMap, uv, compareDepth, radiusTexels);
+    if (mode == SHADOW_FILTER_PCF) return SampleShadowPCF(shadowMap, uv, compareDepth);
+    return SampleShadowHard(shadowMap, uv, compareDepth);
+}
+
+// Legacy 3x3 compare on a single shadow map (minimum visibility g_ShadowMinVisibility).
+float SampleShadowSingle(sampler2DShadow shadowMap, vec2 uv, float compareDepth)
+{
+    return max(SampleShadowHard(shadowMap, uv, compareDepth), g_ShadowMinVisibility);
 }
 
 // Smooth fade near shadow map borders
@@ -41,17 +104,29 @@ float ShadowEdgeFade(vec2 uv, float fadeMargin)
 #include "Common/FrameGlobals.glsl"
 #include "Common/LightingGlobals.glsl"
 #define MAX_CASCADES 4
-uniform sampler2D uShadowMap;          // cascade 0 (backward compat)
-uniform sampler2D uShadowMapC1;        // cascade 1
-uniform sampler2D uShadowMapC2;        // cascade 2
-uniform sampler2D uShadowMapC3;        // cascade 3
+uniform sampler2DShadow uShadowMap;    // cascade 0 (backward compat)
+uniform sampler2DShadow uShadowMapC1;  // cascade 1
+uniform sampler2DShadow uShadowMapC2;  // cascade 2
+uniform sampler2DShadow uShadowMapC3;  // cascade 3
+
+// Soft radius for a cascade, scaled so the penumbra keeps roughly the same world size as cascade 0.
+float ShadowSoftRadius(int cascade)
+{
+    float s0 = length(vec3(uShadowVPC[0][0][0], uShadowVPC[0][1][0], uShadowVPC[0][2][0]));
+    float si = length(vec3(uShadowVPC[cascade][0][0], uShadowVPC[cascade][1][0], uShadowVPC[cascade][2][0]));
+    return max(uShadowSoftness * si / max(s0, 1e-6), 0.5);
+}
 
 float SampleShadowMap(int cascade, vec2 uv, float compareDepth)
 {
-    if (cascade == 0) return SampleShadowSingle(uShadowMap, uv, compareDepth);
-    if (cascade == 1) return SampleShadowSingle(uShadowMapC1, uv, compareDepth);
-    if (cascade == 2) return SampleShadowSingle(uShadowMapC2, uv, compareDepth);
-    return SampleShadowSingle(uShadowMapC3, uv, compareDepth);
+    int mode = uShadowFilterMode;
+    float radius = mode == SHADOW_FILTER_SOFT ? ShadowSoftRadius(cascade) : 0.0;
+    float s;
+    if (cascade == 0) s = SampleShadowFiltered(uShadowMap, uv, compareDepth, mode, radius);
+    else if (cascade == 1) s = SampleShadowFiltered(uShadowMapC1, uv, compareDepth, mode, radius);
+    else if (cascade == 2) s = SampleShadowFiltered(uShadowMapC2, uv, compareDepth, mode, radius);
+    else s = SampleShadowFiltered(uShadowMapC3, uv, compareDepth, mode, radius);
+    return max(s, g_ShadowMinVisibility);
 }
 
 int SelectShadowCascade(float viewDepth)

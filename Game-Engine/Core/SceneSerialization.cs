@@ -152,6 +152,10 @@ namespace Game_Engine.Core
             Converters =
             {
                 new CoreVector3Converter(),
+                new NumericsVector2Converter(),
+                new NumericsVector3Converter(),
+                new NumericsVector4Converter(),
+                new NumericsQuaternionConverter(),
                 new TypeNameHandlingConverter()
             }
         };
@@ -987,7 +991,7 @@ namespace Game_Engine.Core
             // Simple types
             if (t.IsPrimitive || t.IsEnum ||
                 t == typeof(double) || t == typeof(float) || t == typeof(decimal) ||
-                t == typeof(Vector3))
+                t == typeof(Vector3) || IsNumericsVector(t))
                 return value;
 
             // Avalonia.Color -> hex
@@ -1138,8 +1142,11 @@ namespace Game_Engine.Core
         {
             return t.IsPrimitive || t.IsEnum || t == typeof(string) ||
                    t == typeof(double) || t == typeof(float) || t == typeof(decimal) ||
-                   t == typeof(Vector3);
+                   t == typeof(Vector3) || IsNumericsVector(t);
         }
+
+        static bool IsNumericsVector(Type t)
+            => t == typeof(SN.Vector2) || t == typeof(SN.Vector3) || t == typeof(SN.Vector4) || t == typeof(SN.Quaternion);
 
         static bool IsPersistableDto(Type t)
         {
@@ -1214,6 +1221,13 @@ namespace Game_Engine.Core
                 if (jsonValue is Vector3 v3) return v3;
                 if (jsonValue is JsonElement je && je.ValueKind == JsonValueKind.Array)
                     return JsonSerializer.Deserialize<Vector3>(je.GetRawText(), _json);
+            }
+
+            if (IsNumericsVector(targetType))
+            {
+                if (targetType.IsInstanceOfType(jsonValue)) return jsonValue;
+                if (jsonValue is JsonElement je)
+                    return JsonSerializer.Deserialize(je.GetRawText(), targetType, _json);
             }
 
             if (targetType == typeof(TimelineAsset))
@@ -2054,6 +2068,98 @@ namespace Game_Engine.Core
             writer.WriteNumberValue(value.Z);
             writer.WriteEndArray();
         }
+    }
+
+    /// <summary>
+    /// System.Numerics vectors as <c>[x,y,...]</c>. Reading also accepts <c>{"x":..,"y":..}</c> objects
+    /// (any casing, missing members = 0) and <c>{}</c>/<c>null</c>, which older engine versions wrote.
+    /// </summary>
+    public abstract class NumericsVectorConverter<T> : JsonConverter<T> where T : struct
+    {
+        static readonly string[] s_names = { "x", "y", "z", "w" };
+
+        protected abstract int Count { get; }
+        protected abstract T Create(ReadOnlySpan<float> c);
+        protected abstract void Components(T value, Span<float> c);
+
+        public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            Span<float> c = stackalloc float[4];
+            c.Clear();
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.Null:
+                    return default;
+                case JsonTokenType.StartArray:
+                    for (int i = 0; reader.Read() && reader.TokenType != JsonTokenType.EndArray; i++)
+                    {
+                        float v = ReadFloat(ref reader);
+                        if (i < Count) c[i] = v;
+                    }
+                    return Create(c[..Count]);
+                case JsonTokenType.StartObject:
+                    while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+                    {
+                        if (reader.TokenType != JsonTokenType.PropertyName) throw new JsonException();
+                        var name = reader.GetString();
+                        reader.Read();
+                        int idx = Array.FindIndex(s_names, n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+                        if (idx >= 0 && idx < Count && reader.TokenType is JsonTokenType.Number or JsonTokenType.String)
+                            c[idx] = ReadFloat(ref reader);
+                        else
+                            reader.Skip();
+                    }
+                    return Create(c[..Count]);
+                default:
+                    throw new JsonException($"{typeof(T).Name} must be an array of {Count} numbers.");
+            }
+        }
+
+        static float ReadFloat(ref Utf8JsonReader reader)
+        {
+            if (reader.TokenType == JsonTokenType.Number) return reader.GetSingle();
+            if (reader.TokenType == JsonTokenType.String
+                && float.TryParse(reader.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f))
+                return f;
+            throw new JsonException($"{typeof(T).Name} components must be numbers.");
+        }
+
+        public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options)
+        {
+            Span<float> c = stackalloc float[4];
+            Components(value, c);
+            writer.WriteStartArray();
+            for (int i = 0; i < Count; i++) writer.WriteNumberValue(c[i]);
+            writer.WriteEndArray();
+        }
+    }
+
+    public sealed class NumericsVector2Converter : NumericsVectorConverter<SN.Vector2>
+    {
+        protected override int Count => 2;
+        protected override SN.Vector2 Create(ReadOnlySpan<float> c) => new(c[0], c[1]);
+        protected override void Components(SN.Vector2 v, Span<float> c) { c[0] = v.X; c[1] = v.Y; }
+    }
+
+    public sealed class NumericsVector3Converter : NumericsVectorConverter<SN.Vector3>
+    {
+        protected override int Count => 3;
+        protected override SN.Vector3 Create(ReadOnlySpan<float> c) => new(c[0], c[1], c[2]);
+        protected override void Components(SN.Vector3 v, Span<float> c) { c[0] = v.X; c[1] = v.Y; c[2] = v.Z; }
+    }
+
+    public sealed class NumericsVector4Converter : NumericsVectorConverter<SN.Vector4>
+    {
+        protected override int Count => 4;
+        protected override SN.Vector4 Create(ReadOnlySpan<float> c) => new(c[0], c[1], c[2], c[3]);
+        protected override void Components(SN.Vector4 v, Span<float> c) { c[0] = v.X; c[1] = v.Y; c[2] = v.Z; c[3] = v.W; }
+    }
+
+    public sealed class NumericsQuaternionConverter : NumericsVectorConverter<SN.Quaternion>
+    {
+        protected override int Count => 4;
+        protected override SN.Quaternion Create(ReadOnlySpan<float> c) => new(c[0], c[1], c[2], c[3]);
+        protected override void Components(SN.Quaternion q, Span<float> c) { c[0] = q.X; c[1] = q.Y; c[2] = q.Z; c[3] = q.W; }
     }
 
     public sealed class TypeNameHandlingConverter : JsonConverter<Type>

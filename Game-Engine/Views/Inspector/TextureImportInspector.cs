@@ -14,7 +14,7 @@ namespace Game_Engine.Views.Inspector;
 
 /// <summary>
 /// Import settings section of the image asset Inspector: texture type, filter, wrap, mipmaps, anisotropy,
-/// sRGB, a Pixel Art preset, and Apply/Revert. Apply writes <c>&lt;image&gt;.import.json</c> and every
+/// sRGB, force compression, a Pixel Art preset, and Apply/Revert. Apply writes <c>&lt;image&gt;.import.json</c> and every
 /// GL view re-uploads the texture on its next draw.
 /// </summary>
 static class TextureImportInspector
@@ -30,6 +30,10 @@ static class TextureImportInspector
         var wrapBox = EnumCombo<TextureImportWrap>();
         var mipsCb = new CheckBox { Content = "Generate mipmaps" };
         var srgbCb = new CheckBox { Content = "sRGB (color texture)" };
+        var forceCompressionCb = new CheckBox { Content = "Force compression" };
+        ToolTip.SetTip(forceCompressionCb,
+            $"Block-compress this image in material slots even at {TextureImportSettings.SmallTextureEdge} px or smaller "
+            + "(those normally stay uncompressed). Applies in the editor and to build cooks.");
         var anisoUd = new NumericUpDown
         {
             Minimum = 1,
@@ -56,6 +60,7 @@ static class TextureImportInspector
             mipsCb.IsChecked = working.Mipmaps;
             srgbCb.IsChecked = working.Srgb;
             srgbCb.IsEnabled = working.Type != TextureImportType.NormalMap;
+            forceCompressionCb.IsChecked = working.ForceCompression;
             anisoUd.Value = working.Anisotropy;
             anisoUd.IsEnabled = working.Filter != TextureImportFilter.Point;
             syncing = false;
@@ -103,6 +108,12 @@ static class TextureImportInspector
             working.Srgb = srgbCb.IsChecked == true;
             Refresh();
         };
+        forceCompressionCb.IsCheckedChanged += (_, _) =>
+        {
+            if (syncing) return;
+            working.ForceCompression = forceCompressionCb.IsChecked == true;
+            Refresh();
+        };
         anisoUd.ValueChanged += (_, _) =>
         {
             if (syncing) return;
@@ -147,7 +158,7 @@ static class TextureImportInspector
                 saved = working.Clone();
                 RecordSidecarUndo("Texture Import Settings", before, saved);
                 Log.Info($"[Texture] Import settings saved for {Path.GetFileName(imagePath)}: "
-                         + $"{working.Type}, {working.Filter}, {working.Wrap}, mips={working.Mipmaps}, aniso={working.Anisotropy}, sRGB={working.Srgb}");
+                         + $"{working.Type}, {working.Filter}, {working.Wrap}, mips={working.Mipmaps}, aniso={working.Anisotropy}, sRGB={working.Srgb}, forceCompression={working.ForceCompression}");
             }
             catch (Exception ex)
             {
@@ -180,6 +191,7 @@ static class TextureImportInspector
         body.Children.Add(Row("Anisotropy", anisoUd));
         body.Children.Add(mipsCb);
         body.Children.Add(srgbCb);
+        body.Children.Add(forceCompressionCb);
         body.Children.Add(new StackPanel
         {
             Orientation = Orientation.Horizontal,

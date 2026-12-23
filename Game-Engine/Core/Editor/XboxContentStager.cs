@@ -87,7 +87,7 @@ public static class XboxContentStager
         }
 
         var undecodable = staged
-            .Where(p => Path.GetExtension(p).ToLowerInvariant() is ".hdr" or ".exr" or ".ktx" or ".ktx2" or ".basis" or ".ogg" or ".flac")
+            .Where(p => Path.GetExtension(p).ToLowerInvariant() is ".exr" or ".ktx" or ".ktx2" or ".basis" or ".ogg" or ".flac")
             .Select(p => Path.GetRelativePath(looseRoot, p))
             .ToList();
         foreach (var file in undecodable)
@@ -233,7 +233,7 @@ public static class XboxContentStager
     {
         if (!IsBakeable(stagedPath)) return false;
         var dds = TextureBcCompression.GetSidecarDdsPath(stagedPath);
-        return !File.Exists(dds) || File.GetLastWriteTimeUtc(dds) < File.GetLastWriteTimeUtc(stagedPath);
+        return !BuildContentStager.IsCookedDdsCurrent(stagedPath, dds, TextureImportSettings.Load(stagedPath));
     }
 
     static bool Bake(string stagedPath) => BuildContentStager.BakeTexture(stagedPath, ignoreRuntimeCaps: true);

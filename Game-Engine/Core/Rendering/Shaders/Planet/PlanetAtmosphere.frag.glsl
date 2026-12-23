@@ -4,6 +4,7 @@ in vec3 vWorldPos;
 in vec3 vRadialDir;
 
 #include "Common/FrameGlobals.glsl"
+#include "Common/ColorSpace.glsl"
 
 uniform vec3 uPlanetCenter;
 uniform float uPlanetRadius;
@@ -86,6 +87,8 @@ void main()
         sampleAurora(radialDir, sunDir, limbFade, aCol, aAlpha);
         aCol *= step(aCol, aCol);
         aAlpha *= step(aAlpha, aAlpha);
+        // Gamma-space shading: decode so Linear color space matches the Gamma look.
+        if (uLinearColorSpace) aCol = SrgbToLinearHdr(aCol);
         FragColor = vec4(aCol, aAlpha);
         return;
     }
@@ -107,5 +110,6 @@ void main()
 
     col *= step(col, col);
     alpha *= step(alpha, alpha);
+    if (uLinearColorSpace) col = SrgbToLinearHdr(col);
     FragColor = vec4(col, alpha);
 }

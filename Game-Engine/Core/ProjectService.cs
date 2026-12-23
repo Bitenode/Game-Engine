@@ -136,6 +136,7 @@ namespace Game_Engine.Core
 
             // Write manifest
             WriteManifest(proj);
+            ProjectRenderingSettings.WriteNewProjectDefaults(proj);
 #if !PLAYER
             ProjectTrust.Trust(proj);
 #endif

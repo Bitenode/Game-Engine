@@ -27,8 +27,10 @@ uniform float uTransparency;
 
 #include "Common/FrameGlobals.glsl"
 #include "Common/LightingGlobals.glsl"
+#include "Common/ColorSpace.glsl"
 
 uniform vec3 uSkyColor;
+uniform int uHdrOutput;   // 1 = linear HDR scene target (PostProcess tone-maps)
 uniform float uTime;
 uniform int uAtmoEnabled;
 uniform vec3 uAtmoSunDir;
@@ -92,6 +94,7 @@ vec3 evalAtmosphere(vec3 worldPos, vec3 viewDir, vec3 radialDir)
     float sunForward = atmoPow(clamp(dot(viewDir, sun), 0.0, 1.0), 4.0);
     float sunset = atmoPow(1.0 - clamp(dot(radialDir, sun), 0.0, 1.0), 2.0) * max(uAtmoSunsetBoost, 0.0);
     vec3 grad = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(radialDir.y * 0.5 + 0.5, 0.0, 1.0));
+    if (uLinearColorSpace) grad = SrgbToLinearHdr(grad);
     vec3 rayleigh = grad * (0.3 + horizon * 0.9) * max(uAtmoRayleigh, 0.0);
     vec3 mie = vec3(1.0, 0.96, 0.90) * (sunForward * 0.7 + sunset * 0.35) * max(uAtmoMie, 0.0);
     return (rayleigh + mie) * density * max(uAtmoSunIntensity, 0.01) * clamp(uAtmoBlend, 0.0, 1.5);
@@ -177,6 +180,8 @@ void main()
         vec3 texCol = texture(uWaterTexture, texUV).rgb;
         waterColor = mix(waterColor, texCol, 0.15);
     }
+    bool linearCs = uLinearColorSpace;
+    if (linearCs) waterColor = SrgbToLinear(waterColor);
 
     if (isLava)
     {
@@ -192,8 +197,10 @@ void main()
         vec3 lavaColor = mix(crustCol, moltenMid, crust);
         lavaColor = mix(lavaColor, moltenHot, smoothstep(0.55, 0.95, magmaFlow));
         // Emissive lava does not dim to muddy brown in shadow and has no water foam
+        if (linearCs) lavaColor = SrgbToLinearHdr(lavaColor);
         lavaColor += evalAtmosphere(vWorldPos, V, radialDir) * 0.25;
-        lavaColor = lavaColor / (lavaColor + vec3(1.0));
+        if (uHdrOutput == 0)
+            lavaColor = lavaColor / (lavaColor + vec3(1.0));
         FragColor = vec4(lavaColor, 0.98);
         return;
     }
@@ -203,7 +210,8 @@ void main()
 
     vec3 R = reflect(-V, N);
     float skyFactor = clamp(dot(R, radialDir) * 0.5 + 0.5, 0.0, 1.0);
-    vec3 reflColor = uSkyColor * (0.4 + skyFactor * 0.6);
+    vec3 skyColor = linearCs ? SrgbToLinearHdr(uSkyColor) : uSkyColor;
+    vec3 reflColor = skyColor * (0.4 + skyFactor * 0.6);
     reflColor += evalAtmosphere(vWorldPos, V, radialDir);
     waterColor = mix(waterColor, reflColor, fresnel * uReflectivity);
 
@@ -213,12 +221,13 @@ void main()
 
     // Scattered sub-surface glow
     float scatter = pow(max(dot(V, -L), 0.0), 4.0) * 0.15;
-    vec3 scatterColor = uShallowColor.rgb * scatter;
+    vec3 scatterColor = (linearCs ? SrgbToLinear(uShallowColor.rgb) : uShallowColor.rgb) * scatter;
 
     float NdotL = max(dot(N, L), 0.0);
     // Keep a dusk floor so pond/lake/river tints do not crush to black at sundown.
-    float lighting = max(uAmbient, 0.26) + NdotL * 0.55 * uDiffuseK;
-    waterColor = max(waterColor, vec3(0.04, 0.14, 0.18));
+    float lighting = max(uAmbient, linearCs ? 0.055 : 0.26) + NdotL * 0.55 * uDiffuseK;
+    vec3 duskFloor = vec3(0.04, 0.14, 0.18);
+    waterColor = max(waterColor, linearCs ? SrgbToLinear(duskFloor) : duskFloor);
     vec3 color = waterColor * lighting + vec3(spec) + scatterColor;
     color += evalAtmosphere(vWorldPos, V, radialDir) * 0.45;
     float viewExtinction = exp(-max(0.0, 1.0 - dot(V, radialDir)) * 2.2);
@@ -229,10 +238,11 @@ void main()
         float edgeFoam = smoothstep(0.02, 0.0, apparentDepth * 0.3);
         float hash = fract(sin(dot(floor(vec2(tCoord, bCoord) * 5.0 + uTime * 0.3), vec2(12.9898, 78.233))) * 43758.5453);
         float foam = edgeFoam * hash * uFoamIntensity;
-        color = mix(color, uFoamColor.rgb, foam);
+        color = mix(color, linearCs ? SrgbToLinear(uFoamColor.rgb) : uFoamColor.rgb, foam);
     }
 
-    color = color / (color + vec3(1.0));
+    if (uHdrOutput == 0)
+        color = color / (color + vec3(1.0));
 
     float alpha = mix(uTransparency, 0.98, fresnel * 0.6);
     alpha *= mix(0.75, 1.0, shoreWetness);

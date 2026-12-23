@@ -136,10 +136,11 @@ public sealed class TiledLightTextureSystem : IDisposable
             lightData[b + 1] = p.Y;
             lightData[b + 2] = p.Z;
             lightData[b + 3] = range;
-            lightData[b + 4] = L.Color.R / 255f;
-            lightData[b + 5] = L.Color.G / 255f;
-            lightData[b + 6] = L.Color.B / 255f;
-            lightData[b + 7] = L.Intensity;
+            var color = ProjectQualitySettings.ColorToShader(L.GetFilteredColor01());
+            lightData[b + 4] = color.X;
+            lightData[b + 5] = color.Y;
+            lightData[b + 6] = color.Z;
+            lightData[b + 7] = L.GetShaderIntensity();
             var dir = SN.Vector3.Normalize(L.GetWorldDirection());
             float type = L.Type == LightType.Spot ? 1f : 0f;
             lightData[b + 8] = dir.X;
@@ -151,7 +152,7 @@ public sealed class TiledLightTextureSystem : IDisposable
             lightData[b + 12] = inner;
             lightData[b + 13] = outer;
             lightData[b + 14] = LocalShadowAtlas.ActiveSlotFor(_gl, L);
-            lightData[b + 15] = 0f;
+            lightData[b + 15] = L.GetFalloffMode(ProjectQualitySettings.LinearActive);
         }
 
         _localLightTex!.UploadRgbaFloatGridColumns(lightData, lc);

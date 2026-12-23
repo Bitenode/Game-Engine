@@ -9,7 +9,7 @@ using SN = System.Numerics;
 namespace Game_Engine.Core.Rendering.GPU;
 
 /// <summary>
-/// std140 layout matching <c>Common/FrameGlobals.glsl</c> (binding 0, 352 bytes).
+/// std140 layout matching <c>Common/FrameGlobals.glsl</c> (binding 0, 512 bytes).
 /// Every member is 16-byte aligned (<c>mat4</c> = 64 bytes, <c>vec4</c> = 16 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -22,10 +22,14 @@ public struct FrameUboData
     public SN.Matrix4x4 InvProj;        // offset 256 (64 bytes)
     public SN.Vector4 CamPosTime;       // offset 320 (16 bytes): xyz = camera world pos, w = elapsed time
     public SN.Vector4 ScreenNearFar;    // offset 336 (16 bytes): xy = viewport W/H, z = near, w = far
+    public SN.Vector4 RenderFlags;      // offset 352 (16 bytes): x = linear color space (0/1), yzw = temporal origin
+    public SN.Matrix4x4 PrevViewProj;   // offset 368 (64 bytes): previous unjittered view-projection (camera-relative)
+    public SN.Matrix4x4 ViewProjNoJitter; // offset 432 (64 bytes): this frame's unjittered view-projection (camera-relative)
+    public SN.Vector4 TemporalParams;   // offset 496 (16 bytes): x = motion vectors valid, y = frame index, zw = NDC jitter
 }
 
 /// <summary>
-/// std140 layout matching <c>Common/LightingGlobals.glsl</c> (binding 1, 544 bytes).
+/// std140 layout matching <c>Common/LightingGlobals.glsl</c> (binding 1, 576 bytes).
 /// Every member is 16-byte aligned (<c>vec4</c> = 16 bytes, <c>mat4</c> = 64 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -50,6 +54,8 @@ public struct LightingUboData
     public SN.Vector4 PointColor2;        // offset 496 (16 bytes): uPointColor[2]
     public SN.Vector4 PointColor3;        // offset 512 (16 bytes): uPointColor[3]
     public SN.Vector4 WindDirTime;        // offset 528 (16 bytes): xyz = wind dir, w = wind time
+    public SN.Vector4 ShadowParams;       // offset 544 (16 bytes): x = filter mode, y = soft radius (texels), z = contact shadows, w = contact length
+    public SN.Vector4 LightParams;        // offset 560 (16 bytes): x = default local-light falloff (0 legacy, 1 inverse-square)
 }
 
 /// <summary>
@@ -65,9 +71,10 @@ public sealed class GlobalUniforms : IDisposable
     public const uint FrameBindingPoint = 0;
     public const uint LightingBindingPoint = 1;
     public const uint BoneBindingPoint = 2;
+    public const uint PrevBoneBindingPoint = 3;
 
-    public const int ExpectedFrameUboSize = 352;
-    public const int ExpectedLightingUboSize = 544;
+    public const int ExpectedFrameUboSize = 512;
+    public const int ExpectedLightingUboSize = 576;
 
     private static readonly ConditionalWeakTable<GL, GlobalUniforms> s_byContext = new();
     private static readonly object s_registryLock = new();
@@ -86,6 +93,7 @@ public sealed class GlobalUniforms : IDisposable
     private readonly UniformBuffer<FrameUboData> _frameUbo;
     private readonly UniformBuffer<LightingUboData> _lightingUbo;
     private readonly BoneUniformBuffer _boneUbo;
+    private BoneUniformBuffer? _prevBoneUbo;
     private FrameUboData _frameData;
     private LightingUboData _lightingData;
     private bool _disposed;
@@ -113,7 +121,9 @@ public sealed class GlobalUniforms : IDisposable
             InvView = SN.Matrix4x4.Identity,
             InvProj = SN.Matrix4x4.Identity,
             CamPosTime = SN.Vector4.Zero,
-            ScreenNearFar = new SN.Vector4(1f, 1f, 0.1f, 1000f)
+            ScreenNearFar = new SN.Vector4(1f, 1f, 0.1f, 1000f),
+            PrevViewProj = SN.Matrix4x4.Identity,
+            ViewProjNoJitter = SN.Matrix4x4.Identity,
         };
         _lightingData = new LightingUboData
         {
@@ -229,9 +239,27 @@ public sealed class GlobalUniforms : IDisposable
         _frameData.CamPosTime = new SN.Vector4(camPos.X, camPos.Y, camPos.Z, elapsedTime);
         if (viewportWidth > 0f && viewportHeight > 0f)
             _frameData.ScreenNearFar = new SN.Vector4(viewportWidth, viewportHeight, nearPlane, farPlane);
+        _frameData.RenderFlags.X = ProjectQualitySettings.LinearActive ? 1f : 0f;
 
         _frameUbo.Bind(FrameBindingPoint);
         _frameUbo.Update(in _frameData);
+    }
+
+    /// <summary>
+    /// Set the motion-vector matrices for the next <see cref="UpdateFrame"/> uploads (they persist until changed).
+    /// <paramref name="valid"/> false makes G-buffer shaders write the "unknown velocity" sentinel. Both matrices take
+    /// positions relative to <paramref name="origin"/> (stored in <c>uRenderFlags.yzw</c>).
+    /// </summary>
+    public void SetTemporal(in SN.Matrix4x4 prevViewProj, in SN.Matrix4x4 viewProjNoJitter, SN.Vector2 jitterNdc,
+        int frameIndex, bool valid, SN.Vector3 origin = default)
+    {
+        if (_disposed) return;
+        _frameData.PrevViewProj = prevViewProj;
+        _frameData.ViewProjNoJitter = viewProjNoJitter;
+        _frameData.RenderFlags.Y = origin.X;
+        _frameData.RenderFlags.Z = origin.Y;
+        _frameData.RenderFlags.W = origin.Z;
+        _frameData.TemporalParams = new SN.Vector4(valid ? 1f : 0f, frameIndex & 0xFFFF, jitterNdc.X, jitterNdc.Y);
     }
 
     /// <summary>Restore a previously saved <see cref="FrameUboData"/> snapshot (e.g. after cubemap capture).</summary>
@@ -263,6 +291,8 @@ public sealed class GlobalUniforms : IDisposable
 
         if (lightColor == default)
             lightColor = SN.Vector3.One;
+        lightColor = ProjectQualitySettings.ColorToShader(lightColor);
+        ambient = AmbientToShader(ambient);
 
         _lightingData.LightDirDiffuse = new SN.Vector4(lightDir.X, lightDir.Y, lightDir.Z, diffuseK);
         _lightingData.LightColorAmbient = new SN.Vector4(lightColor.X, lightColor.Y, lightColor.Z, ambient);
@@ -285,6 +315,13 @@ public sealed class GlobalUniforms : IDisposable
             float wt = windTime ?? _lightingData.WindDirTime.W;
             _lightingData.WindDirTime = new SN.Vector4(wd.X, wd.Y, wd.Z, wt);
         }
+
+        bool linear = ProjectQualitySettings.LinearActive;
+        var main = Game_Engine.Core.Component.Light.FindMainLight();
+        if (main?.Type != Game_Engine.Core.Component.LightType.Directional) main = null;
+        _lightingData.ShadowParams = ShadowSampling.BuildParams(main, linear, IsES);
+        _lightingData.LightParams = new SN.Vector4(
+            Game_Engine.Core.Rendering.LightModel.ResolveFalloff(Game_Engine.Core.Component.LightFalloff.Auto, false, linear), 0f, 0f, 0f);
 
         _lightingUbo.Bind(LightingBindingPoint);
         _lightingUbo.Update(in _lightingData);
@@ -335,10 +372,10 @@ public sealed class GlobalUniforms : IDisposable
         _lightingData.PointPosRange1 = posRange1;
         _lightingData.PointPosRange2 = posRange2;
         _lightingData.PointPosRange3 = posRange3;
-        _lightingData.PointColor0 = color0;
-        _lightingData.PointColor1 = color1;
-        _lightingData.PointColor2 = color2;
-        _lightingData.PointColor3 = color3;
+        _lightingData.PointColor0 = ChromaToShader(color0);
+        _lightingData.PointColor1 = ChromaToShader(color1);
+        _lightingData.PointColor2 = ChromaToShader(color2);
+        _lightingData.PointColor3 = ChromaToShader(color3);
         _lightingUbo.Bind(LightingBindingPoint);
         _lightingUbo.Update(in _lightingData);
     }
@@ -347,6 +384,7 @@ public sealed class GlobalUniforms : IDisposable
     public void UpdateWindAndAmbient(SN.Vector3 windDir, float windTime, float ambient)
     {
         if (_disposed) return;
+        ambient = AmbientToShader(ambient);
         var nextWind = new SN.Vector4(windDir.X, windDir.Y, windDir.Z, windTime);
         if (_lightingData.WindDirTime == nextWind && MathF.Abs(_lightingData.LightColorAmbient.W - ambient) < 1e-6f)
             return;
@@ -357,16 +395,39 @@ public sealed class GlobalUniforms : IDisposable
         _lightingUbo.Update(in _lightingData);
     }
 
+    /// <summary>Update shadow filtering and light model parameters in <c>LightingGlobals</c> when changed.</summary>
+    public void UpdateShadowAndLightParams(SN.Vector4 shadowParams, SN.Vector4 lightParams)
+    {
+        if (_disposed) return;
+        if (_lightingData.ShadowParams == shadowParams && _lightingData.LightParams == lightParams)
+            return;
+        _lightingData.ShadowParams = shadowParams;
+        _lightingData.LightParams = lightParams;
+        _lightingUbo.Bind(LightingBindingPoint);
+        _lightingUbo.Update(in _lightingData);
+    }
+
     /// <summary>Update only ambient in <c>LightingGlobals</c> if it changed.</summary>
     public void UpdateAmbientIfChanged(float ambient)
     {
         if (_disposed) return;
+        ambient = AmbientToShader(ambient);
         if (MathF.Abs(_lightingData.LightColorAmbient.W - ambient) < 1e-6f)
             return;
 
         _lightingData.LightColorAmbient.W = ambient;
         _lightingUbo.Bind(LightingBindingPoint);
         _lightingUbo.Update(in _lightingData);
+    }
+
+    /// <summary>Ambient is a grey sky level authored in sRGB, so Linear decodes it like a color.</summary>
+    public static float AmbientToShader(float ambient)
+        => ProjectQualitySettings.LinearActive ? ProjectQualitySettings.ColorToShader(new SN.Vector3(ambient)).X : ambient;
+
+    static SN.Vector4 ChromaToShader(SN.Vector4 rgbIntensity)
+    {
+        var rgb = ProjectQualitySettings.ColorToShader(new SN.Vector3(rgbIntensity.X, rgbIntensity.Y, rgbIntensity.Z));
+        return new SN.Vector4(rgb, rgbIntensity.W);
     }
 
     /// <summary>Upload skeletal bone matrices into <c>BoneGlobals</c> (binding 2) with zero allocations.</summary>
@@ -377,6 +438,29 @@ public sealed class GlobalUniforms : IDisposable
         _boneUbo.UpdateMatrices(matrices);
     }
 
+    /// <summary>
+    /// Upload the previous frame's bone matrices into <c>PrevBoneGlobals</c> (binding 3, only declared by the
+    /// MOTION_VECTORS G-buffer program; its block binding is set by <see cref="BindPrevBoneBlock"/>).
+    /// </summary>
+    public void UpdatePrevBones(ReadOnlySpan<SN.Matrix4x4> matrices)
+    {
+        if (_disposed || matrices.IsEmpty) return;
+        _prevBoneUbo ??= new BoneUniformBuffer(_gl, _boneUbo.MaxBones);
+        _prevBoneUbo.Bind(PrevBoneBindingPoint);
+        _prevBoneUbo.UpdateMatrices(matrices);
+    }
+
+    /// <summary>Points the <c>PrevBoneGlobals</c> block of <paramref name="program"/> at binding 3 (idempotent).</summary>
+    public void BindPrevBoneBlock(uint program)
+    {
+        if (_disposed || program == 0) return;
+        uint index = _gl.GetUniformBlockIndex(program, "PrevBoneGlobals");
+        if (index != uint.MaxValue)
+            _gl.UniformBlockBinding(program, index, PrevBoneBindingPoint);
+        _prevBoneUbo ??= new BoneUniformBuffer(_gl, _boneUbo.MaxBones);
+        _prevBoneUbo.Bind(PrevBoneBindingPoint);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -385,6 +469,7 @@ public sealed class GlobalUniforms : IDisposable
         _frameUbo.Dispose();
         _lightingUbo.Dispose();
         _boneUbo.Dispose();
+        _prevBoneUbo?.Dispose();
 
         lock (s_registryLock)
         {

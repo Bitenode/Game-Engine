@@ -8,6 +8,7 @@ in vec4 vData1;   // sheet: half width (m), cover, mist, fade at the two ends
 
 #include "Common/FrameGlobals.glsl"
 #include "Common/LightingGlobals.glsl"
+#include "Common/LegacyGammaShading.glsl"
 
 uniform float uTime;
 uniform int uMode;          // 0 = water sheet, 1 = mist puffs
@@ -138,5 +139,5 @@ void main()
     // target, lit foam clips to flat white and loses every streak.
     if (uHdrOutput == 0)
         c.rgb = c.rgb / (c.rgb + vec3(1.0));
-    FragColor = c;
+    FragColor = vec4(LegacyGammaToLinear(c.rgb), c.a);
 }

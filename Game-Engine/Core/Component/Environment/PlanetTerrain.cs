@@ -67,6 +67,12 @@ public sealed class PlanetTerrain : Behavior
     [Persist] public int MaxVegetationSpawnsPerUpdate { get; set; } = 256;
 
     /// <summary>
+    /// Deferred renderer only: Deferred writes the crust (biomes, wetness, snow) to the G-buffer so SSAO, SSR and
+    /// deferred lights apply; Forward keeps the planet lighting model. Auto = Deferred in the Linear color space.
+    /// </summary>
+    [Persist] public TerrainRenderPath RenderPath { get; set; } = TerrainRenderPath.Auto;
+
+    /// <summary>
     /// When networking as a <see cref="NetworkManager.IsClient"/>, request planet meshes from the server instead of running local generation.
     /// </summary>
     [Persist] public bool StreamSurfaceFromServerWhenClient { get; set; } = true;

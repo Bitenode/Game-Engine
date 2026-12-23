@@ -308,6 +308,9 @@ namespace Game_Engine.Views
                     IconPathBox.Text = icon.GetString() ?? "";
                 if (root.TryGetProperty("cookAssets", out var cook) && cook.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     CookAssetsCheck.IsChecked = cook.GetBoolean();
+                if (root.TryGetProperty("androidTextures", out var androidTex) && androidTex.ValueKind == JsonValueKind.String
+                    && Enum.TryParse<AndroidTextureMode>(androidTex.GetString(), ignoreCase: true, out var androidMode))
+                    AndroidTexturesBox.SelectedIndex = (int)androidMode;
                 if (root.TryGetProperty("failOnErrors", out var failOn) && failOn.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     FailOnErrorsCheck.IsChecked = failOn.GetBoolean();
                 if (root.TryGetProperty("signCertificate", out var cert) && cert.ValueKind == JsonValueKind.String)
@@ -416,6 +419,7 @@ namespace Game_Engine.Views
                     dedicatedServer    = info.DedicatedServer,
                     icon               = info.IconPath,
                     cookAssets         = info.CookAssets,
+                    androidTextures    = info.AndroidTextures.ToString(),
                     failOnErrors       = info.FailOnErrors,
                     signCertificate    = info.SignCertificate,
                     builtUtc           = DateTime.UtcNow
@@ -753,6 +757,7 @@ namespace Game_Engine.Views
                     IconPath           = IconPathBox.Text ?? "",
                     SignCertificate    = SignCertBox.Text ?? "",
                     CookAssets         = CookAssetsCheck.IsChecked == true,
+                    AndroidTextures    = (AndroidTextureMode)Math.Clamp(AndroidTexturesBox.SelectedIndex, 0, (int)AndroidTextureMode.Uncompressed),
                     FailOnErrors       = FailOnErrorsCheck.IsChecked == true,
                     DedicatedServer    = DedicatedServerCheck.IsChecked == true
                 };
@@ -967,6 +972,7 @@ namespace Game_Engine.Views
             public string ProductName, Company, Version;
             public string IconPath, SignCertificate;
             public bool CookAssets, FailOnErrors, DedicatedServer;
+            public AndroidTextureMode AndroidTextures;
             public BuildAssetCollector.Result? Collected;
             public string Platform, Architecture, Configuration, Compression;
             public int Width, Height;
@@ -1381,6 +1387,67 @@ namespace Game_Engine.Views
                      + (collected.External.Count > 0 ? $", {collected.External.Count} from outside the project." : "."));
         }
 
+        /// <summary>
+        /// Android Assets.dll. With Cook Assets on and Android Textures not Uncompressed, material images get KTX2
+        /// sidecars (ETC2 always, ASTC when astcenc is installed) and material-only sources are left out; the player
+        /// resolves a missing image to its <c>.etc2.ktx2</c>. The cook summary is appended to the asset report.
+        /// </summary>
+        private void PackAndroidAssets(Project proj, string dataDir, BuildAssetCollector.Result? collected, BuildInfo info,
+            IProgress<(int Percent, string Message)>? progress, string reportPath)
+        {
+            var dllPath = Path.Combine(dataDir, "Assets.dll");
+            if (File.Exists(dllPath)) { MakeWritable(dllPath); File.Delete(dllPath); }
+            if (collected == null) return;
+
+            var entries = BuildContentStager.PakEntries(collected, proj.AssetsPath);
+            var report = new MobileCookReport();
+            if (!info.CookAssets)
+            {
+                report.Encoder = "none (Cook Assets is off; source images ship as-is)";
+            }
+            else
+            {
+                Report(progress, 22, "Compressing textures for Android...");
+                var options = new MobileCookOptions
+                {
+                    Mode = info.AndroidTextures,
+                    LinearProject = ProjectQualitySettings.Authored.ColorSpace == RenderColorSpace.Linear,
+                    ProjectRoot = proj.RootPath,
+                };
+                var cacheRoot = Path.Combine(proj.RootPath, "Library", "Cooked", "Android");
+                var cooked = MobileTextureCooker.CookTextures(collected, proj.AssetsPath, cacheRoot, options, report,
+                    m => Report(progress, 22, m));
+                if (cooked.Count > 0)
+                {
+                    var existing = new HashSet<string>(entries.Select(e => e.Entry), StringComparer.OrdinalIgnoreCase);
+                    cooked = cooked.Where(c => !existing.Contains(c.Entry)).ToList();
+                    entries = BuildContentStager.DropSourcesReplacedByCooked(entries, cooked, collected,
+                        MobileTextureCompression.GetEtc2SidecarPath, out int dropped);
+                    report.Details.Insert(0, $"{dropped} material-only source image(s) replaced by their .etc2.ktx2 (images also used by UI, terrain or sky keep their source).");
+                    Log.Info($"[Build] Android textures: {cooked.Count} KTX2 file(s) added; {dropped} source image(s) replaced.");
+                }
+            }
+            Log.Info($"[Build] Android texture encoder: {report.Encoder} (setting: {MobileTextureCooker.Describe(info.AndroidTextures)}).");
+            try
+            {
+                File.AppendAllLines(reportPath, new[] { "", $"Android Textures setting: {MobileTextureCooker.Describe(info.AndroidTextures)}" }
+                    .Concat(report.ToReportLines()));
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[Build] Could not append texture cooking to the asset report: {ex.Message}");
+            }
+
+            if (entries.Count == 0)
+            {
+                Log.Info("[Build] No asset files referenced by build scenes — skipping Assets.dll.");
+                return;
+            }
+            CreateAssetPak(dllPath, entries, info.Compression, progress, 30, 40);
+            Log.Info($"[Build] Assets.dll created ({new FileInfo(dllPath).Length / 1024.0 / 1024.0:F1} MB) from {entries.Count} file(s)"
+                     + (collected.External.Count > 0 ? $", {collected.External.Count} from outside the project." : "."));
+        }
+
         private static void LogAssetReport(BuildAssetCollector.Result collected, string reportPath)
         {
             try
@@ -1634,8 +1701,10 @@ namespace Game_Engine.Views
                 var collected = info.Collected;
                 if (collected == null && Directory.Exists(proj.AssetsPath))
                     collected = BuildAssetCollector.Collect(proj, scenePaths);
-                // Desktop BC formats are not what mobile GPUs sample: Android keeps the source images.
-                PackAssets(proj, dataDir, collected, info, progress, cookTextures: false, 20, 40);
+                if (collected != null)
+                    LogAssetReport(collected, Path.Combine(outDir, "BuildAssetsReport.txt"));
+                // Mobile GPUs do not sample BC: Android cooks ASTC/ETC2 KTX2 sidecars instead (or ships sources).
+                PackAndroidAssets(proj, dataDir, collected, info, progress, Path.Combine(outDir, "BuildAssetsReport.txt"));
 
                 BuildContentStager.StageScenes(scenePaths, dataDir, collected?.PathRemap ?? new Dictionary<string, string>());
                 CopyInputBindings(proj, dataDir);

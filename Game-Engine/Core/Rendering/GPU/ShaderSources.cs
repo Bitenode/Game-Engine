@@ -19,6 +19,7 @@ public static class ShaderSources
         public const string StandardFrag         = "Core/Standard.frag.glsl";
         public const string GBufferVert          = "Core/Standard.vert.glsl";
         public const string GBufferFrag          = "Core/GBuffer.frag.glsl";
+        public const string ForwardVelocityFrag  = "Core/ForwardVelocity.frag.glsl";
         public const string DeferredLightingFrag = "Core/DeferredLighting.frag.glsl";
         public const string DepthOnlyVert        = "Core/DepthOnly.vert.glsl";
         public const string DepthOnlyFrag        = "Core/DepthOnly.frag.glsl";
@@ -51,11 +52,21 @@ public static class ShaderSources
         public const string ParticleFrag         = "Effects/Particle.frag.glsl";
 
         public const string PostProcessFrag      = "PostProcess/PostProcess.frag.glsl";
+        public const string FxaaFrag             = "PostProcess/Fxaa.frag.glsl";
         public const string SSAOFrag             = "PostProcess/SSAO.frag.glsl";
         public const string SSAOBlurFrag         = "PostProcess/SSAOBlur.frag.glsl";
         public const string SSRFrag              = "PostProcess/SSR.frag.glsl";
         public const string VolumetricFogFrag    = "PostProcess/VolumetricFog.frag.glsl";
         public const string TaaResolveFrag       = "PostProcess/TaaResolve.frag.glsl";
+        public const string TaaResolveMVFrag     = "PostProcess/TaaResolveMV.frag.glsl";
+        public const string GtaoFrag             = "PostProcess/GTAO.frag.glsl";
+        public const string GtaoTemporalFrag     = "PostProcess/GTAOTemporal.frag.glsl";
+        public const string HiZFrag              = "PostProcess/HiZ.frag.glsl";
+        public const string SSRHiZFrag           = "PostProcess/SSRHiZ.frag.glsl";
+        public const string SSRResolveFrag       = "PostProcess/SSRResolve.frag.glsl";
+        public const string FsrEasuFrag          = "PostProcess/FsrEasu.frag.glsl";
+        public const string FsrRcasFrag          = "PostProcess/FsrRcas.frag.glsl";
+        public const string DecalGBufferFrag     = "Effects/DecalGBuffer.frag.glsl";
         public const string DepthCopyFrag        = "PostProcess/DepthCopy.frag.glsl";
         public const string BlitFrag             = "PostProcess/Blit.frag.glsl";
         public const string DepthOfFieldFrag     = "PostProcess/DepthOfField.frag.glsl";

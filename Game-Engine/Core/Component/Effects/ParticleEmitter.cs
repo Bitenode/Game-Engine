@@ -90,10 +90,26 @@ namespace Game_Engine.Core.Component
         public string TexturePath { get; set; } = "";
         /// <summary>Draw farthest particles first (alpha / premultiplied blending only).</summary>
         [Persist] public bool SortByDistance { get; set; } = true;
-        /// <summary>Tint by the main light, ambient and the nearest point lights.</summary>
+        /// <summary>Tint by the main light (wrapped), the scene ambient (SH probe when available) and the nearest point lights.</summary>
         [Persist] public bool Lit { get; set; }
         /// <summary>Full-view precipitation overlay (no scene depth test). Objects named BiomeWeatherPrecipitation* count too.</summary>
         [Persist] public bool IsWeather { get; set; }
+        /// <summary>Fade particles out where they intersect scene geometry. Auto = on in Linear projects, off in Gamma.</summary>
+        [Persist] public ParticleFeatureMode SoftParticles { get; set; } = ParticleFeatureMode.Auto;
+        /// <summary>Depth gap (meters) over which soft particles fade in front of geometry.</summary>
+        [Persist, Range(0.01f, 10f)] public float SoftParticleDistance { get; set; } = 0.5f;
+        /// <summary>Cross-fade consecutive flipbook frames. Auto = on in Linear projects, off in Gamma.</summary>
+        [Persist] public ParticleFeatureMode FlipbookBlending { get; set; } = ParticleFeatureMode.Auto;
+        /// <summary>Draw into a half-resolution buffer that is upsampled onto the scene (cheaper overdraw; play views only).</summary>
+        [Persist] public bool HalfResolution { get; set; }
+
+        /// <summary><see cref="SoftParticles"/> after resolving Auto against the project color space.</summary>
+        public bool EffectiveSoftParticles
+            => ParticleFeature.Resolve(SoftParticles, Game_Engine.Core.Rendering.ProjectQualitySettings.LinearActive);
+
+        /// <summary><see cref="FlipbookBlending"/> after resolving Auto against the project color space.</summary>
+        public bool EffectiveFlipbookBlending
+            => ParticleFeature.Resolve(FlipbookBlending, Game_Engine.Core.Rendering.ProjectQualitySettings.LinearActive);
 
         // ── Bursts ──
         /// <summary>Particles per burst (0 = no bursts).</summary>

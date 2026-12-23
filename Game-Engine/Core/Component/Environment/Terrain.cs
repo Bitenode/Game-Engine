@@ -184,6 +184,12 @@ namespace Game_Engine.Core.Component
         /// </summary>
         [Persist] public int CollisionLodStep { get; set; } = 1;
 
+        /// <summary>
+        /// Deferred renderer only: Deferred writes the painted layers to the G-buffer (SSAO, SSR, decals and all
+        /// deferred lights apply); Forward lights them in the terrain shader. Auto = Deferred in the Linear color space.
+        /// </summary>
+        [Persist] public TerrainRenderPath RenderPath { get; set; } = TerrainRenderPath.Auto;
+
         /// <summary>Set when height/splat data changed; streaming / tools can call <see cref="Save"/> when unloading.</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public bool NeedsAssetSave { get; set; }

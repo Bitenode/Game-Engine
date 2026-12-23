@@ -2013,8 +2013,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         if (light is not null)
         {
             // Match deferred: radiance = color * Intensity (color stays chromaticity-only).
-            DiffuseK *= MathF.Max(0.01f, light.Intensity);
-            lightColorNorm = new SN.Vector3(light.Color.R / 255f, light.Color.G / 255f, light.Color.B / 255f);
+            DiffuseK *= MathF.Max(0.01f, light.GetShaderIntensity());
+            lightColorNorm = light.GetFilteredColor01();
             if (light.Type == LightType.Directional && light.gameObject is { } lt)
                 L = -ForwardFrom(lt.Transform);
             else if (light.Type == LightType.Point && light.gameObject is { } go)
@@ -2085,8 +2085,10 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         // --- POST-PROCESSING FBO setup (global + local volume blending) ---
         var postSettings = PostProcessVolume.SampleBlended(camPos);
         bool usePostFX = (postSettings != null || underwater != null || DebugViewMode == RenderDebugMode.ToneMapCompare) && res.PostProcess != null && !ShowWire;
+        // Linear color space always presents through the post pass for the sRGB encode.
+        bool presentViaPost = usePostFX || (ProjectQualitySettings.LinearActive && res.PostProcess != null && !ShowWire);
 
-        if (usePostFX)
+        if (presentViaPost)
         {
             // Create / resize the scene FBO as needed (HDR RGBA16F with RGBA8 fallback)
             if (res.SceneFbo == null) res.SceneFbo = new GPUFramebuffer(g);
@@ -2107,7 +2109,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
         bool prevSceneHdr = SceneRenderer.HdrOutputActive;
         var prevSceneDebug = SceneRenderer.DebugViewMode;
-        SceneRenderer.HdrOutputActive = usePostFX && res.SceneFbo?.IsHdr == true;
+        SceneRenderer.HdrOutputActive = presentViaPost && res.SceneFbo?.IsHdr == true;
         SceneRenderer.DebugViewMode = DebugViewMode;
         try
         {
@@ -2242,8 +2244,11 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             && res.SceneFbo?.ColorTexture != null && postDepthTex != null)
         {
             if (res.VolFogFbo == null) res.VolFogFbo = new GPUFramebuffer(g);
-            if (res.VolFogFbo.Width != pxW || res.VolFogFbo.Height != pxH)
-                res.VolFogFbo.SetupColorDepth(pxW, pxH);
+            if (res.VolFogFbo.Width != pxW || res.VolFogFbo.Height != pxH || res.VolFogFbo.IsHdr != res.SceneFbo.IsHdr)
+            {
+                if (res.SceneFbo.IsHdr) res.VolFogFbo.SetupHdrColorDepth(pxW, pxH);
+                else res.VolFogFbo.SetupColorDepth(pxW, pxH);
+            }
 
             res.VolFogFbo.Bind();
             g.ClearColor(0f, 0f, 0f, 1f);
@@ -2257,14 +2262,14 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 view, proj, camPos,
                 volFogSunDir, lightColorNorm,
                 shadowFBO, shadowVP, postSettings,
-                (float)Core.Time.time);
+                (float)Core.Time.time, activeCsm);
             g.BindVertexArray(0);
 
             postInputTex = res.VolFogFbo.ColorTexture;
         }
 
         // --- DEPTH OF FIELD + POST-PROCESSING BLIT ---
-        if (usePostFX && postInputTex != null)
+        if (presentViaPost && postInputTex != null)
         {
             var prevDbgPost = SceneRenderer.DebugViewMode;
             SceneRenderer.DebugViewMode = DebugViewMode;
@@ -2272,7 +2277,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             {
                 GameRenderPipeline.RunPostProcessAndPresent(g, res, (uint)fb, pxW, pxH,
                     in view, in proj, camPos, postInputTex, postDepthTex,
-                    postSettings, underwater, (float)Core.Time.time,
+                    usePostFX ? postSettings : null, usePostFX ? underwater : null, (float)Core.Time.time,
                     hdrInput: res.SceneFbo?.IsHdr == true);
             }
             finally

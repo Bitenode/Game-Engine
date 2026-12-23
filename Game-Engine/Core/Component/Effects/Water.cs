@@ -70,10 +70,30 @@ namespace Game_Engine.Core.Component
         [Persist] public float UnderwaterDrag { get; set; } = 3f;
         [Persist] public float SwimSpeed { get; set; } = 0.6f;
 
-        // ── Normal map ──
+        // ── Detail normals (two scrolling ripple layers; physically based shading only) ──
         [Persist] public float NormalStrength { get; set; } = 1f;
         [Persist] public float NormalTiling { get; set; } = 10f;
         [Persist] public float NormalScrollSpeed { get; set; } = 0.03f;
+
+        // ── Physically based shading ──
+        /// <summary>Auto = physically based in Linear projects, the legacy look in Gamma projects.</summary>
+        [Persist] public WaterShading Shading { get; set; } = WaterShading.Auto;
+        /// <summary>See the scene through the water (needs an offscreen scene target; otherwise alpha blended).</summary>
+        [Persist] public bool Refraction { get; set; } = true;
+        /// <summary>Screen-space distortion of the refracted scene by the surface normal.</summary>
+        [Persist, Range(0f, 0.5f)] public float RefractionStrength { get; set; } = 0.1f;
+        /// <summary>Beer–Lambert extinction per meter of water (red is absorbed first).</summary>
+        [Persist] public Vector3 Absorption { get; set; } = new Vector3(0.45, 0.09, 0.06);
+        /// <summary>Water depth (meters) over which the surface fades in at the shoreline.</summary>
+        [Persist, Range(0f, 5f)] public float ShoreFadeDistance { get; set; } = 0.4f;
+        /// <summary>Microsurface roughness of the water (sun highlight width and reflection blur).</summary>
+        [Persist, Range(0.02f, 1f)] public float Roughness { get; set; } = 0.06f;
+        /// <summary>Trace reflections in screen space before falling back to probes / sky (desktop only).</summary>
+        [Persist] public bool ScreenSpaceReflections { get; set; } = true;
+
+        /// <summary><see cref="Shading"/> after resolving Auto against the project color space.</summary>
+        public bool EffectivePhysicallyBased
+            => WaterOptics.ResolvePhysicallyBased(Shading, Game_Engine.Core.Rendering.ProjectQualitySettings.LinearActive);
 
         // ── Runtime ──
         private float _time;

@@ -2,10 +2,10 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Game_Engine.Views.QualitySettingsWindow"
         Title="Quality Settings"
-        Width="520"
-        Height="520"
-        MinWidth="440"
-        MinHeight="440"
+        Width="560"
+        Height="760"
+        MinWidth="460"
+        MinHeight="480"
         WindowStartupLocation="CenterOwner">
   <DockPanel Margin="16">
     <TextBlock DockPanel.Dock="Top"
@@ -19,33 +19,185 @@
       <Button x:Name="BtnClose" Content="Close"/>
     </StackPanel>
     <ScrollViewer>
-      <Grid ColumnDefinitions="170,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" Margin="0,0,4,0">
-        <TextBlock Grid.Row="0" Text="Preset" VerticalAlignment="Center" Margin="0,6"/>
-        <ComboBox Grid.Row="0" Grid.Column="1" x:Name="PresetCombo" HorizontalAlignment="Stretch" Margin="0,6"/>
+      <Grid ColumnDefinitions="190,*" Margin="0,0,4,0"
+            RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+        <TextBlock Grid.Row="0" Text="Edit tier for" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="0" Grid.Column="1" x:Name="PlatformCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="Default applies to every platform without its own tier. Desktop, Android and Xbox can each override it (like one URP asset per platform)."/>
 
-        <TextBlock Grid.Row="1" Text="Shadows" VerticalAlignment="Center" Margin="0,6"/>
-        <CheckBox Grid.Row="1" Grid.Column="1" x:Name="ShadowsCheck" Content="Enabled" Margin="0,6"/>
+        <TextBlock Grid.Row="1" Text="Platform override" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="1" Grid.Column="1" x:Name="OverrideCheck" Content="Use a separate tier on this platform" Margin="0,6"/>
 
-        <TextBlock Grid.Row="2" Text="Shadow resolution cap" VerticalAlignment="Center" Margin="0,6"/>
-        <ComboBox Grid.Row="2" Grid.Column="1" x:Name="ShadowResCombo" HorizontalAlignment="Stretch" Margin="0,6"/>
+        <TextBlock Grid.Row="2" Text="Editor preview as" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="2" Grid.Column="1" x:Name="PreviewCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="Which platform's tier the editor's Game View uses. Not saved; players always use the tier of the platform they run on."/>
 
-        <TextBlock Grid.Row="3" Text="Max shadow cascades" VerticalAlignment="Center" Margin="0,6"/>
-        <ComboBox Grid.Row="3" Grid.Column="1" x:Name="CascadesCombo" HorizontalAlignment="Stretch" Margin="0,6"/>
+        <Separator Grid.Row="3" Grid.ColumnSpan="2" Margin="0,6"/>
 
-        <TextBlock Grid.Row="4" Text="Render scale" VerticalAlignment="Center" Margin="0,6"/>
-        <Grid Grid.Row="4" Grid.Column="1" ColumnDefinitions="*,56" Margin="0,6">
+        <TextBlock Grid.Row="4" Text="Preset" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="4" Grid.Column="1" x:Name="PresetCombo" HorizontalAlignment="Stretch" Margin="0,6"/>
+
+        <TextBlock Grid.Row="5" Text="Shadows" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="5" Grid.Column="1" x:Name="ShadowsCheck" Content="Enabled" Margin="0,6"/>
+
+        <TextBlock Grid.Row="6" Text="Shadow resolution cap" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="6" Grid.Column="1" x:Name="ShadowResCombo" HorizontalAlignment="Stretch" Margin="0,6"/>
+
+        <TextBlock Grid.Row="7" Text="Max shadow cascades" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="7" Grid.Column="1" x:Name="CascadesCombo" HorizontalAlignment="Stretch" Margin="0,6"/>
+
+        <TextBlock Grid.Row="8" Text="Shadow distance" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="8" Grid.Column="1" x:Name="ShadowDistanceBox" Minimum="0" Maximum="5000" Increment="10"
+                       FormatString="0" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="Directional (cascaded) shadow distance in world units. 0 = engine default (160 on desktop/Android, 120 on Xbox)."/>
+
+        <TextBlock Grid.Row="9" Text="Render scale" VerticalAlignment="Center" Margin="0,6"/>
+        <Grid Grid.Row="9" Grid.Column="1" ColumnDefinitions="*,56" Margin="0,6">
           <Slider x:Name="RenderScaleSlider" Minimum="0.5" Maximum="2" TickFrequency="0.05" IsSnapToTickEnabled="True"/>
           <TextBlock Grid.Column="1" x:Name="RenderScaleLabel" VerticalAlignment="Center" HorizontalAlignment="Right"/>
         </Grid>
 
-        <TextBlock Grid.Row="5" Text="VSync" VerticalAlignment="Center" Margin="0,6"/>
-        <CheckBox Grid.Row="5" Grid.Column="1" x:Name="VSyncCheck" Content="Pace to display (60 Hz tick)" Margin="0,6"/>
+        <TextBlock Grid.Row="10" Text="MSAA" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="10" Grid.Column="1" x:Name="MsaaCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="Multisampled forward scene (resolved before post). The deferred path ignores it; clamped to what the GPU supports."/>
 
-        <TextBlock Grid.Row="6" Text="Target frame rate" VerticalAlignment="Center" Margin="0,6"/>
-        <NumericUpDown Grid.Row="6" Grid.Column="1" x:Name="TargetFpsBox" Minimum="0" Maximum="500" Increment="5"
+        <TextBlock Grid.Row="11" Text="VSync" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="11" Grid.Column="1" x:Name="VSyncCheck" Content="Pace to display (60 Hz tick)" Margin="0,6"/>
+
+        <TextBlock Grid.Row="12" Text="Target frame rate" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="12" Grid.Column="1" x:Name="TargetFpsBox" Minimum="0" Maximum="500" Increment="5"
                        FormatString="0" HorizontalAlignment="Stretch" Margin="0,6"/>
 
-        <TextBlock Grid.Row="7" Grid.ColumnSpan="2" x:Name="InfoText" TextWrapping="Wrap" Opacity="0.65" Margin="0,10,0,0"/>
+        <TextBlock Grid.Row="13" Text="Texture quality" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="13" Grid.Column="1" x:Name="MipLimitCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="Drops the top mips of material textures (Full, Half, Quarter or Eighth resolution). Saves GPU memory and bandwidth."/>
+
+        <TextBlock Grid.Row="14" Text="Max texture size" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="14" Grid.Column="1" x:Name="MaxTextureCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="Material textures larger than this skip mips until they fit."/>
+
+        <TextBlock Grid.Row="15" Text="LOD bias" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="15" Grid.Column="1" x:Name="LodBiasBox" Minimum="0.25" Maximum="4" Increment="0.05"
+                       FormatString="0.00" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="Multiplies Mesh LOD Group and Tree LOD distances: above 1 keeps detailed meshes further away."/>
+
+        <TextBlock Grid.Row="16" Text="Max lights per object" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="16" Grid.Column="1" x:Name="LightsPerObjectBox" Minimum="1" Maximum="8" Increment="1"
+                       FormatString="0" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="Point and spot lights evaluated per object on the forward path."/>
+
+        <TextBlock Grid.Row="17" Text="Shadowed spot lights" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="17" Grid.Column="1" x:Name="SpotShadowsBox" Minimum="-1" Maximum="32" Increment="1"
+                       FormatString="0" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="Spot lights that may cast shadows in the local shadow atlas (up to 16 with the fixed atlas or on Android/Xbox, 32 with dynamic shadow resolution on desktop). -1 = automatic from the shadow resolution cap."/>
+
+        <TextBlock Grid.Row="18" Text="Shadowed point lights" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="18" Grid.Column="1" x:Name="PointShadowsBox" Minimum="-1" Maximum="5" Increment="1"
+                       FormatString="0" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="Point lights that may cast shadows (each uses 6 atlas tiles; up to 2 with the fixed atlas or on Android/Xbox, 5 with dynamic shadow resolution on desktop). -1 = automatic from the shadow resolution cap."/>
+
+        <TextBlock Grid.Row="19" Text="Post-processing" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="19" Grid.Column="1" x:Name="PostCheck" Content="Allowed (off keeps only tone mapping, grading and FXAA)" Margin="0,6"/>
+
+        <TextBlock Grid.Row="20" Text="SSAO" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="20" Grid.Column="1" x:Name="SsaoCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="Off disables SSAO; Low and Medium cap the kernel at 8 and 16 samples; High keeps the volume's settings."/>
+
+        <TextBlock Grid.Row="21" Text="Screen-space reflections" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="21" Grid.Column="1" x:Name="SsrCheck" Content="Allowed" Margin="0,6"/>
+
+        <TextBlock Grid.Row="22" Text="Bloom" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="22" Grid.Column="1" x:Name="BloomCheck" Content="Allowed" Margin="0,6"/>
+
+        <TextBlock Grid.Row="23" Text="Temporal AA" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="23" Grid.Column="1" x:Name="TaaCheck" Content="Allowed" Margin="0,6"/>
+
+        <TextBlock Grid.Row="24" Text="Volumetric fog" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="24" Grid.Column="1" x:Name="VolFogCheck" Content="Allowed" Margin="0,6"/>
+
+        <TextBlock Grid.Row="25" Text="Volumetric fog max steps" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="25" Grid.Column="1" x:Name="VolFogStepsBox" Minimum="0" Maximum="128" Increment="4"
+                       FormatString="0" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="Caps the volume's ray-march steps. 0 = no cap."/>
+
+        <TextBlock Grid.Row="26" Grid.ColumnSpan="2" Text="Temporal, scale and lighting" FontWeight="SemiBold" Margin="0,12,0,4"/>
+
+        <TextBlock Grid.Row="27" Text="TAA resolve" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="27" Grid.Column="1" x:Name="TaaModeCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="Legacy keeps the original deferred-only resolve. Motion vectors adds per-object velocity, Catmull-Rom history, variance clipping and disocclusion handling."/>
+
+        <TextBlock Grid.Row="28" Text="TAA also on" VerticalAlignment="Center" Margin="0,6"/>
+        <StackPanel Grid.Row="28" Grid.Column="1" Orientation="Horizontal" Spacing="16" Margin="0,6">
+          <CheckBox x:Name="TaaForwardCheck" Content="Forward path"
+                    ToolTip.Tip="Motion-vector TAA on the forward path (Xbox and forward projects). Renders the scene off-screen."/>
+          <CheckBox x:Name="TaaPlanetsCheck" Content="Planets"
+                    ToolTip.Tip="Motion-vector TAA while planets are in the scene (reprojection is camera-relative, so it stays precise far from the world origin)."/>
+        </StackPanel>
+
+        <TextBlock Grid.Row="29" Text="Ambient occlusion" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="29" Grid.Column="1" x:Name="AoMethodCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="SSAO is the legacy hemisphere kernel. GTAO is half-resolution horizon-based AO with specular occlusion and temporal accumulation."/>
+
+        <TextBlock Grid.Row="30" Text="SSR tracer" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="30" Grid.Column="1" x:Name="SsrModeCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="Hi-Z traces a depth pyramid, blurs rough reflections from the previous frame and replaces probe reflections where it hits. Falls back to Legacy without float render targets."/>
+
+        <TextBlock Grid.Row="31" Text="Upscaler" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="31" Grid.Column="1" x:Name="UpscalerCombo" HorizontalAlignment="Stretch" Margin="0,6"
+                  ToolTip.Tip="How a render scale below 1 (or dynamic resolution) is upscaled to the window."/>
+
+        <TextBlock Grid.Row="32" Text="FSR sharpness" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="32" Grid.Column="1" x:Name="FsrSharpnessBox" Minimum="0" Maximum="1" Increment="0.05"
+                       FormatString="0.00" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="FSR 1.0 RCAS sharpening: 0 = off, 1 = strongest."/>
+
+        <TextBlock Grid.Row="33" Text="Dynamic resolution" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="33" Grid.Column="1" x:Name="DynResCheck" Content="Scale render resolution to hold the GPU budget" Margin="0,6"/>
+
+        <TextBlock Grid.Row="34" Text="Dynamic scale range" VerticalAlignment="Center" Margin="0,6"/>
+        <Grid Grid.Row="34" Grid.Column="1" ColumnDefinitions="*,8,*" Margin="0,6">
+          <NumericUpDown x:Name="DynResMinBox" Minimum="0.25" Maximum="1" Increment="0.05" FormatString="0.00"
+                         ToolTip.Tip="Lowest dynamic scale (multiplies the render scale)."/>
+          <NumericUpDown Grid.Column="2" x:Name="DynResMaxBox" Minimum="0.25" Maximum="1" Increment="0.05" FormatString="0.00"
+                         ToolTip.Tip="Highest dynamic scale (multiplies the render scale)."/>
+        </Grid>
+
+        <TextBlock Grid.Row="35" Text="GPU budget (ms)" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="35" Grid.Column="1" x:Name="DynResMsBox" Minimum="0" Maximum="100" Increment="0.5"
+                       FormatString="0.0" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="Target GPU frame time for dynamic resolution. 0 = derive it from the frame cap / VSync interval."/>
+
+        <TextBlock Grid.Row="36" Text="Clustered lighting" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="36" Grid.Column="1" x:Name="ClusteredCheck" Content="3D light clusters (deferred, forward/transparent, lit particles)" Margin="0,6"/>
+
+        <TextBlock Grid.Row="37" Text="Max visible lights" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="37" Grid.Column="1" x:Name="MaxVisibleLightsBox" Minimum="1" Maximum="1024" Increment="16"
+                       FormatString="0" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="Point/spot lights considered per view on the clustered path (nearest first)."/>
+
+        <TextBlock Grid.Row="38" Text="Max lights per cluster" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="38" Grid.Column="1" x:Name="MaxLightsPerClusterBox" Minimum="1" Maximum="64" Increment="1"
+                       FormatString="0" HorizontalAlignment="Stretch" Margin="0,6"/>
+
+        <TextBlock Grid.Row="39" Text="Fog local lights" VerticalAlignment="Center" Margin="0,6"/>
+        <NumericUpDown Grid.Row="39" Grid.Column="1" x:Name="FogLocalLightsBox" Minimum="0" Maximum="16" Increment="1"
+                       FormatString="0" HorizontalAlignment="Stretch" Margin="0,6"
+                       ToolTip.Tip="Volumetric fog in-scattering from clustered point/spot lights: lights per ray-march sample (evaluated on up to 16 samples, unshadowed). 0 = sun-only fog. Needs clustered lighting."/>
+
+        <TextBlock Grid.Row="40" Text="Local shadow atlas" VerticalAlignment="Center" Margin="0,6"/>
+        <StackPanel Grid.Row="40" Grid.Column="1" Orientation="Horizontal" Spacing="16" Margin="0,6">
+          <CheckBox x:Name="DynShadowResCheck" Content="Size tiles by screen size"/>
+          <CheckBox x:Name="CacheShadowsCheck" Content="Cache static shadows"/>
+        </StackPanel>
+
+        <TextBlock Grid.Row="41" Text="Decals" VerticalAlignment="Center" Margin="0,6"/>
+        <CheckBox Grid.Row="41" Grid.Column="1" x:Name="GBufferDecalsCheck" Content="Write into the G-buffer (lit; deferred path)" Margin="0,6"
+                  ToolTip.Tip="Off keeps the legacy unlit decals blended over the lit scene."/>
+
+        <TextBlock Grid.Row="42" Text="Color space" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="42" Grid.Column="1" x:Name="ColorSpaceCombo" HorizontalAlignment="Stretch" Margin="0,6"/>
+
+        <TextBlock Grid.Row="43" Grid.ColumnSpan="2" x:Name="InfoText" TextWrapping="Wrap" Opacity="0.65" Margin="0,10,0,0"/>
       </Grid>
     </ScrollViewer>
   </DockPanel>

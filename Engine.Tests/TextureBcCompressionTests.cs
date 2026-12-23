@@ -59,10 +59,10 @@ public sealed class TextureBcCompressionTests : IDisposable
     [Theory]
     [InlineData(TexUsage.Normal, false, false, CompressionFormat.Bc5)]
     [InlineData(TexUsage.Normal, true, true, CompressionFormat.Bc5)]
-    [InlineData(TexUsage.Metallic, true, true, CompressionFormat.Bc1)]
-    [InlineData(TexUsage.Roughness, false, false, CompressionFormat.Bc1)]
-    [InlineData(TexUsage.Specular, false, true, CompressionFormat.Bc1)]
-    [InlineData(TexUsage.AmbientOcclusion, true, false, CompressionFormat.Bc1)]
+    [InlineData(TexUsage.Metallic, true, true, CompressionFormat.Bc4)]
+    [InlineData(TexUsage.Roughness, false, false, CompressionFormat.Bc4)]
+    [InlineData(TexUsage.Specular, false, true, CompressionFormat.Bc4)]
+    [InlineData(TexUsage.AmbientOcclusion, true, false, CompressionFormat.Bc4)]
     [InlineData(TexUsage.Opacity, true, false, CompressionFormat.Bc1)]
     [InlineData(TexUsage.Albedo, false, false, CompressionFormat.Bc1)]
     [InlineData(TexUsage.Albedo, true, false, CompressionFormat.Bc3)]
@@ -146,14 +146,32 @@ public sealed class TextureBcCompressionTests : IDisposable
     }
 
     [Fact]
-    public void TryEnsureSidecarDds_Bc7WithAlphaAndIgnoreCaps_FallsBackToBc3()
+    public void TryEnsureSidecarDds_Bc7WithAlphaAndIgnoreCaps_KeepsBc7()
     {
         var img = WriteSourceImage("alpha.png");
         var rgba = Rgba(8, 8, 128);
 
         Assert.True(TextureBcCompression.TryEnsureSidecarDds(img, rgba, 8, 8, CompressionFormat.Bc7, ignoreRuntimeCaps: true));
         Assert.True(TextureBcCompression.TryLoadDdsForGpu(TextureBcCompression.GetSidecarDdsPath(img), out _, out var fmt));
-        Assert.Equal(CompressionFormat.Bc3, fmt);
+        Assert.Equal(CompressionFormat.Bc7, fmt);
+    }
+
+    [Fact]
+    public void TryEnsureSidecarDds_Bc4_EncodesAndLoadsBack()
+    {
+        var img = WriteSourceImage("rough.png");
+        Assert.True(TextureBcCompression.TryEnsureSidecarDds(img, Rgba(16, 16, 255), 16, 16, CompressionFormat.Bc4, ignoreRuntimeCaps: true));
+        Assert.True(TextureBcCompression.TryLoadDdsForGpu(TextureBcCompression.GetSidecarDdsPath(img), out var file, out var fmt));
+        Assert.Equal(CompressionFormat.Bc4, fmt);
+        Assert.Equal(TextureBcCompression.ExpectedCompressedMipSize(16, 16, CompressionFormat.Bc4), file!.Faces[0].MipMaps[0].Data.Length);
+    }
+
+    [Fact]
+    public void Dxt1GlEnums_MatchSpec()
+    {
+        Assert.Equal(0x83F0, (int)TextureBcCompression.ToGlInternalFormat(CompressionFormat.Bc1));
+        Assert.Equal(0x83F1, (int)TextureBcCompression.ToGlInternalFormat(CompressionFormat.Bc1WithAlpha));
+        Assert.Equal(0x8C4C, TextureImportSettings.ToSrgbCompressedFormat(0x83F0));
     }
 
     [Fact]

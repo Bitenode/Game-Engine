@@ -35,7 +35,8 @@ public sealed class GPUFramebuffer : IDisposable
     }
 
     /// <summary>
-    /// Configure as a depth-only FBO for shadow mapping.
+    /// Configure as a depth-only FBO for shadow mapping. The depth texture uses hardware compare
+    /// (<c>sampler2DShadow</c>); see <see cref="ShadowSampling"/>.
     /// </summary>
     public void SetupDepthOnly(int width, int height)
     {
@@ -46,6 +47,7 @@ public sealed class GPUFramebuffer : IDisposable
         DepthTexture?.Dispose();
         DepthTexture = new GPUTexture(_gl);
         DepthTexture.CreateDepth(width, height);
+        ShadowSampling.EnableCompare(_gl, DepthTexture);
 
         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, Handle);
         _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
@@ -197,11 +199,12 @@ public sealed class GPUFramebuffer : IDisposable
     /// <summary>
     /// Configure as a G-buffer FBO with 3 color attachments (MRT) + shared depth.
     /// RT0 (RGBA8): Albedo.rgb + Metallic
-    /// RT1 (RGBA16F): Normal.xyz + Roughness
-    /// RT2 (RGBA8): Emissive.rgb + AO
+    /// RT1 (RGBA16F, RGBA8 fallback): octahedral Normal.xy + SpecularMask + Roughness
+    /// RT2 (RGBA16F, RGBA8 fallback): Emissive.rgb + AO
     /// Depth (Depth24): Shared depth buffer
+    /// RT3 (RG16F, optional with <paramref name="withVelocity"/>): see <see cref="VelocityTexture"/>
     /// </summary>
-    public void SetupGBuffer(int width, int height)
+    public void SetupGBuffer(int width, int height, bool withVelocity = false)
     {
         Width = width;
         Height = height;
@@ -212,6 +215,8 @@ public sealed class GPUFramebuffer : IDisposable
         // Dispose old textures
         if (ColorTextures != null)
             foreach (var t in ColorTextures) t?.Dispose();
+        VelocityTexture?.Dispose();
+        VelocityTexture = null;
         DepthTexture?.Dispose();
         ColorTexture?.Dispose();
         ColorTexture = null;
@@ -226,9 +231,9 @@ public sealed class GPUFramebuffer : IDisposable
         ColorTextures[1] = new GPUTexture(_gl);
         ColorTextures[1].CreateColorFloat16(width, height);
 
-        // RT2: Emissive.rgb + AO (RGBA8)
+        // RT2: Emissive.rgb + AO (RGBA16F so HDR emissive survives; RGBA8 fallback clamps to 1)
         ColorTextures[2] = new GPUTexture(_gl);
-        ColorTextures[2].CreateColor(width, height);
+        ColorTextures[2].CreateColorFloat16(width, height);
 
         // Depth + stencil (DEPTH24_STENCIL8), fallback to depth-only on GLES / limited drivers
         DepthTexture = new GPUTexture(_gl);
@@ -261,6 +266,19 @@ public sealed class GPUFramebuffer : IDisposable
         }
 
         var status = _gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
+        if (status != GLEnum.FramebufferComplete)
+        {
+            Log.Warning($"[GPUFramebuffer] G-Buffer RGBA16F emissive attachment incomplete ({status}); retrying RT2 as RGBA8");
+            while (_gl.GetError() != GLEnum.NoError) { }
+            ColorTextures[2].Dispose();
+            ColorTextures[2] = new GPUTexture(_gl);
+            ColorTextures[2].CreateColor(width, height);
+            _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+                FramebufferAttachment.ColorAttachment2,
+                TextureTarget.Texture2D, ColorTextures[2].Handle, 0);
+            status = _gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
+        }
+
         if (status != GLEnum.FramebufferComplete)
         {
             Log.Warning($"[GPUFramebuffer] G-Buffer RGBA16F normal attachment incomplete ({status}); retrying RT1 as RGBA8");
@@ -296,7 +314,51 @@ public sealed class GPUFramebuffer : IDisposable
         else
         {
             GBufferComplete = true;
+            if (withVelocity) AttachVelocity(width, height);
         }
+    }
+
+    /// <summary>
+    /// G-buffer RT3: screen-space motion vectors. RG16F (core GLES 3.0 texture format, renderable with
+    /// EXT_color_buffer_float/half_float and on ANGLE D3D11), then RGBA16F; left null when neither completes,
+    /// in which case TAA reprojects from depth only.
+    /// </summary>
+    public GPUTexture? VelocityTexture { get; private set; }
+
+    void AttachVelocity(int width, int height)
+    {
+        while (_gl.GetError() != GLEnum.NoError) { }
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var tex = new GPUTexture(_gl);
+            if (attempt == 0)
+                tex.CreateRenderTarget(width, height, InternalFormat.RG16f, PixelFormat.RG, PixelType.HalfFloat, 4, linearFilter: false);
+            else
+                tex.CreateColorFloat16(width, height);
+            _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment3,
+                TextureTarget.Texture2D, tex.Handle, 0);
+            ApplyDrawBuffersWith(tex);
+            if (_gl.GetError() == GLEnum.NoError
+                && _gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer) == GLEnum.FramebufferComplete)
+            {
+                VelocityTexture = tex;
+                return;
+            }
+            _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment3,
+                TextureTarget.Texture2D, 0, 0);
+            tex.Dispose();
+            while (_gl.GetError() != GLEnum.NoError) { }
+        }
+        Log.Warning("[GPUFramebuffer] G-Buffer velocity target unavailable; TAA uses depth reprojection only");
+        ApplyDrawBuffers();
+    }
+
+    unsafe void ApplyDrawBuffersWith(GPUTexture? velocity)
+    {
+        var saved = VelocityTexture;
+        VelocityTexture = velocity;
+        ApplyDrawBuffers();
+        VelocityTexture = saved;
     }
 
     /// <summary>Bind this FBO as the render target.</summary>
@@ -326,11 +388,12 @@ public sealed class GPUFramebuffer : IDisposable
     {
         if (ColorTextures != null && ColorTextures.Length > 1)
         {
-            DrawBufferMode* bufs = stackalloc DrawBufferMode[3];
+            DrawBufferMode* bufs = stackalloc DrawBufferMode[4];
             int n = ColorTextures.Length > 3 ? 3 : ColorTextures.Length;
             bufs[0] = DrawBufferMode.ColorAttachment0;
             if (n > 1) bufs[1] = DrawBufferMode.ColorAttachment1;
             if (n > 2) bufs[2] = DrawBufferMode.ColorAttachment2;
+            if (n == 3 && VelocityTexture != null) bufs[n++] = DrawBufferMode.ColorAttachment3;
             _gl.DrawBuffers((uint)n, bufs);
             return;
         }
@@ -359,6 +422,8 @@ public sealed class GPUFramebuffer : IDisposable
         if (ColorTextures != null)
             foreach (var t in ColorTextures) t?.Dispose();
         ColorTextures = null;
+        VelocityTexture?.Dispose();
+        VelocityTexture = null;
         _gl.DeleteFramebuffer(Handle);
         Handle = 0;
     }

@@ -27,12 +27,13 @@ namespace Game_Engine.Core
         {
             var found = FindExistingCore(stored);
             if (found != null || !AllowCookedTextureFallback || !IsCookableImage(stored)) return found;
-            return FindExistingCore(Path.ChangeExtension(stored!.Trim(), ".dds"));
+            return FindExistingCore(Path.ChangeExtension(stored!.Trim(), ".dds"))
+                   ?? FindExistingCore(Rendering.MobileTextureCompression.GetEtc2SidecarPath(stored.Trim()));
         }
 
         /// <summary>
-        /// Builds may ship only the cooked <c>.dds</c> of a large material image. When set (by the player),
-        /// a missing image resolves to that <c>.dds</c>, which <see cref="Texture2D"/> decodes.
+        /// Builds may ship only the cooked <c>.dds</c> (desktop) or <c>.etc2.ktx2</c> (Android) of a large material
+        /// image. When set (by the player), a missing image resolves to that file, which <see cref="Texture2D"/> decodes.
         /// </summary>
         public static bool AllowCookedTextureFallback { get; set; }
 

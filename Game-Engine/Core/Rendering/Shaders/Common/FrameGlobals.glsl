@@ -11,6 +11,10 @@ layout(std140) uniform FrameGlobals
     mat4 uInvProj;
     vec4 uCamPosTime;      // xyz = camera world pos, w = elapsed time
     vec4 uScreenNearFar;   // xy = viewport width/height, z = near, w = far
+    vec4 uRenderFlags;     // x = linear color space (0/1), yzw = temporal origin (see uTemporalOrigin)
+    mat4 uPrevViewProj;      // previous frame's view-projection without TAA jitter, relative to uTemporalOrigin
+    mat4 uViewProjNoJitter;  // this frame's view-projection without TAA jitter, relative to uTemporalOrigin
+    vec4 uTemporalParams;    // x = motion vectors valid (0/1), y = frame index, zw = this frame's jitter in NDC
 };
 
 #define uCamPos     (uCamPosTime.xyz)
@@ -18,3 +22,6 @@ layout(std140) uniform FrameGlobals
 #define uScreenSize (uScreenNearFar.xy)
 #define uNearPlane  (uScreenNearFar.z)
 #define uFarPlane   (uScreenNearFar.w)
+#define uLinearColorSpace (uRenderFlags.x > 0.5)
+// Camera position the temporal matrices are relative to (keeps planet-scale reprojection precise).
+#define uTemporalOrigin (uRenderFlags.yzw)
