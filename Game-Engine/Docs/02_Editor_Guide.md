@@ -217,7 +217,7 @@ Play-mode **PlanetTool** (Standard Assets): LMB dig / RMB build along the **Game
 
 ## Game View
 
-The Game View shows the game as it would appear to the player, rendered through the first enabled Camera component in the scene.
+The Game View shows the game as it would appear to the player, rendered through the first enabled Camera component in the scene. It stays dark until Play. While the scene is open and Play is stopped, Scene View loads the whole planet shell so you can inspect it there.
 
 During Play mode, Scene View remains live and renders the same runtime world from the editor camera (throttled preview, ~**0.45 s** between full renders while Game View is playing). **Planet chunk LOD split/merge is owned by Game View during Play** — Scene View does not drive quadtree updates while playing, which keeps chunk stitching stable when switching focus or taking screenshots.
 
@@ -466,7 +466,7 @@ Click **"+ Add Component"** to open a hierarchical popup menu. Components are or
 | **Audio** | AudioListener, AudioSource, ReverbZone |
 | **Dialogue** | DialogueRunner |
 | **Effects** | Decal, ParticleEmitter, PostProcessVolume |
-| **Environment** | Skybox, Terrain, TerrainStreamer, Tree, TreeLOD, VegetationPainter, Water |
+| **Environment** | Skybox, Terrain, TerrainStreamer, Tree, TreeLOD, VegetationPainter, Water, Asteroid, AsteroidField |
 | **Misc** | Any components without a category annotation |
 | **Navigation** | NavMeshAgent, NavMeshObstacle, OffMeshLink |
 | **Networking** | NetworkAnimator, NetworkIdentity, NetworkTransform, NetworkSyncVars — hosting uses static `Game_Engine.Core.Networking.NetworkManager` (or Standard Assets `ServerHostController` / `NetworkJoinFlow`). Helpers `NetworkGameplayRules`, `NetworkWorldDiagnostics`, `LanDiscovery`, `NetworkLagCompensation` live in the same namespace but are code-only (see [09 — Scene & Project](09_Scene_And_Project_Management.md#networking)). |
@@ -496,6 +496,9 @@ When a Terrain is selected, the Inspector shows specialized sections:
 
 ### Planet Terrain Inspector
 When a `PlanetTerrain` is selected, the Inspector includes **Planet brushes (Scene View)** above the usual component properties: tool toggles (**Dig**, **Build**, **Smooth**, **Flatten**) and **Radius** / **Strength** / **Falloff** sliders. Scene View uses those settings for sculpting (height + crust occupancy — see [Planet System](13_Planet_System.md#dig-edits-and-planetvox)). Play-mode digging via **PlanetTool** uses a separate routed path (pit / terrace / tunnel).
+
+### Asteroids
+Add **Asteroid** for one rock, or **AsteroidField** for a cluster. A new field starts with **Count** 48, **Min Radius** 0.35, and **Max Radius** 16, so the cluster mixes small rocks with a few large ones. Raise **Count** for a denser belt. Set **Base Texture**, then add entries to **Ores**. Each ore has an id, a texture, how many units it holds, and how much of the surface it covers. The editor paints those ore textures onto the base. Field rocks are spawned at runtime and are not saved with the scene. A field already in the scene keeps the Count and radius values it was saved with. After the rocks are showing, changing Count, radius, seed, texture, or ores waits 15 seconds from the last edit before the field rebuilds, so typing a value does not remesh on every digit. Game scripts mine a rock with `TryMine`, `TryMineWorld`, or `Mine` and read the ore id and amount from the result. See [03 — Asteroid](03_Components_Reference.md#planetlifestreaming--planetfloraspawner--planetscatterrenderer--planetfaunatablebehavior--planetveindeposit--asteroid--asteroidfield).
 
 ### Custom Inspectors
 Components can implement `ICustomInspector` to provide custom Avalonia UI in the Inspector panel, or use `[CustomInspector(typeof(TargetComponent))]` on a separate class.

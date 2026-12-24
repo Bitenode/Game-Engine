@@ -17,7 +17,7 @@ Components are assigned to categories using the `[ComponentCategory("Name")]` at
 | **Animation** | Animator, IKConstraint | `Core/Component/Animation/` |
 | **Audio** | AudioSource, AudioListener, ReverbZone | `Core/Component/Audio/` |
 | **Effects** | Decal, ParticleEmitter, PostProcessVolume | `Core/Component/Effects/` |
-| **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, PlanetAmbientAudio, VegetationClearZone, LandmarkSolid, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
+| **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, Asteroid, AsteroidField, PlanetAmbientAudio, VegetationClearZone, LandmarkSolid, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
 | **Gameplay** | PlanetPlayerSpawner, PlanetTool | `Core/Component/Gameplay/` (PlanetTool ships in Standard Assets) |
 | **Navigation** | NavMeshAgent, NavMeshObstacle, OffMeshLink | `Core/Component/Navigation/` |
 | **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator, NetworkSyncVars | `Core/Component/Networking/` |
@@ -2640,7 +2640,7 @@ Profile-backed data source:
 
 ---
 
-## PlanetLifeStreaming / PlanetFloraSpawner / PlanetScatterRenderer / PlanetFaunaTableBehavior / PlanetVeinDeposit
+## PlanetLifeStreaming / PlanetFloraSpawner / PlanetScatterRenderer / PlanetFaunaTableBehavior / PlanetVeinDeposit / Asteroid / AsteroidField
 
 Optional Environment companions on the planet root. Graph compile binds flora/scatter/fauna tables when the components exist. `PlanetAmbientAudio` is **auto-added** when `AmbientSoundscape` nodes compile.
 
@@ -2651,6 +2651,8 @@ Optional Environment companions on the planet root. Graph compile binds flora/sc
 | `PlanetScatterRenderer` | Stores scatter recipes and renders model rocks via GPU instancing (`GPUMesh.DrawInstanced`, `Standard.vert.glsl` `uInstanced = 1`, 48-byte packed instance buffer). `PlanetVegetationSystem` registers spawned rocks on the GPU path (no per-rock `GameObject` when a model is available). Caps: `512` on Xbox UWP / `1024` default on desktop (`MaxInstances` up to `2048` on desktop). Legacy `Instances` / `TryAddInstance` remain for prefab fallbacks; `RemoveNearest` / `RemoveGpuInstance` drop bookkeeping when rocks despawn |
 | `PlanetFaunaTableBehavior` | Play-mode fauna spawner: imports `{Species}_Rig.fbx`, binds Idle/Walk clips, places herds on the stand surface by biome layer density. One animal of each species per streaming cell; animals outside the camera cell ring are removed. `UnderwaterLife.FishDensity` scales aquatic spawns. Locomotion uses `StandRadiusGrid`; capsule casts vs **`LandmarkSolid`** block walks through buildings |
 | `PlanetVeinDeposit` | Marker on a spawned vein. `ResourceId`, `Amount` (default 4), and `TryHarvest`. An empty marker is removed. Harvest does not dig the crust |
+| `Asteroid` | Rock mesh whose `Seed` picks a shape family (potato, shard, slab, chunk, lobes, or broken face) and a surface tint. `BaseTexture` and an `Ores` list. Each ore has `OreId`, `TexturePath`, `Amount`, `MaxAmount`, and `Coverage`. Ore textures are painted onto the base and the patches shrink as ore is removed. `TryMine(oreId, amount)` returns the units taken. `TryMineAt(localPoint, amount)` and `TryMineWorld(worldPoint, amount)` mine the ore under that spot and return `AsteroidMineResult` (`OreId`, `Amount`, `Remaining`, `AsteroidDepleted`). `Mine(amount)` takes the ore with the most units left. `Mined` fires with that result. `DestroyWhenDepleted` removes the rock when every ore is empty |
+| `AsteroidField` | Spawns `Count` runtime asteroids inside `FieldRadius` (default 48). Sizes follow a curve from `MinRadius` to `MaxRadius`, so most rocks are small and a few are large. Each rock gets its own seed, shape family, tint, craters, and rotation. Shared `BaseTexture` and an ore template. Spawned rocks are not saved with the scene. After the field is showing, inspector edits wait 15 seconds from the last change before the rocks are rebuilt. `Respawn` rebuilds immediately |
 | `VegetationClearZone` | Clears GPU grass and streamed trees in a world-space circle around the object (campfires, buildings). `Radius` 0.25–100 m; bumps `Version` when resized |
 | `PlanetAmbientAudio` | Biome/day/night/underwater looping ambient crossfade from `AmbientSoundscape` graph recipes (dual `AudioSource`, 0.25 s polls) |
 

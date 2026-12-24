@@ -1899,6 +1899,10 @@ public sealed class PlanetTerrain : Behavior
     void ApplyChunkBudgets(bool play, bool cameraInside = false)
     {
         if (_config == null) return;
+        // Play streams around the camera. The editor keeps the whole globe meshed.
+        _config.EditorCoverWholePlanet = !play;
+        _config.EditorMinLodDepth = play ? 0 : 2;
+
         if (play)
         {
             _config.LodDistanceMultiplier = Math.Min(LodDistanceMultiplier, 1.85f);
@@ -1942,7 +1946,9 @@ public sealed class PlanetTerrain : Behavior
         else
         {
             _config.MaxLodDepth = Math.Clamp(MaxLodDepth, 4, 6);
-            int cap = Math.Clamp(MaxActiveChunks, 48, 160);
+            // Depth 2 is 96 leaves. Keep the authored cap, but never below that cover plus room to refine near the camera.
+            int cover = PlanetConfig.LeafCountAtUniformDepth(_config.EditorMinLodDepth);
+            int cap = Math.Max(Math.Clamp(MaxActiveChunks, 48, 160), cover + 32);
             _config.MaxActiveChunks = cap;
             _config.MaxLeafNodes = cap;
             _config.LodDistanceMultiplier = Math.Min(LodDistanceMultiplier, 2.8f);

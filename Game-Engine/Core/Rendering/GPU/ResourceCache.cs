@@ -397,6 +397,7 @@ public sealed class ResourceCache : IDisposable
             if (TryCreateCompressedTexture(tex, materialSlot, linearColor, out var gpuC, out bool skipBcn) && gpuC != null)
             {
                 gpuC.ImportRevision = compressedRevision;
+                gpuC.ContentRevision = tex.Revision;
                 _textures[ckey] = gpuC;
                 _qualityLimitedKeys.Add(ckey);
                 FrameProfile.CountTextureUpload(System.Diagnostics.Stopwatch.GetTimestamp() - compressedAt);
@@ -414,6 +415,7 @@ public sealed class ResourceCache : IDisposable
 
         long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         int importRevision = TextureImportSettings.Revision;
+        int contentRevision = tex.Revision;
         var import = ResolveImport(tex, materialSlot, linearColor);
         if (materialSlot != null) _qualityLimitedKeys.Add(key);
         if (skipLevels > 0)
@@ -431,6 +433,7 @@ public sealed class ResourceCache : IDisposable
         gpuTex.Upload(tex, import);
 #endif
         gpuTex.ImportRevision = importRevision;
+        gpuTex.ContentRevision = contentRevision;
         _textures[key] = gpuTex;
         FrameProfile.CountTextureUpload(System.Diagnostics.Stopwatch.GetTimestamp() - startedAt);
         return gpuTex;
@@ -501,6 +504,12 @@ public sealed class ResourceCache : IDisposable
     {
         if (!_textures.TryGetValue(key, out var gpu))
             return null;
+        if (gpu.ContentRevision != tex.Revision)
+        {
+            gpu.Dispose();
+            _textures.Remove(key);
+            return null;
+        }
         int revision = TextureImportSettings.Revision;
         if (gpu.ImportRevision == revision)
             return gpu;

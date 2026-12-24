@@ -31,6 +31,24 @@ public sealed class PlanetConfig
     [JsonIgnore]
     public bool CameraBelowCrust { get; set; }
 
+    /// <summary>
+    /// Editor only: keep every cube face split to at least <see cref="EditorMinLodDepth"/>,
+    /// so the whole planet is meshed while the scene is open and Play has not started.
+    /// </summary>
+    [JsonIgnore]
+    public bool EditorCoverWholePlanet { get; set; }
+
+    /// <summary>Minimum LOD depth for <see cref="EditorCoverWholePlanet"/>. Depth 2 is 96 leaves.</summary>
+    [JsonIgnore]
+    public int EditorMinLodDepth { get; set; }
+
+    /// <summary>Leaf count when every face is split to the same depth. Depth 0 is the 6 face roots.</summary>
+    public static int LeafCountAtUniformDepth(int depth)
+    {
+        depth = Math.Clamp(depth, 0, 8);
+        return 6 * (1 << (depth * 2));
+    }
+
     public BiomeDefinition[] Biomes { get; set; } = BiomeDefinition.AllPresets;
 
     /// <summary>

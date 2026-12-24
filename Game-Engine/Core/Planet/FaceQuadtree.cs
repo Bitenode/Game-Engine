@@ -119,11 +119,12 @@ public sealed class FaceQuadtree
 
         // Children already allocated have their leaves reserved.
         bool allowSplit = remainingSplitBudget >= 3 || node.HasPrefetchChildren;
-        bool wantsSplit = node.IsLeaf && node.ShouldSplit(cameraPos, worldRadius, splitMult, config.MaxLodDepth);
+        int minDepth = config.EditorCoverWholePlanet ? config.EditorMinLodDepth : 0;
+        bool wantsSplit = node.IsLeaf && node.ShouldSplit(cameraPos, worldRadius, splitMult, config.MaxLodDepth, minDepth);
         bool shouldSplit = allowSplit && wantsSplit;
         if (wantsSplit && !allowSplit)
             BlockedSplitRatio = MathF.Min(BlockedSplitRatio, node.SplitUrgency(cameraPos, worldRadius));
-        bool shouldPrefetch = allowSplit && node.ShouldPrefetch(cameraPos, worldRadius, prefetchMult, config.MaxLodDepth);
+        bool shouldPrefetch = allowSplit && node.ShouldPrefetch(cameraPos, worldRadius, prefetchMult, config.MaxLodDepth, minDepth);
 
         // Keep an in-progress hill. Cancelling it because the leaf budget is full
         // (or the player is standing on the parent) is what stalled the slope
@@ -152,7 +153,7 @@ public sealed class FaceQuadtree
                     remainingSplitBudget -= 3;
                 }
             }
-            else if (node.HasPrefetchChildren && node.ShouldMerge(cameraPos, worldRadius, mergeMult))
+            else if (node.HasPrefetchChildren && node.ShouldMerge(cameraPos, worldRadius, mergeMult, minDepth))
             {
                 remainingSplitBudget += CountCommittedLeaves(node) - 1;
                 node.CancelPrefetch();
@@ -179,7 +180,7 @@ public sealed class FaceQuadtree
             if (node.HasPrefetchChildren)
                 node.TryCommitSplit();
         }
-        else if (node.ShouldMerge(cameraPos, worldRadius, mergeMult))
+        else if (node.ShouldMerge(cameraPos, worldRadius, mergeMult, minDepth))
         {
             bool allChildrenLeaves = true;
             for (int i = 0; i < 4; i++)

@@ -21,10 +21,22 @@ namespace Game_Engine.Core
         public byte[] Rgba { get; }
         /// <summary>Full path passed to <see cref="FromFile"/> when loaded from disk; used for BCn sidecar .dds.</summary>
         public string? SourcePath { get; }
+        /// <summary>Bumped when <see cref="ReplacePixels"/> rewrites <see cref="Rgba"/> so GPU uploads refresh.</summary>
+        public int Revision { get; private set; }
 
         public Texture2D(int width, int height, byte[] rgba, string? sourcePath = null)
         {
             Width = width; Height = height; Rgba = rgba; SourcePath = sourcePath;
+        }
+
+        /// <summary>Overwrite the pixels and bump <see cref="Revision"/> so the next bind re-uploads this texture.</summary>
+        public void ReplacePixels(byte[] rgba)
+        {
+            if (rgba == null) throw new ArgumentNullException(nameof(rgba));
+            if (rgba.Length != Rgba.Length)
+                throw new ArgumentException("Pixel buffer length must match the texture.", nameof(rgba));
+            Buffer.BlockCopy(rgba, 0, Rgba, 0, rgba.Length);
+            Revision++;
         }
 
         /// <summary>

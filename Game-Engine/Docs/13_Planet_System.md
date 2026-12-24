@@ -761,11 +761,13 @@ Recommended setup:
 
 **Editor (Scene View)** runs the real quadtree LOD on its own schedule (`PlanetTerrain.UpdateSceneViewLod` / `RefreshLodAroundCamera` when not playing):
 
-- Authored `MaxLodDepth` is kept; active-chunk / leaf / apply budgets are raised for editor orbit
+- While Play is stopped, every cube face stays split to at least LOD depth 2 (96 leaves) so the whole planet is meshed and visible in Scene View before Play. Extra leaf budget still refines toward the Scene camera. Play mode turns this off and streams around the play camera again.
+- Authored `MaxLodDepth` is kept; active-chunk / leaf / apply budgets are raised for editor orbit, and never below the depth-2 cover plus room to refine near the camera
 - When the fly camera is **inside** the planet, interior chunk budgets apply (higher `VolumetricMaxCellSize`, more leaves, faster mesh apply)
 - Parent-hold LOD still applies while orbiting or underground
 - Transition mask changes trigger immediate remesh in editor (stitch preview while orbiting)
-- **Planet warmup:** while `SurfaceBakePending`, chunk jobs are in flight, or no leaf has `GeneratedMesh` yet, Scene View keeps requesting GL frames (`SceneNeedsPlanetWarmupFrames`) so the planet shell appears instead of staying at `Obj:0` until Game View / Play
+- **Planet warmup:** while `SurfaceBakePending`, chunk jobs are in flight, any leaf still has no `GeneratedMesh`, or the editor cover is below depth 2 and the leaf budget still has room, Scene View keeps requesting GL frames (`SceneNeedsPlanetWarmupFrames`) so the whole planet shell appears instead of stopping after the first patch
+- **Editor mesh apply:** `Time.frameCount` does not advance while Play is stopped. `PlanetChunkManager.Update` still runs on each Scene View refresh so finished terrain meshes are applied. Play keeps the one-update-per-frame guard.
 
 **Play mode (Game View only for LOD split/merge):**
 

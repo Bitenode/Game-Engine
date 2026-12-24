@@ -27,6 +27,9 @@ public sealed class GPUTexture : IDisposable
     /// <summary><see cref="TextureImportSettings.Revision"/> at which <see cref="ImportSettings"/> was last checked.</summary>
     public int ImportRevision { get; set; } = -1;
 
+    /// <summary><see cref="Texture2D.Revision"/> of the pixels currently on the GPU.</summary>
+    public int ContentRevision { get; set; }
+
     public GPUTexture(GL gl)
     {
         _gl = gl;

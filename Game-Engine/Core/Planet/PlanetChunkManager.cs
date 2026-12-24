@@ -354,10 +354,17 @@ public sealed class PlanetChunkManager
     {
         if (Volatile.Read(ref _disposed) != 0)
             return;
+        // Play advances Time.frameCount, so one LOD pass per game frame is enough.
+        // Scene View while stopped does not: frameCount stays frozen, and skipping every
+        // later call left finished terrain meshes on the queue. Clouds and the water
+        // sphere drew, and the ground never appeared until Play.
         int frame = Time.frameCount;
-        if (_lastUpdateFrame == frame)
-            return;
-        _lastUpdateFrame = frame;
+        if (SceneService.PlayMode)
+        {
+            if (_lastUpdateFrame == frame)
+                return;
+            _lastUpdateFrame = frame;
+        }
 
         _lastAppliedEditCommands = 0;
         _lastDirtyLeavesFromEdits = 0;
@@ -643,8 +650,6 @@ public sealed class PlanetChunkManager
 
     void ReportGenerationStats(SN.Vector3 localCameraPos)
     {
-        if (!SceneService.PlayMode)
-            return;
         double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
         if (now < _genNextReport)
             return;
@@ -1278,7 +1283,7 @@ public sealed class PlanetChunkManager
                 var parent = _leafScratch[i].Parent;
                 if (parent == null || _mergedParents.Contains(parent))
                     continue;
-                if (!TryMergeParent(_leafScratch[i], cameraPos, worldRadius, playSafeDist))
+                if (!TryMergeParent(_leafScratch[i], cameraPos, worldRadius, playSafeDist, EditorMinDepth()))
                     continue;
                 _mergedParents.Add(parent);
                 extra -= 3;
@@ -1364,10 +1369,15 @@ public sealed class PlanetChunkManager
         bestRatio = ratio;
     }
 
-    static bool TryMergeParent(QuadNode leaf, SN.Vector3 cameraPos, float worldRadius, float playSafeDist)
+    int EditorMinDepth()
+        => Config.EditorCoverWholePlanet ? Config.EditorMinLodDepth : 0;
+
+    static bool TryMergeParent(QuadNode leaf, SN.Vector3 cameraPos, float worldRadius, float playSafeDist, int minDepth)
     {
         var parent = leaf.Parent;
         if (parent == null || parent.IsLeaf || parent.Children == null) return false;
+        if (minDepth > 0 && parent.LodLevel < minDepth)
+            return false;
 
         for (int i = 0; i < 4; i++)
         {

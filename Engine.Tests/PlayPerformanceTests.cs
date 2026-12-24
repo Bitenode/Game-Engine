@@ -348,6 +348,39 @@ public sealed class PostEffectRequestTests : IDisposable
     }
 
     [Fact]
+    public void EditorCover_SplitsAndKeepsTheFarSide_WhilePlayStillUsesDistance()
+    {
+        Assert.Equal(6, PlanetConfig.LeafCountAtUniformDepth(0));
+        Assert.Equal(96, PlanetConfig.LeafCountAtUniformDepth(2));
+
+        var far = new SN.Vector3(0f, 0f, 1_000_000f);
+        var root = new QuadNode(0, 0, 0f, 0f, 1f, 1f);
+        Assert.False(root.ShouldSplit(far, 1000f, 1f, 4));
+        Assert.True(root.ShouldSplit(far, 1000f, 1f, 4, minDepth: 2));
+        Assert.False(root.ShouldMerge(far, 1000f, 1f, minDepth: 2));
+
+        var config = new PlanetConfig
+        {
+            Radius = 1000f,
+            MaxLodDepth = 4,
+            EditorCoverWholePlanet = true,
+            EditorMinLodDepth = 2,
+            LodDistanceMultiplier = 1f,
+            SplitDistanceScale = 1f,
+        };
+        var tree = new FaceQuadtree(0);
+        int budget = 64;
+        tree.Update(far, config, 0f, ref budget);
+        Assert.True(tree.Root.HasPrefetchChildren);
+
+        config.EditorCoverWholePlanet = false;
+        var playTree = new FaceQuadtree(0);
+        int playBudget = 64;
+        playTree.Update(far, config, 0f, ref playBudget);
+        Assert.False(playTree.Root.HasPrefetchChildren);
+    }
+
+    [Fact]
     public void PlayerSpawner_KeepsAnAuthoredCameraVolume()
     {
         var ensure = typeof(PlanetPlayerSpawner).GetMethod("EnsurePostProcessVolume", BindingFlags.NonPublic | BindingFlags.Static)!;

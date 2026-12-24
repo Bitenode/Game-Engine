@@ -1339,12 +1339,22 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             var leaves = cm.GetRenderableLeaves();
             if (leaves == null || leaves.Count == 0)
                 return true;
+            // One finished patch used to end warmup, so the rest of the globe never meshed until Play.
             for (int i = 0; i < leaves.Count; i++)
             {
-                if (leaves[i].GeneratedMesh != null)
-                    return false;
+                if (leaves[i].GeneratedMesh == null)
+                    return true;
             }
-            return true;
+            var config = planet.Config;
+            if (config != null && config.EditorCoverWholePlanet && config.EditorMinLodDepth > 0)
+            {
+                int maxLeaves = config.MaxLeafNodes > 0 ? config.MaxLeafNodes : config.MaxActiveChunks;
+                for (int i = 0; i < leaves.Count; i++)
+                {
+                    if (leaves[i].LodLevel < config.EditorMinLodDepth && (maxLeaves <= 0 || leaves.Count + 3 <= maxLeaves))
+                        return true;
+                }
+            }
         }
         return false;
     }

@@ -1556,6 +1556,8 @@ namespace Game_Engine.Core
             CascadedShadowMap? cascadedShadow = null,
             Action? drawWorldBeforeTransparency = null)
         {
+            AsteroidField.RefreshAll();
+            Asteroid.RefreshAll();
             var viewProj = view * proj;
             var planes = s_planes ??= new Plane[6];
             ExtractFrustumPlanes(viewProj, planes);
@@ -4144,6 +4146,8 @@ namespace Game_Engine.Core
             Func<ShaderProgram?>? terrainGBufferShader = null,
             bool motionVectors = false)
         {
+            AsteroidField.RefreshAll();
+            Asteroid.RefreshAll();
             var viewProj = view * proj;
             var planes = s_planes ??= new Plane[6];
             ExtractFrustumPlanes(viewProj, planes);
@@ -4498,6 +4502,8 @@ namespace Game_Engine.Core
             Action? drawWorldBeforeTransparency = null,
             bool terrainGBufferAvailable = false)
         {
+            AsteroidField.RefreshAll();
+            Asteroid.RefreshAll();
             var viewProj = view * proj;
             var planes = s_planes ??= new Plane[6];
             ExtractFrustumPlanes(viewProj, planes);
@@ -5601,6 +5607,8 @@ namespace Game_Engine.Core
                 return;
             }
 
+            AsteroidField.RefreshAll();
+            Asteroid.RefreshAll();
             var viewProj = view * proj;
             var planes = s_planes ??= new Plane[6];
             ExtractFrustumPlanes(viewProj, planes);

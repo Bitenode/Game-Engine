@@ -87,6 +87,8 @@ Game-Engine/
 │   │   │   ├── PlanetFaunaTableBehavior.cs # Biome-graph fauna spawn + herd locomotion
 │   │   │   ├── PlanetAmbientAudio.cs    # Graph-driven ambient loops (biome / day-night / underwater)
 │   │   │   ├── VegetationClearZone.cs # Clear grass/trees around props and buildings
+│   │   │   ├── Asteroid.cs      # Rock mesh, base texture, ore layers, mining API
+│   │   │   ├── AsteroidField.cs # Runtime cluster of asteroids
 │   │   │   ├── Tree.cs          # Procedural/imported trees with wind
 │   │   │   ├── TreeLOD.cs       # Tree level-of-detail management
 │   │   │   ├── VegetationPainter.cs # GPU-instanced vegetation
