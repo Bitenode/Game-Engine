@@ -3268,8 +3268,10 @@ public sealed class PlanetVegetationSystem : Behavior
                 && _prebuiltTreeSplatVer == sv
                 && _prebuiltTreeRecipeHash == rh
                 && _prebuiltTreeDensityHash == dh
-                && !_carpetUsedFallbackTrees)
+                && !(_carpetUsedFallbackTrees && _localTreeModels.Count > 0))
             {
+                // Stand-in trees are final while the project has no tree model. Rebuilding because of them
+                // cleared and replanted the whole planet without end, at two frame slices per frame.
                 return;
             }
             _prebuildTreeSteps = PrebuildWholePlanetTreesSteps(cubemap, config, biomes, hv, sv, rh, dh);
@@ -4304,6 +4306,7 @@ public sealed class PlanetVegetationSystem : Behavior
             {
                 RemoveProceduralCarpetTrees();
                 _carpetUsedFallbackTrees = false;
+                _prebuiltTreesReady = false; // plant the real trees where the stand-ins were
             }
             _treeImportWaitSec = 0f;
             return true;

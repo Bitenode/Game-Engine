@@ -74,6 +74,17 @@ uniform float uUnderwaterDistortion;
 uniform float uUnderwaterTime;
 uniform float uUnderwaterDepth;    // how far below the surface (0 = at surface)
 
+// Camera and lens effects. Strength 0 = off.
+uniform float uSharpen;
+uniform float uChromatic;
+uniform float uGrain;
+uniform float uGrainSeed;
+uniform float uMotionBlur;
+uniform mat4  uClipToPrevClip;
+uniform float uSunShafts;
+uniform vec2  uSunUv;
+uniform vec3  uSunShaftColor;
+
 out vec4 FragColor;
 
 const float kToneMapComparePanes = 5.0;
@@ -156,9 +167,75 @@ float DitherNoise(vec2 fragCoord)
     return InterleavedGradientNoise(fragCoord) + HashNoise(fragCoord) - 1.0;
 }
 
+// Blur along the camera's own movement since the last frame.
+vec3 MotionBlurred(vec3 color)
+{
+    float depth = texture(uDepthTex, vUV).r;
+    vec4 prev = uClipToPrevClip * vec4(vUV * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    if (prev.w <= 0.0001) return color;
+    vec2 velocity = (vUV - (prev.xy / prev.w * 0.5 + 0.5)) * uMotionBlur;
+    float len = length(velocity);
+    if (len < max(uTexelSize.x, uTexelSize.y)) return color;
+    velocity *= min(1.0, 0.03 / len);
+    float jitter = InterleavedGradientNoise(gl_FragCoord.xy) - 0.5;
+    vec3 sum = color;
+    for (int i = 0; i < 7; ++i)
+    {
+        float t = (float(i) + 0.5 + jitter) / 7.0 - 0.5;
+        sum += textureLod(uScene, clamp(vUV + velocity * t, vec2(0.0), vec2(1.0)), 0.0).rgb;
+    }
+    return sum / 8.0;
+}
+
+// Light scattered toward the camera where the line to the sun crosses open sky.
+vec3 SunShafts()
+{
+    vec2 toSun = uSunUv - vUV;
+    float jitter = InterleavedGradientNoise(gl_FragCoord.xy);
+    float open = 0.0;
+    float total = 0.0;
+    for (int i = 0; i < 12; ++i)
+    {
+        float t = (float(i) + jitter) / 12.0;
+        vec2 uv = vUV + toSun * t * 0.9;
+        float w = 1.0 - 0.6 * t;
+        total += w;
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;
+        open += w * step(0.9999, textureLod(uDepthTex, uv, 0.0).r);
+    }
+    vec2 d = toSun * vec2(uTexelSize.y / max(uTexelSize.x, 0.000001), 1.0);
+    float falloff = 1.0 / (1.0 + dot(d, d) * 9.0);
+    return uSunShaftColor * (open / total * falloff * uSunShafts);
+}
+
 void main()
 {
     vec3 color = texture(uScene, vUV).rgb;
+
+    if (uMotionBlur > 0.0 && uHasDepthTex != 0)
+        color = MotionBlurred(color);
+
+    if (uSharpen > 0.0)
+    {
+        vec3 a = texture(uScene, vUV + vec2(uTexelSize.x, 0.0)).rgb;
+        vec3 b = texture(uScene, vUV - vec2(uTexelSize.x, 0.0)).rgb;
+        vec3 c = texture(uScene, vUV + vec2(0.0, uTexelSize.y)).rgb;
+        vec3 d = texture(uScene, vUV - vec2(0.0, uTexelSize.y)).rgb;
+        vec3 lo = min(color, min(min(a, b), min(c, d)));
+        vec3 hi = max(color, max(max(a, b), max(c, d)));
+        // Limited to the range around the pixel, so bright edges get no halo.
+        color = clamp(color + (color - (a + b + c + d) * 0.25) * uSharpen * 2.0, lo, hi);
+    }
+
+    if (uChromatic > 0.0)
+    {
+        vec2 offset = (vUV - 0.5) * dot(vUV - 0.5, vUV - 0.5) * uChromatic * 0.04;
+        color.r = texture(uScene, vUV + offset).r;
+        color.b = texture(uScene, vUV - offset).b;
+    }
+
+    if (uSunShafts > 0.0 && uHasDepthTex != 0)
+        color += SunShafts();
 
     // Bloom (before tone mapping): mip-chain texture, or legacy bright-pass + 9-tap gather
     if (uBloomEnabled != 0 && uBloomMode != 0)
@@ -288,6 +365,14 @@ void main()
         float uwDist = distance(vUV, vec2(0.5));
         float uwVig = smoothstep(0.3, 0.7, uwDist);
         color *= 1.0 - uwVig * 0.4;
+    }
+
+    if (uGrain > 0.0)
+    {
+        float grain = HashNoise(gl_FragCoord.xy + vec2(uGrainSeed * 61.7, uGrainSeed * 113.3)) - 0.5;
+        // Strongest in the midtones, like film.
+        float luma = clamp(dot(color, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        color += vec3(grain * uGrain * 0.22 * (1.0 - abs(luma * 2.0 - 1.0) * 0.6));
     }
 
     // Break up 8-bit banding in smooth gradients (display-encoded value, before quantization).

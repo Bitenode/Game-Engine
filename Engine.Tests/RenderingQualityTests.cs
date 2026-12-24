@@ -346,6 +346,24 @@ public sealed class RenderingQualityTests : IDisposable
     }
 
     [Fact]
+    public void GpuPassTimers_UntimedPassReadsZeroInsteadOfThrowing()
+    {
+        // No GL context: the getters must still answer, because the play view logs them every 10 s.
+        // Asking for GpuPass.Count (what Enum.GetValues returns last) crashed the editor on Play.
+        var timers = (GpuPassTimers)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(GpuPassTimers));
+        var arrays = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        foreach (string field in new[] { "_latestMs", "_windowSum", "_windowMax" })
+            typeof(GpuPassTimers).GetField(field, arrays)!.SetValue(timers, new double[(int)GpuPass.Count]);
+        foreach (var pass in Enum.GetValues<GpuPass>())
+        {
+            Assert.Equal(0, timers.GetMs(pass));
+            Assert.Equal(0, timers.GetAverageMs(pass));
+            Assert.Equal(0, timers.GetMaxMs(pass));
+        }
+        Assert.Equal(0, timers.GetMaxMs((GpuPass)(-1)));
+    }
+
+    [Fact]
     public void GpuTimerRing_AcquireUntilFull_ThenRefusesWithoutStalling()
     {
         var ring = new GpuTimerRing(3);

@@ -122,13 +122,15 @@ Game-Engine/
 │   │   ├── SceneRenderer.cs     # Main rendering pipeline
 │   │   ├── GameRenderPipeline.cs # Shared Play/player deferred + planet stack
 │   │   ├── ViewRenderResources.cs # GPU programs used by GameView and PlayerView
+│   │   ├── PostEffectsStatus.cs # Which post effects run, and what stops the others
+│   │   ├── CameraPostEffects.cs # Camera history (motion blur) and sun position (sun shafts)
 │   │   ├── ShaderGraph/         # Visual shader graph system
 │   │   │   ├── ShaderGraph.cs   # Node graph → GLSL compilation
 │   │   │   └── ShaderNode.cs    # Node types (Output, Texture, Math, Noise, etc.)
 │   │   ├── UI/                  # Runtime UI rendering
 │   │   │   ├── CanvasRenderer.cs # Batched quad renderer for UI canvases
 │   │   │   └── UIEventSystem.cs # Pointer, keyboard, and gamepad UI dispatch
-│   │   ├── Shaders/             # 51 modular .glsl sources (embedded + dev hot-reload)
+│   │   ├── Shaders/             # 84 modular .glsl sources (embedded + dev hot-reload)
 │   │   └── GPU/                 # OpenGL wrappers
 │   │       ├── GLContext.cs     # OpenGL context (ANGLE detection)
 │   │       ├── ResourceCache.cs # Mesh/texture GPU caching
@@ -166,6 +168,7 @@ Game-Engine/
 │   │   ├── CubeSphereMath.cs    # Cube<->sphere mapping utilities
 │   │   ├── DensityGenerator.cs  # Crust-band voxel fill + interior bounds
 │   │   ├── FaceQuadtree.cs      # Per-face quadtree LOD manager
+│   │   ├── PlanetVisibility.cs  # Horizon culling and nearest-first draw order
 │   │   ├── PlanetChunkManager.cs# Async chunk generation/apply scheduler
 │   │   ├── PlanetConfig.cs      # Planet generation/runtime budgets config
 │   │   ├── PlanetSurfaceCubemap.cs # Height + splat + dig deltas

@@ -179,6 +179,7 @@ public sealed class ResourceCache : IDisposable
         PlanetGpuGrass.ReleaseGpuFor(this);
         PlanetWholePlanetForest.ReleaseGpuFor(this);
         PlanetGpuTrees.ReleaseGpuFor(this);
+        CloudNoiseTexture.ReleaseFor(this);
         PlanetScatterRenderer.ReleaseGpuFor(this);
         SceneRenderer.ReleaseAutoInstancingGpuFor(this);
         SceneRenderer.ClearMeshMetadata();
@@ -1012,6 +1013,7 @@ public sealed class ResourceCache : IDisposable
         PlanetGpuGrass.ReleaseGpuFor(this);
         PlanetWholePlanetForest.ReleaseGpuFor(this);
         PlanetGpuTrees.ReleaseGpuFor(this);
+        CloudNoiseTexture.ReleaseFor(this);
         PlanetScatterRenderer.ReleaseGpuFor(this);
         SceneRenderer.ReleaseAutoInstancingGpuFor(this);
         foreach (var kv in _meshes)

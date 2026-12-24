@@ -138,7 +138,8 @@ public sealed class GPUMesh : IDisposable
         var tris = mesh.TriIndices;
 
         int STRIDE = (tangents != null ? StaticTangentStrideBytes : StaticStrideBytes) / sizeof(float);
-        float[] data = new float[vertCount * STRIDE];
+        int floatCount = vertCount * STRIDE;
+        float[] data = UploadStaging.Floats(floatCount);
 
         for (int i = 0; i < vertCount; i++)
         {
@@ -184,12 +185,12 @@ public sealed class GPUMesh : IDisposable
 
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, VBO);
         fixed (float* ptr = data)
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(data.Length * sizeof(float)), ptr, BufferUsageARB.DynamicDraw);
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(floatCount * sizeof(float)), ptr, BufferUsageARB.DynamicDraw);
 
         _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, EBO);
         fixed (int* ptr = tris)
             _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(tris.Length * sizeof(int)), ptr, BufferUsageARB.DynamicDraw);
-        ReportGpuBytes((long)data.Length * sizeof(float), (long)tris.Length * sizeof(int));
+        ReportGpuBytes((long)floatCount * sizeof(float), (long)tris.Length * sizeof(int));
 
         HasTangents = tangents != null;
         VertexStrideBytes = STRIDE * sizeof(float);
@@ -223,7 +224,8 @@ public sealed class GPUMesh : IDisposable
         var boneWeights = mesh.BoneWeights;
 
         int STRIDE = (tangents != null ? SkinnedTangentStrideBytes : SkinnedStrideBytes) / sizeof(float);
-        float[] data = new float[vertCount * STRIDE];
+        int floatCount = vertCount * STRIDE;
+        float[] data = UploadStaging.Floats(floatCount);
 
         for (int i = 0; i < vertCount; i++)
         {
@@ -279,12 +281,12 @@ public sealed class GPUMesh : IDisposable
 
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, VBO);
         fixed (float* ptr = data)
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(data.Length * sizeof(float)), ptr, BufferUsageARB.DynamicDraw);
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(floatCount * sizeof(float)), ptr, BufferUsageARB.DynamicDraw);
 
         _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, EBO);
         fixed (int* ptr = tris)
             _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(tris.Length * sizeof(int)), ptr, BufferUsageARB.DynamicDraw);
-        ReportGpuBytes((long)data.Length * sizeof(float), (long)tris.Length * sizeof(int));
+        ReportGpuBytes((long)floatCount * sizeof(float), (long)tris.Length * sizeof(int));
 
         HasTangents = tangents != null;
         VertexStrideBytes = STRIDE * sizeof(float);
@@ -340,7 +342,8 @@ public sealed class GPUMesh : IDisposable
         IsPlanet = true;
 
         const int STRIDE = 16; // Pos3 + Norm3 + UV2 + BlendIdx4 + BlendWt4
-        float[] data = new float[vertCount * STRIDE];
+        int floatCount = vertCount * STRIDE;
+        float[] data = UploadStaging.Floats(floatCount);
 
         for (int i = 0; i < vertCount; i++)
         {
@@ -382,12 +385,12 @@ public sealed class GPUMesh : IDisposable
 
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, VBO);
         fixed (float* ptr = data)
-            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(data.Length * sizeof(float)), ptr, BufferUsageARB.DynamicDraw);
+            _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(floatCount * sizeof(float)), ptr, BufferUsageARB.DynamicDraw);
 
         _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, EBO);
         fixed (int* ptr = tris)
             _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(tris.Length * sizeof(int)), ptr, BufferUsageARB.DynamicDraw);
-        ReportGpuBytes((long)data.Length * sizeof(float), (long)tris.Length * sizeof(int));
+        ReportGpuBytes((long)floatCount * sizeof(float), (long)tris.Length * sizeof(int));
 
         const uint stride = STRIDE * sizeof(float);
 

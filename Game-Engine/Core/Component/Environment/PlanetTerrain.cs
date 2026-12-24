@@ -587,8 +587,7 @@ public sealed class PlanetTerrain : Behavior
         var sw = System.Diagnostics.Stopwatch.StartNew();
         if (!PlanetBakeCacheIO.TryLoad(path, _config, ResolveSurfaceBakeResolution(), out var cached, out var reason))
         {
-            if (reason != "no cache file")
-                Log.Info($"[PlanetTerrain] Surface bake cache skipped ({reason}).");
+            Log.Info($"[PlanetTerrain] Surface bake cache not used ({reason}): {path}");
             return false;
         }
         // Scratch digs made before this point ride over via CopyHeightDeltasFrom in Apply.

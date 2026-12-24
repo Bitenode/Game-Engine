@@ -529,6 +529,7 @@ The `Profiler` class tracks per-frame performance metrics:
 | `VertexCount` | Total vertices rendered |
 | `TriangleCount` | Total triangles rendered (on-screen pass only) |
 | `ShadowPassDepth` | Internal counter while shadow maps are drawn; draw/triangle/batch stats are suppressed so cascaded shadow passes do not multiply HUD counts |
+| `GpuPassTimers` | GPU time per pass: latest, average (`GetAverageMs`) and slowest (`GetMaxMs`) since the last window reset |
 | `FrameProfile` | Per-pass frame time buckets (scripts, physics, Shadows, Scene, Planet*, PostFX, Particles, UI, other) in the Profiler panel; editor `[FrameProfile]` log lines while playing with profiler open (`%LOCALAPPDATA%\GameEngine\Logs\editor-*.log`); Xbox `player.log` host reports |
 
 Access in-editor via the **Profiler Panel** (Window > Profiler) or programmatically via `Profiler.CurrentFPS`, `Profiler.FrameTimeMs`, etc.

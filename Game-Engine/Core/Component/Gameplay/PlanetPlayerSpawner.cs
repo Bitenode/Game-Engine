@@ -458,8 +458,10 @@ namespace Game_Engine.Core.Component
                        ?? player;
 
             var volume = host.Behaviors.OfType<PostProcessVolume>().FirstOrDefault();
-            if (volume == null)
-                volume = host.AddBehavior<PostProcessVolume>();
+            if (volume != null)
+                return; // authored on the camera: its settings are the project's, not ours to replace
+            volume = host.AddBehavior<PostProcessVolume>();
+            volume.IsEngineDefault = true;
 
             volume.IsGlobal = true;
             volume.Priority = 10;

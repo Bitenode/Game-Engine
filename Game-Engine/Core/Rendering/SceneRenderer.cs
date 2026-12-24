@@ -893,7 +893,7 @@ namespace Game_Engine.Core
             if (SkipPlanetVegetationDraws && IsPlanetVegetationDrawName(go.Name))
                 return;
 
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is ParticleEmitter pe && pe.IsActiveAndEnabled && pe.ActiveParticleCount > 0)
                 {
@@ -902,7 +902,7 @@ namespace Game_Engine.Core
                 }
             }
 
-            foreach (var c in go.Children)
+            foreach (var c in go.Children.Each())
                 GatherParticleEmitters(c, camPos, into);
         }
 
@@ -920,7 +920,7 @@ namespace Game_Engine.Core
             if (!go.Enabled || (anySoft && anyHalfRes)) return;
             if (SkipPlanetVegetationDraws && IsPlanetVegetationDrawName(go.Name))
                 return;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is ParticleEmitter pe && pe.IsActiveAndEnabled && pe.ActiveParticleCount > 0 && !pe.IsWeatherEmitter)
                 {
@@ -928,7 +928,7 @@ namespace Game_Engine.Core
                     anyHalfRes |= pe.HalfResolution;
                 }
             }
-            foreach (var c in go.Children)
+            foreach (var c in go.Children.Each())
                 ScanParticleFeatures(c, ref anySoft, ref anyHalfRes);
         }
 
@@ -1176,7 +1176,7 @@ namespace Game_Engine.Core
 
             var world = TransformUtil.WorldFromTransform(go.Transform) * parentWorld;
 
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is Water water && water.IsActiveAndEnabled)
                 {
@@ -1235,7 +1235,7 @@ namespace Game_Engine.Core
                 }
             }
 
-            foreach (var child in go.Children)
+            foreach (var child in go.Children.Each())
                 RenderWaterRecursive(gl, shader, cache, child, world, view, proj,
                     lightDir, ambient, diffuseK, camPos, skyColor, in scene);
         }
@@ -1260,7 +1260,8 @@ namespace Game_Engine.Core
             bool hdrInput = false,
             GPUTexture? bloomTexture = null,
             int bloomLevels = 0,
-            GPUTexture? exposureTexture = null)
+            GPUTexture? exposureTexture = null,
+            CameraPostInputs camera = default)
         {
             // Always bind the post-process shader, even for passthrough —
             // rendering without a shader causes a black screen.
@@ -1399,6 +1400,17 @@ namespace Game_Engine.Core
                 postShader.SetFloat("uVignetteIntensity", settings.VignetteIntensity);
                 postShader.SetFloat("uVignetteSmoothness", settings.VignetteSmoothness);
             }
+
+            bool lens = settings != null && !IsDiagnosticDebugView;
+            postShader.SetFloat("uSharpen", lens && settings!.SharpenEnabled ? Math.Clamp(settings.SharpenAmount, 0f, 1f) : 0f);
+            postShader.SetFloat("uChromatic", lens && settings!.ChromaticAberrationEnabled ? Math.Clamp(settings.ChromaticAberrationIntensity, 0f, 1f) : 0f);
+            postShader.SetFloat("uGrain", lens && settings!.FilmGrainEnabled ? Math.Clamp(settings.FilmGrainIntensity, 0f, 1f) : 0f);
+            postShader.SetFloat("uGrainSeed", underwaterTime - MathF.Floor(underwaterTime));
+            postShader.SetFloat("uMotionBlur", lens && camera.HasMotion && settings!.MotionBlurEnabled ? Math.Clamp(settings.MotionBlurIntensity, 0f, 1f) : 0f);
+            postShader.SetMatrix4("uClipToPrevClip", camera.HasMotion ? camera.ClipToPreviousClip : SN.Matrix4x4.Identity);
+            postShader.SetFloat("uSunShafts", lens && camera.HasSun && settings!.SunShaftsEnabled ? Math.Clamp(settings.SunShaftsIntensity, 0f, 1f) : 0f);
+            postShader.SetVector2("uSunUv", camera.SunUv.X, camera.SunUv.Y);
+            postShader.SetVector3("uSunShaftColor", camera.SunColor);
 
             // Tone curve variant, baked grading LUT (Lut grading mode) and output dither.
             ColorGradingLutTexture.SetPostProcessUniforms(gl, postShader, settings, linear, hdrInput,
@@ -2091,7 +2103,7 @@ namespace Game_Engine.Core
         {
             if (!go.Enabled) return;
             var world = TransformUtil.WorldFromTransform(go.Transform) * parentWorld;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is not Water water || !water.IsActiveAndEnabled) continue;
                 water.EnsureMesh();
@@ -2114,7 +2126,7 @@ namespace Game_Engine.Core
                 cache.GetMesh(mf.Mesh).Draw();
                 gl.Enable(EnableCap.CullFace);
             }
-            foreach (var child in go.Children)
+            foreach (var child in go.Children.Each())
                 RenderSceneWaterVelocityRecursive(gl, shader, cache, child, world, store);
         }
 
@@ -2948,7 +2960,7 @@ namespace Game_Engine.Core
             Tree? tree = null;
             TreeLOD? treeLod = null;
             Water? water = null;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (terrain == null && b is Terrain tt && tt.Enabled) terrain = tt;
                 if (tree == null && b is Tree tr && tr.Enabled) tree = tr;
@@ -2957,7 +2969,7 @@ namespace Game_Engine.Core
             }
             if (terrain == null && go.Parent != null)
             {
-                foreach (var b in go.Parent.Behaviors)
+                foreach (var b in go.Parent.Behaviors.Each())
                     if (b is Terrain tt && tt.Enabled) { terrain = tt; break; }
             }
             if (tree == null)
@@ -2966,7 +2978,7 @@ namespace Game_Engine.Core
                 int hops = 0;
                 while (ancestor != null && tree == null && hops < 6)
                 {
-                    foreach (var b in ancestor.Behaviors)
+                    foreach (var b in ancestor.Behaviors.Each())
                     {
                         if (b is Tree tr && tr.Enabled)
                         {
@@ -4381,16 +4393,16 @@ namespace Game_Engine.Core
                 {
                     var light = dirScratch[i];
                     var d = light.GetWorldDirection();
-                    deferredShader.SetVector3($"uDirLightDirs[{i}]", SN.Vector3.Normalize(-d));
-                    deferredShader.SetVector3($"uDirLightColors[{i}]",
+                    deferredShader.SetVector3(UniformNames.At("uDirLightDirs", i), SN.Vector3.Normalize(-d));
+                    deferredShader.SetVector3(UniformNames.At("uDirLightColors", i),
                         ProjectQualitySettings.ColorToShader(light.GetFilteredColor01()));
-                    deferredShader.SetFloat($"uDirLightIntensities[{i}]", light.GetShaderIntensity());
+                    deferredShader.SetFloat(UniformNames.At("uDirLightIntensities", i), light.GetShaderIntensity());
                 }
                 else
                 {
-                    deferredShader.SetVector3($"uDirLightDirs[{i}]", SN.Vector3.UnitY);
-                    deferredShader.SetVector3($"uDirLightColors[{i}]", SN.Vector3.Zero);
-                    deferredShader.SetFloat($"uDirLightIntensities[{i}]", 0f);
+                    deferredShader.SetVector3(UniformNames.At("uDirLightDirs", i), SN.Vector3.UnitY);
+                    deferredShader.SetVector3(UniformNames.At("uDirLightColors", i), SN.Vector3.Zero);
+                    deferredShader.SetFloat(UniformNames.At("uDirLightIntensities", i), 0f);
                 }
             }
 
@@ -5158,13 +5170,13 @@ namespace Game_Engine.Core
             var world = TransformUtil.WorldFromTransform(go.Transform) * parentWorld;
 
             Terrain? shadowTerrain = null;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (shadowTerrain == null && b is Terrain st && st.Enabled) shadowTerrain = st;
             }
             if (shadowTerrain == null && go.Parent != null)
             {
-                foreach (var b in go.Parent.Behaviors)
+                foreach (var b in go.Parent.Behaviors.Each())
                     if (b is Terrain st && st.Enabled) { shadowTerrain = st; break; }
             }
 
@@ -5569,7 +5581,8 @@ namespace Game_Engine.Core
             bool isES = true,
             SN.Vector3 lightColor = default,
             CascadedShadowMap? cascadedShadow = null,
-            bool allowWholePlanetForestCanopies = false)
+            bool allowWholePlanetForestCanopies = false,
+            GpuPassTimers? timers = null)
         {
             // Instanced grass, near-ring GPU trees, and whole-planet canopies are not scene meshes.
             // The dedicated pass also draws GameObject tree meshes; with that pass off, GameObject
@@ -5583,6 +5596,7 @@ namespace Game_Engine.Core
                     gl, standardShader, cache, view, proj, camPos,
                     lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
                     shadowFBO, shadowVP, sunShineDir, effLightColor, cascadedShadow);
+                timers?.Begin(GpuPass.PlanetGrass);
                 RenderPlanetGpuGrassBatches(gl, cache, view, proj, camPos, lightDir, ambient, diffuseK, effLightColor);
                 return;
             }
@@ -5613,7 +5627,7 @@ namespace Game_Engine.Core
             RenderPlanetVegetation(
                 gl, standardShader, cache, view, proj, planes, camPos,
                 lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
-                shadowFBO, shadowVP, sunShineDir, in renderCtx, allowWholePlanetForestCanopies);
+                shadowFBO, shadowVP, sunShineDir, in renderCtx, allowWholePlanetForestCanopies, timers);
         }
 
         static void RenderPlanetVegetation(
@@ -5634,7 +5648,8 @@ namespace Game_Engine.Core
             in SN.Matrix4x4 shadowVP,
             SN.Vector3 sunShineDir,
             in RenderContext renderCtx,
-            bool allowWholePlanetForestCanopies)
+            bool allowWholePlanetForestCanopies,
+            GpuPassTimers? timers)
         {
             if (!PlanetVegetationSystem.AnyUseDedicatedRenderPass)
                 return;
@@ -5746,6 +5761,7 @@ namespace Game_Engine.Core
                 lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
                 shadowFBO, shadowVP, sunShineDir, renderCtx.LightColor, renderCtx.CascadedShadow,
                 HdrOutputActive, (int)DebugViewMode);
+            timers?.Begin(GpuPass.PlanetGrass);
             RenderPlanetGpuGrassBatches(gl, cache, view, proj, camPos, lightDir, ambient, diffuseK, renderCtx.LightColor);
         }
 
@@ -5964,26 +5980,27 @@ namespace Game_Engine.Core
                 gl.CullFace(TriangleFace.Back);
             }
 
+            planetShader.SetMatrix4("uModel", parentWorld);
+            SN.Matrix4x4.Invert(parentWorld, out var invWorld);
+            planetShader.SetMatrix4("uNormalMatrix", SN.Matrix4x4.Transpose(invWorld));
+
+            float occluder = underLocalCrust ? 0f : radiusWorld * PlanetVisibility.OccluderScale;
+            float leafScale = MaxAxisScale(in parentWorld);
+            var order = s_leafDrawOrder ??= new List<(float Distance, int Index)>(128);
+            order.Clear();
             for (int i = 0; i < renderableLeaves.Count; i++)
             {
-                var leaf = renderableLeaves[i];
+                var bounded = renderableLeaves[i].GeneratedMesh;
+                if (bounded != null && ChunkVisible(bounded, in parentWorld, leafScale, frustumPlanes, camPos, planetCenter, occluder, out float nearest))
+                    order.Add((nearest, i));
+            }
+            PlanetVisibility.SortNearestFirst(order);
+
+            for (int o = 0; o < order.Count; o++)
+            {
+                var leaf = renderableLeaves[order[o].Index];
                 var mesh = leaf.GeneratedMesh;
                 if (mesh == null) continue;
-
-                var world = parentWorld;
-                mesh.GetLocalBounds(out var bMin, out var bMax);
-                var localCenter = (bMin + bMax) * 0.5f;
-                var worldCenter = SN.Vector3.Transform(localCenter, world);
-                var sx = new SN.Vector3(world.M11, world.M12, world.M13).Length();
-                var sy = new SN.Vector3(world.M21, world.M22, world.M23).Length();
-                var sz = new SN.Vector3(world.M31, world.M32, world.M33).Length();
-                float leafRadius = (bMax - bMin).Length() * 0.5f * MathF.Max(sx, MathF.Max(sy, sz));
-                if (!SphereInFrustum(frustumPlanes, worldCenter, leafRadius + 2f))
-                    continue;
-
-                planetShader.SetMatrix4("uModel", world);
-                SN.Matrix4x4.Invert(world, out var invWorld);
-                planetShader.SetMatrix4("uNormalMatrix", SN.Matrix4x4.Transpose(invWorld));
 
                 var gpuMesh = cache.GetMesh(mesh);
                 gpuMesh.Draw();
@@ -6002,6 +6019,24 @@ namespace Game_Engine.Core
             gl.DepthFunc(DepthFunction.Less);
             gl.Enable(EnableCap.CullFace);
             gl.CullFace(TriangleFace.Back);
+        }
+
+        [ThreadStatic] private static List<(float Distance, int Index)>? s_leafDrawOrder;
+
+        static float MaxAxisScale(in SN.Matrix4x4 m)
+            => MathF.Max(new SN.Vector3(m.M11, m.M12, m.M13).Length(),
+                MathF.Max(new SN.Vector3(m.M21, m.M22, m.M23).Length(), new SN.Vector3(m.M31, m.M32, m.M33).Length()));
+
+        /// <summary>Frustum and planet-horizon test for one chunk mesh. <paramref name="nearest"/> is the distance to its bounding sphere.</summary>
+        static bool ChunkVisible(Mesh mesh, in SN.Matrix4x4 world, float scale, SN.Vector4[] frustum,
+            SN.Vector3 camPos, SN.Vector3 planetCenter, float occluderRadius, out float nearest)
+        {
+            mesh.GetLocalBounds(out var bMin, out var bMax);
+            var center = SN.Vector3.Transform((bMin + bMax) * 0.5f, world);
+            float radius = (bMax - bMin).Length() * 0.5f * scale + 2f;
+            nearest = MathF.Max(0f, (center - camPos).Length() - radius);
+            return SphereInFrustum(frustum, center, radius)
+                && !PlanetVisibility.BehindHorizon(camPos - planetCenter, center - planetCenter, radius, occluderRadius);
         }
 
         static void BindPlanetSplatAtlases(ShaderProgram shader, ResourceCache cache, PlanetTerrain planet)
@@ -6533,11 +6568,11 @@ namespace Game_Engine.Core
                 float underTiling = i < biomes.Length ? Math.Max(0.25f, _cachedUnderTiling![i]) : 10f;
                 var baseCol = i < biomes.Length ? _cachedBaseColor![i] : new SN.Vector3(0.5f);
                 var underCol = i < biomes.Length ? _cachedUnderColor![i] : new SN.Vector3(0.22f);
-                shader.SetFloat($"uBiomeTiling[{i}]", tiling);
-                shader.SetFloat($"uBiomeUnderTiling[{i}]", underTiling);
-                shader.SetVector3($"uBiomeBaseColor[{i}]", baseCol);
-                shader.SetVector3($"uBiomeUnderColor[{i}]", underCol);
-                shader.SetFloat($"uBiomeHasUnder[{i}]", _cachedHasUnder![i]);
+                shader.SetFloat(UniformNames.At("uBiomeTiling", i), tiling);
+                shader.SetFloat(UniformNames.At("uBiomeUnderTiling", i), underTiling);
+                shader.SetVector3(UniformNames.At("uBiomeBaseColor", i), baseCol);
+                shader.SetVector3(UniformNames.At("uBiomeUnderColor", i), underCol);
+                shader.SetFloat(UniformNames.At("uBiomeHasUnder", i), _cachedHasUnder![i]);
             }
         }
 
@@ -6618,9 +6653,9 @@ namespace Game_Engine.Core
             var waterBodies = planet.Config?.WaterBodies;
             void SetBodyColor(int i, float sr, float sg, float sb, float dr, float dg, float db, float er, float eg, float eb)
             {
-                waterShader.SetVector4($"uBodyShallow[{i}]", sr, sg, sb, 1f);
-                waterShader.SetVector4($"uBodyDeep[{i}]", dr, dg, db, 1f);
-                waterShader.SetVector4($"uBodyDeepest[{i}]", er, eg, eb, 1f);
+                waterShader.SetVector4(UniformNames.At("uBodyShallow", i), sr, sg, sb, 1f);
+                waterShader.SetVector4(UniformNames.At("uBodyDeep", i), dr, dg, db, 1f);
+                waterShader.SetVector4(UniformNames.At("uBodyDeepest", i), er, eg, eb, 1f);
             }
 
             for (int i = 0; i < 8; i++)
@@ -6663,7 +6698,7 @@ namespace Game_Engine.Core
                 for (int i = 0; i < biomeColorCount; i++)
                 {
                     var b = biomes[i];
-                    waterShader.SetVector3($"uBiomeBaseColor[{i}]",
+                    waterShader.SetVector3(UniformNames.At("uBiomeBaseColor", i),
                         new SN.Vector3(b.BaseColorR, b.BaseColorG, b.BaseColorB));
                 }
             }
@@ -6713,14 +6748,19 @@ namespace Game_Engine.Core
                 SN.Matrix4x4.Invert(parentWorld, out var invParent);
                 waterShader.SetMatrix4("uNormalMatrix", SN.Matrix4x4.Transpose(invParent));
 
+                ExtractFrustumPlanes(view * proj, out var waterFrustum);
+                float waterScale = MaxAxisScale(in parentWorld);
+                float waterOccluder = camInsideCrust ? 0f : planetRadiusWorld * PlanetVisibility.OccluderScale;
                 for (int i = 0; i < leaves.Count; i++)
                 {
                     var leaf = leaves[i];
                     var waterMesh = leaf.GeneratedWaterMesh;
                     if (waterMesh == null) continue;
 
-                    cache.GetMesh(waterMesh).Draw();
+                    // A culled patch still counts: the far sphere below only stands in when there are no patches.
                     chunkWaterDrawn++;
+                    if (ChunkVisible(waterMesh, in parentWorld, waterScale, waterFrustum, camPos, resolvedPlanetCenter, waterOccluder, out _))
+                        cache.GetMesh(waterMesh).Draw();
                 }
             }
 
@@ -6868,6 +6908,8 @@ namespace Game_Engine.Core
             cloudShader.SetFloat("uSunIntensity", atmo.SunIntensity);
             cloudShader.SetVector3("uSkyTint", atmo.SkyTint);
             cloudShader.SetFloat("uTime", timeSec);
+            CloudNoiseTexture.Bind(gl, cache, TextureUnit.Texture0);
+            cloudShader.SetTexture("uCloudNoiseTex", 0);
 
             s_planetCloudShellMesh ??= Mesh.CreateUvSphere(48, 28, 1.0f);
             cloudShader.SetMatrix4("uModel", SN.Matrix4x4.CreateTranslation(planetCenter));
@@ -6887,6 +6929,13 @@ namespace Game_Engine.Core
             gl.Enable(EnableCap.CullFace);
             gl.DepthMask(true);
             gl.Disable(EnableCap.Blend);
+        }
+
+        /// <summary>View steps of the atmosphere: the component's sample count, fewer on the lower quality levels.</summary>
+        internal static int AtmosphereSteps(int sampleCount, QualityLevel level)
+        {
+            int limit = level switch { QualityLevel.Low => 4, QualityLevel.Medium => 6, QualityLevel.High => 8, _ => 12 };
+            return Math.Clamp(sampleCount, 3, limit);
         }
 
         public static void RenderPlanetAtmosphere(
@@ -6933,26 +6982,23 @@ namespace Game_Engine.Core
             atmoShader.SetVector3("uAuroraColorA", new SN.Vector3(0.15f, 0.95f, 0.55f));
             atmoShader.SetVector3("uAuroraColorB", new SN.Vector3(0.45f, 0.25f, 0.95f));
 
+            atmoShader.SetInt("uAtmoSteps", AtmosphereSteps(atmo.SampleCount, ProjectQualitySettings.Current.Level));
+
             gl.Enable(EnableCap.Blend);
             gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
-            gl.Disable(EnableCap.CullFace);
             gl.DepthMask(false);
 
-            var go = planet.gameObject;
-            var parentWorld = TransformUtil.WorldFromTransform(go.Transform);
-            var shellMf = planet.WaterGO?.Behaviors.OfType<MeshFilter>().FirstOrDefault();
-            if (shellMf?.Mesh == null || planet.WaterGO == null)
-            {
-                gl.DepthMask(true);
-                gl.Enable(EnableCap.CullFace);
-                gl.Disable(EnableCap.Blend);
-                return;
-            }
-
-            var world = TransformUtil.WorldFromTransform(planet.WaterGO.Transform) * parentWorld;
-            atmoShader.SetMatrix4("uModel", world);
-            var gpuMesh = cache.GetMesh(shellMf.Mesh);
+            // One face of the shell per pixel: the far side from within it (sky), the near side from space
+            // (haze over the planet). The shader finds the ray through the air itself.
+            s_planetCloudShellMesh ??= Mesh.CreateUvSphere(48, 28, 1.0f);
+            atmoShader.SetMatrix4("uModel", SN.Matrix4x4.CreateTranslation(planetCenter));
+            bool insideAir = (camPos - planetCenter).Length() <= (atmo.GroundRadius + atmo.AtmosphereHeight) * 1.01f;
+            gl.Enable(EnableCap.CullFace);
+            gl.CullFace(insideAir ? TriangleFace.Front : TriangleFace.Back);
+            var gpuMesh = cache.GetMesh(s_planetCloudShellMesh);
             gpuMesh.Draw();
+            gl.CullFace(TriangleFace.Back);
+            gl.Disable(EnableCap.CullFace);
 
             if (auroraOn && atmoComp != null)
             {

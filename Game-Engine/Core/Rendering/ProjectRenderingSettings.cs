@@ -156,6 +156,9 @@ public static class ProjectRenderingSettings
         if (q.TryGetProperty("fogLocalLights", out var fl) && fl.TryGetInt32(out int fogLights)) s.VolumetricFogLocalLights = fogLights;
         if (TryBool(q, "taa", out bool taa)) s.AllowTaa = taa;
         if (TryBool(q, "postProcessing", out bool post)) s.AllowPostProcessing = post;
+        if (TryBool(q, "motionBlur", out bool motionBlur)) s.AllowMotionBlur = motionBlur;
+        if (TryBool(q, "sunShafts", out bool sunShafts)) s.AllowSunShafts = sunShafts;
+        if (TryBool(q, "defaultPostEffects", out bool defaultPost)) s.DefaultPostEffects = defaultPost;
         if (TryEnum(q, "taaMode", out TaaMode taaMode)) s.TemporalAA = taaMode;
         if (TryBool(q, "taaForward", out bool taaForward)) s.TaaForwardPath = taaForward;
         if (TryBool(q, "taaPlanets", out bool taaPlanets)) s.TaaOnPlanets = taaPlanets;
@@ -244,6 +247,9 @@ public static class ProjectRenderingSettings
         ["fogLocalLights"] = s.VolumetricFogLocalLights,
         ["taa"] = s.AllowTaa,
         ["postProcessing"] = s.AllowPostProcessing,
+        ["motionBlur"] = s.AllowMotionBlur,
+        ["sunShafts"] = s.AllowSunShafts,
+        ["defaultPostEffects"] = s.DefaultPostEffects,
         ["taaMode"] = s.TemporalAA.ToString(),
         ["taaForward"] = s.TaaForwardPath,
         ["taaPlanets"] = s.TaaOnPlanets,

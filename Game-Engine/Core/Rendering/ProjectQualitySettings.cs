@@ -210,6 +210,17 @@ public sealed class ProjectQualitySettings
     /// </summary>
     public bool AllowPostProcessing { get; set; } = true;
 
+    public bool AllowMotionBlur { get; set; } = true;
+
+    public bool AllowSunShafts { get; set; } = true;
+
+    /// <summary>
+    /// Run a small default set (bloom, ambient occlusion, temporal AA) when no authored post-processing volume is
+    /// active: there is none, or only the one the planet player brings. Off by default: without it such a scene runs
+    /// no ambient occlusion, reflections, volumetric fog or temporal AA, whatever the tier allows.
+    /// </summary>
+    public bool DefaultPostEffects { get; set; }
+
     // ── Per-platform overrides ──
 
     Dictionary<QualityPlatform, ProjectQualitySettings> _overrides = new();
@@ -259,6 +270,7 @@ public sealed class ProjectQualitySettings
                 s.MaxLightsPerObject = 4; s.MaxShadowedSpotLights = 1; s.MaxShadowedPointLights = 0;
                 s.Ssao = SsaoQuality.Low; s.AllowSsr = false; s.AllowBloom = true;
                 s.AllowVolumetricFog = false; s.VolumetricFogMaxSteps = 16; s.AllowTaa = false; s.AllowPostProcessing = true;
+                s.AllowMotionBlur = false; s.AllowSunShafts = false;
                 s.MaxVisibleLights = 128; s.MaxLightsPerCluster = 16; s.VolumetricFogLocalLights = 0;
                 if (s.TemporalAA == TaaMode.MotionVectors) s.Upscaler = UpscaleFilter.Fsr1;
                 break;
@@ -478,7 +490,14 @@ public sealed class ProjectQualitySettings
             p.VolumetricFogEnabled = false;
             p.VignetteEnabled = false;
             p.AutoExposureEnabled = false;
+            p.SharpenEnabled = false;
+            p.ChromaticAberrationEnabled = false;
+            p.FilmGrainEnabled = false;
+            p.MotionBlurEnabled = false;
+            p.SunShaftsEnabled = false;
         }
+        if (!AllowMotionBlur) p.MotionBlurEnabled = false;
+        if (!AllowSunShafts) p.SunShaftsEnabled = false;
         if (!AllowBloom) p.BloomEnabled = false;
         if (!AllowSsr) p.SSREnabled = false;
         if (!AllowTaa) p.TAAEnabled = false;
@@ -490,6 +509,37 @@ public sealed class ProjectQualitySettings
             case SsaoQuality.Low: p.SSAOSamples = Math.Min(p.SSAOSamples, 8); break;
             case SsaoQuality.Medium: p.SSAOSamples = Math.Min(p.SSAOSamples, 16); break;
         }
+    }
+
+    [ThreadStatic] static PostProcessSettings? s_defaultPost;
+
+    /// <summary>
+    /// Post effects for a play-view frame: the blended volumes, else the default set when
+    /// <see cref="DefaultPostEffects"/> is on, limited to this tier. Null when nothing asks for effects.
+    /// </summary>
+    public PostProcessSettings? ResolvePost(System.Numerics.Vector3 cameraWorldPos)
+    {
+        var post = PostProcessVolume.SampleBlended(cameraWorldPos);
+        bool engineVolume = post != null && PostProcessVolume.GetActive()?.IsEngineDefault == true;
+        bool fromDefaults = DefaultPostEffects && (post == null || engineVolume);
+        if (fromDefaults)
+        {
+            if (post == null)
+            {
+                post = s_defaultPost ??= new PostProcessSettings();
+                post.BloomEnabled = true;
+                post.BloomThreshold = 1f;
+                post.BloomIntensity = 0.35f;
+            }
+            post.SSAOEnabled = true;
+            post.SSAOSamples = 16;
+            post.SSAOIntensity = 1f;
+            post.TAAEnabled = true;
+        }
+        var requested = PostEffectsStatus.EffectsOf(post);
+        ApplyPostLimits(post);
+        PostEffectsStatus.Set(post != null, fromDefaults, engineVolume, requested, PostEffectsStatus.EffectsOf(post));
+        return post;
     }
 
     /// <summary>Engine default directional shadow distance on <paramref name="platform"/> (what the renderer used before tiers).</summary>

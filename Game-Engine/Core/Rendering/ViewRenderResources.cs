@@ -56,6 +56,8 @@ public sealed class ViewRenderResources : IDisposable
     public ClusteredLightSystem? Clusters;
     public DecalGBufferPass? DecalGBuffer;
     public DynamicResolution DynamicRes { get; } = new();
+    /// <summary>Previous camera, for motion blur.</summary>
+    public CameraMotionHistory CameraMotion { get; } = new();
     /// <summary>G-buffer was allocated with the velocity target (RT3).</summary>
     public bool GBufferHasVelocity;
 

@@ -183,10 +183,34 @@ namespace Game_Engine.Core.Component
         /// <summary>Blend factor for far-field blur.</summary>
         [Persist] public float DoFFarBlurScale { get; set; } = 1f;
 
+        // ── Sharpen ──
+        [Persist] public bool SharpenEnabled { get; set; } = false;
+        [Persist, Range(0f, 1f)] public float SharpenAmount { get; set; } = 0.35f;
+
+        // ── Chromatic aberration ──
+        [Persist] public bool ChromaticAberrationEnabled { get; set; } = false;
+        [Persist, Range(0f, 1f)] public float ChromaticAberrationIntensity { get; set; } = 0.25f;
+
+        // ── Film grain ──
+        [Persist] public bool FilmGrainEnabled { get; set; } = false;
+        [Persist, Range(0f, 1f)] public float FilmGrainIntensity { get; set; } = 0.2f;
+
+        // ── Motion blur (camera movement only) ──
+        [Persist] public bool MotionBlurEnabled { get; set; } = false;
+        /// <summary>Share of the frame the shutter is open (0.5 = a 180 degree shutter).</summary>
+        [Persist, Range(0f, 1f)] public float MotionBlurIntensity { get; set; } = 0.5f;
+
+        // ── Sun shafts ──
+        [Persist] public bool SunShaftsEnabled { get; set; } = false;
+        [Persist, Range(0f, 1f)] public float SunShaftsIntensity { get; set; } = 0.35f;
+
         // ── Global vs Local ──
         [Persist] public bool IsGlobal { get; set; } = true;
         [Persist] public float BlendDistance { get; set; } = 5f;
         [Persist] public int Priority { get; set; } = 0;
+
+        /// <summary>Added by the engine at play time (planet player), not authored. Not saved.</summary>
+        internal bool IsEngineDefault { get; set; }
 
         // ── Registry for the rendering pipeline ──
         private static readonly System.Collections.Generic.List<PostProcessVolume> _volumes = new(4);
@@ -476,6 +500,18 @@ namespace Game_Engine.Core.Component
         public float DoFNearBlurScale = 1f;
         public float DoFFarBlurScale = 1f;
 
+        // Sharpen, lens and film effects
+        public bool SharpenEnabled;
+        public float SharpenAmount = 0.35f;
+        public bool ChromaticAberrationEnabled;
+        public float ChromaticAberrationIntensity = 0.25f;
+        public bool FilmGrainEnabled;
+        public float FilmGrainIntensity = 0.2f;
+        public bool MotionBlurEnabled;
+        public float MotionBlurIntensity = 0.5f;
+        public bool SunShaftsEnabled;
+        public float SunShaftsIntensity = 0.35f;
+
         public static PostProcessSettings FromVolume(PostProcessVolume v)
         {
             var s = new PostProcessSettings();
@@ -575,6 +611,17 @@ namespace Game_Engine.Core.Component
             DoFMaxBlurRadius = v.DoFMaxBlurRadius;
             DoFNearBlurScale = v.DoFNearBlurScale;
             DoFFarBlurScale = v.DoFFarBlurScale;
+
+            SharpenEnabled = v.SharpenEnabled;
+            SharpenAmount = v.SharpenAmount;
+            ChromaticAberrationEnabled = v.ChromaticAberrationEnabled;
+            ChromaticAberrationIntensity = v.ChromaticAberrationIntensity;
+            FilmGrainEnabled = v.FilmGrainEnabled;
+            FilmGrainIntensity = v.FilmGrainIntensity;
+            MotionBlurEnabled = v.MotionBlurEnabled;
+            MotionBlurIntensity = v.MotionBlurIntensity;
+            SunShaftsEnabled = v.SunShaftsEnabled;
+            SunShaftsIntensity = v.SunShaftsIntensity;
         }
 
         public void ScaleEffectStrengths(float t)
@@ -610,6 +657,11 @@ namespace Game_Engine.Core.Component
             VignetteIntensity *= t;
             VolumetricFogDensity *= t;
             DoFMaxBlurRadius *= t;
+            SharpenAmount *= t;
+            ChromaticAberrationIntensity *= t;
+            FilmGrainIntensity *= t;
+            MotionBlurIntensity *= t;
+            SunShaftsIntensity *= t;
         }
 
         public void BlendWith(PostProcessVolume v, float t)
@@ -695,6 +747,19 @@ namespace Game_Engine.Core.Component
             DoFMaxBlurRadius = Lerp(DoFMaxBlurRadius, v.DepthOfFieldEnabled ? v.DoFMaxBlurRadius : 0f, t);
             DoFNearBlurScale = Lerp(DoFNearBlurScale, v.DoFNearBlurScale, t);
             DoFFarBlurScale = Lerp(DoFFarBlurScale, v.DoFFarBlurScale, t);
+
+            BlendToggled(ref SharpenEnabled, ref SharpenAmount, v.SharpenEnabled, v.SharpenAmount, t);
+            BlendToggled(ref ChromaticAberrationEnabled, ref ChromaticAberrationIntensity, v.ChromaticAberrationEnabled, v.ChromaticAberrationIntensity, t);
+            BlendToggled(ref FilmGrainEnabled, ref FilmGrainIntensity, v.FilmGrainEnabled, v.FilmGrainIntensity, t);
+            BlendToggled(ref MotionBlurEnabled, ref MotionBlurIntensity, v.MotionBlurEnabled, v.MotionBlurIntensity, t);
+            BlendToggled(ref SunShaftsEnabled, ref SunShaftsIntensity, v.SunShaftsEnabled, v.SunShaftsIntensity, t);
+        }
+
+        // An effect that is off counts as strength 0, so it fades in and out at a volume's edge.
+        static void BlendToggled(ref bool on, ref float strength, bool otherOn, float other, float t)
+        {
+            strength = Lerp(on ? strength : 0f, otherOn ? other : 0f, t);
+            on |= otherOn;
         }
 
         void BlendGradingExtras(PostProcessVolume v, float t, float prevEffectiveExposure, ExposureMode prevExposureMode)

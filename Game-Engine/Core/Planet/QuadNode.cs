@@ -165,6 +165,10 @@ public sealed class QuadNode
         return dist < threshold;
     }
 
+    /// <summary>Camera distance in patch sizes: 0 under the camera, larger for patches that need detail less.</summary>
+    public float SplitUrgency(SN.Vector3 cameraPos, float worldRadius)
+        => CameraPriorityDistance(cameraPos, worldRadius) / MathF.Max(1e-3f, WorldSize(worldRadius));
+
     public bool ShouldPrefetch(SN.Vector3 cameraPos, float worldRadius, float prefetchMultiplier, int maxDepth)
     {
         if (LodLevel >= maxDepth) return false;

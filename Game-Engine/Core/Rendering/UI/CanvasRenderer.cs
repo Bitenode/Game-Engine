@@ -262,7 +262,7 @@ namespace Game_Engine.Core.Rendering.UI
             if (!go.Enabled) return;
 
             UIScrollView? scroll = null;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is UIScrollView sv && sv.Enabled)
                     scroll = sv;
@@ -272,7 +272,7 @@ namespace Game_Engine.Core.Rendering.UI
             if (scroll != null)
             {
                 RectTransform? srt = null;
-                foreach (var b in go.Behaviors)
+                foreach (var b in go.Behaviors.Each())
                     if (b is RectTransform found) { srt = found; break; }
                 if (srt != null)
                 {
@@ -285,7 +285,7 @@ namespace Game_Engine.Core.Rendering.UI
             }
 
             // Collect UI element from this object
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is UIElement element && element.Enabled)
                 {
@@ -294,7 +294,7 @@ namespace Game_Engine.Core.Rendering.UI
             }
 
             // Recurse into children
-            foreach (var child in go.Children)
+            foreach (var child in go.Children.Each())
             {
                 GatherElements(child, in canvasRect, cache);
             }

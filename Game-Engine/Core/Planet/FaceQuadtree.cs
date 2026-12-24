@@ -35,8 +35,33 @@ public sealed class FaceQuadtree
         Root = new QuadNode(face, 0, 0f, 0f, 1f, 1f);
     }
 
+    /// <summary>
+    /// Distance divided by patch size of the most urgent patch that wanted to split in the last
+    /// <see cref="Update"/> but found no leaf budget. <see cref="float.PositiveInfinity"/> when none was refused.
+    /// </summary>
+    public float BlockedSplitRatio { get; private set; } = float.PositiveInfinity;
+
+    /// <summary>Leaves this face will have once every split being prefetched has committed.</summary>
+    public int CountCommittedLeaves() => CountCommittedLeaves(Root);
+
+    static int CountCommittedLeaves(QuadNode node)
+    {
+        // Prefetch children count already: they become the leaves as soon as their meshes land.
+        if (node.Children == null) return 1;
+        int count = 0;
+        for (int i = 0; i < 4; i++)
+            count += node.Children[i] is { } child ? CountCommittedLeaves(child) : 1;
+        return count;
+    }
+
+    /// <param name="remainingSplitBudget">
+    /// Leaves that may still be added. A split takes its three when its children are allocated, not when they
+    /// are committed: committing first and paying later put the planet over budget, which cancelled every
+    /// prefetch, which freed the budget again, and so on every frame.
+    /// </param>
     public void Update(SN.Vector3 cameraPos, PlanetConfig config, float approachSpeed, ref int remainingSplitBudget)
     {
+        BlockedSplitRatio = float.PositiveInfinity;
         UpdateRecursive(Root, cameraPos, config, approachSpeed, ref remainingSplitBudget);
     }
 
@@ -57,13 +82,12 @@ public sealed class FaceQuadtree
     {
         _ = cameraPos;
         _ = worldRadius;
-        if (node.IsLeaf && node.HasPrefetchChildren && remainingSplitBudget > 0)
+        if (node.IsLeaf && node.HasPrefetchChildren)
         {
             // Finish a ready hill even underfoot. Parent shell stays in play, so
             // committing no longer drops the ground; holding it left the slope
             // half-built until the player walked onto the next chunk.
-            if (node.TryCommitSplit())
-                remainingSplitBudget = Math.Max(0, remainingSplitBudget - 3);
+            node.TryCommitSplit();
         }
 
         if (!node.IsLeaf)
@@ -93,8 +117,12 @@ public sealed class FaceQuadtree
             mergeMult = splitMult * Math.Max(1.15f, config.MergeDistanceScale);
         }
 
-        bool allowSplit = remainingSplitBudget > 0;
-        bool shouldSplit = allowSplit && node.ShouldSplit(cameraPos, worldRadius, splitMult, config.MaxLodDepth);
+        // Children already allocated have their leaves reserved.
+        bool allowSplit = remainingSplitBudget >= 3 || node.HasPrefetchChildren;
+        bool wantsSplit = node.IsLeaf && node.ShouldSplit(cameraPos, worldRadius, splitMult, config.MaxLodDepth);
+        bool shouldSplit = allowSplit && wantsSplit;
+        if (wantsSplit && !allowSplit)
+            BlockedSplitRatio = MathF.Min(BlockedSplitRatio, node.SplitUrgency(cameraPos, worldRadius));
         bool shouldPrefetch = allowSplit && node.ShouldPrefetch(cameraPos, worldRadius, prefetchMult, config.MaxLodDepth);
 
         // Keep an in-progress hill. Cancelling it because the leaf budget is full
@@ -117,9 +145,18 @@ public sealed class FaceQuadtree
                 && node.CameraPriorityDistance(cameraPos, worldRadius) < node.WorldSize(worldRadius) * 0.75f;
             bool growChildren = viaPrefetch ? (shouldSplit && nearColumn) : (shouldPrefetch || shouldSplit || keepPrefetch);
             if (growChildren)
-                node.EnsurePrefetchChildren();
-            else if (node.HasPrefetchChildren && (!allowSplit || node.ShouldMerge(cameraPos, worldRadius, mergeMult)))
+            {
+                if (node.Children == null)
+                {
+                    node.EnsurePrefetchChildren();
+                    remainingSplitBudget -= 3;
+                }
+            }
+            else if (node.HasPrefetchChildren && node.ShouldMerge(cameraPos, worldRadius, mergeMult))
+            {
+                remainingSplitBudget += CountCommittedLeaves(node) - 1;
                 node.CancelPrefetch();
+            }
 
             // Play: refine the whole column under the camera at once. Waiting for each
             // level's four shells before even allocating the next made a spawn take one
@@ -128,17 +165,19 @@ public sealed class FaceQuadtree
             // the drawn leaf; commits run bottom-up so coverage is in place first.
             if (shouldSplit && nearColumn && node.HasPrefetchChildren && node.LodLevel + 1 < config.MaxLodDepth)
             {
+                Span<int> order = stackalloc int[4];
+                NearestFirst(node, cameraPos, worldRadius, order);
                 for (int i = 0; i < 4; i++)
                 {
-                    var child = node.Children![i];
+                    var child = node.Children![order[i]];
                     if (child != null)
                         UpdateRecursive(child, cameraPos, config, approachSpeed, ref remainingSplitBudget, viaPrefetch: true);
                 }
             }
 
             // TryCommitSplit checks readiness itself (meshes, or coverage in play).
-            if ((shouldSplit || node.HasPrefetchChildren) && node.TryCommitSplit())
-                remainingSplitBudget = Math.Max(0, remainingSplitBudget - 3);
+            if (node.HasPrefetchChildren)
+                node.TryCommitSplit();
         }
         else if (node.ShouldMerge(cameraPos, worldRadius, mergeMult))
         {
@@ -156,15 +195,37 @@ public sealed class FaceQuadtree
                 && node.CameraPriorityDistance(cameraPos, worldRadius) <= PlayMergeLockDistance;
             if (allChildrenLeaves && !mergeTouchesPlayer)
             {
+                remainingSplitBudget += CountCommittedLeaves(node) - 1;
                 node.Merge();
-                remainingSplitBudget += 3;
             }
         }
 
         if (!node.IsLeaf)
         {
+            // The budget goes to the patches nearest the camera first. In tree order, far patches
+            // could use it up and leave the ground under the player several levels too coarse.
+            Span<int> order = stackalloc int[4];
+            NearestFirst(node, cameraPos, worldRadius, order);
             for (int i = 0; i < 4; i++)
-                UpdateRecursive(node.Children![i]!, cameraPos, config, approachSpeed, ref remainingSplitBudget, viaPrefetch);
+                UpdateRecursive(node.Children![order[i]]!, cameraPos, config, approachSpeed, ref remainingSplitBudget, viaPrefetch);
+        }
+    }
+
+    static void NearestFirst(QuadNode node, SN.Vector3 cameraPos, float worldRadius, Span<int> order)
+    {
+        Span<float> dist = stackalloc float[4];
+        for (int i = 0; i < 4; i++)
+        {
+            float d = node.Children![i]?.CameraPriorityDistance(cameraPos, worldRadius) ?? float.MaxValue;
+            int at = i;
+            while (at > 0 && dist[at - 1] > d)
+            {
+                dist[at] = dist[at - 1];
+                order[at] = order[at - 1];
+                at--;
+            }
+            dist[at] = d;
+            order[at] = i;
         }
     }
 
@@ -261,20 +322,23 @@ public sealed class FaceQuadtree
     /// <summary>Keep neighboring leaves within one LOD so T-junctions stay stitchable.</summary>
     public void ConstrainNeighborLod(FaceQuadtree[]? allFaces, ref int remainingSplitBudget)
     {
-        if (remainingSplitBudget <= 0) return;
+        if (remainingSplitBudget < 3) return;
 
         var leaves = GetLeafNodes();
         for (int i = 0; i < leaves.Count; i++)
         {
-            if (remainingSplitBudget <= 0) return;
             var leaf = leaves[i];
             for (int dir = 0; dir < 4; dir++)
             {
                 var neighbor = FindNeighbor(leaf, dir, allFaces);
                 if (neighbor == null) continue;
                 if (leaf.LodLevel <= neighbor.LodLevel + 1) continue;
-                if (remainingSplitBudget <= 0) return;
-                neighbor.EnsurePrefetchChildren();
+                if (neighbor.Children == null)
+                {
+                    if (remainingSplitBudget < 3) return;
+                    neighbor.EnsurePrefetchChildren();
+                    remainingSplitBudget -= 3;
+                }
                 if (neighbor.Children != null)
                 {
                     for (int c = 0; c < 4; c++)
@@ -289,8 +353,7 @@ public sealed class FaceQuadtree
                         && neighbor.GeneratedMesh != null
                         && !neighbor.NeedsMeshRebuild)
                         continue;
-                    if (neighbor.TryCommitSplit())
-                        remainingSplitBudget = Math.Max(0, remainingSplitBudget - 3);
+                    neighbor.TryCommitSplit();
                 }
             }
         }

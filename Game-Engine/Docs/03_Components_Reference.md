@@ -910,6 +910,11 @@ Post-processing effects applied as a full-screen pass after scene rendering. Sup
 | **Color Grading** | Brightness, Contrast, Saturation, Exposure, `ColorFilter` (RGB multiplier), `Lift` / `Gamma` / `Gain` (shadows / midtones / highlights; neutral = 0 / 1 / 1) |
 | **Tone Mapping** | HDR to LDR conversion (Reinhard or ACES methods) |
 | **Vignette** | Darkened edges around the screen |
+| **Motion Blur** | Camera movement only (`MotionBlurEnabled`, `MotionBlurIntensity` 0.5 = share of the frame the shutter is open). Off by default |
+| **Sun Shafts** | Light streaks from the main directional light (`SunShaftsEnabled`, `SunShaftsIntensity` 0.35). Off by default |
+| **Sharpen** | `SharpenEnabled`, `SharpenAmount` 0.35. Off by default |
+| **Chromatic Aberration** | `ChromaticAberrationEnabled`, `ChromaticAberrationIntensity` 0.25. Off by default |
+| **Film Grain** | `FilmGrainEnabled`, `FilmGrainIntensity` 0.2. Off by default |
 | **FXAA** | Fast approximate anti-aliasing |
 | **Depth of Field** | 2-pass separable bokeh DoF (`DepthOfField.frag.glsl`) with focus distance, aperture, focal length, and near/far blur scales |
 | **Underwater** | Distortion, fog, caustics, and color absorption when camera is below water |
@@ -1705,7 +1710,7 @@ Play-mode helper that creates or reuses a `RigidbodyPlayer` on `PlanetTerrain` a
 
 **Behavior:**
 - Resolves the nearest/active `PlanetTerrain` and stands the player on `SampleCollisionRadius` (same radius the motor snaps to). Isosurface / density rays can hit a pit or cave mouth and are not used for spawn
-- `EnsurePostProcessVolume` attaches to the player camera child (or player root). Fog is left off so `PlanetWeatherController` can drive it when present
+- `EnsurePostProcessVolume` attaches to the player camera child (or player root), unless the camera already has a `PostProcessVolume`: authored settings are kept. Fog is left off so `PlanetWeatherController` can drive it when present
 - `EnsureSunLight` **enables** an existing directional light and turns on `CastShadows`; it only creates a new Sun if the scene has none
 - Retries spawn for up to **12 seconds** while waiting for renderable leaves (`ActiveChunkCount > 0`); after timeout falls back without the leaf requirement
 - Adds `Rigidbody`, `CapsuleCollider`, and `RigidbodyPlayer` if missing

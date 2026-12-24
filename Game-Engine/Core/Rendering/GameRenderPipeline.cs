@@ -380,25 +380,25 @@ public static class GameRenderPipeline
     static void WalkTerrain(GameObject go, SN.Vector3 cam)
     {
         if (!go.Enabled) return;
-        foreach (var b in go.Behaviors)
+        foreach (var b in go.Behaviors.Each())
             if (b is Terrain t && t.Enabled) { t.UpdateLOD(cam); break; }
-        foreach (var c in go.Children) WalkTerrain(c, cam);
+        foreach (var c in go.Children.Each()) WalkTerrain(c, cam);
     }
 
     static void WalkTree(GameObject go, SN.Vector3 cam)
     {
         if (!go.Enabled) return;
-        foreach (var b in go.Behaviors)
+        foreach (var b in go.Behaviors.Each())
             if (b is TreeLOD tl && tl.Enabled) { tl.UpdateLOD(cam); break; }
-        foreach (var c in go.Children) WalkTree(c, cam);
+        foreach (var c in go.Children.Each()) WalkTree(c, cam);
     }
 
     static void WalkMeshLod(GameObject go, SN.Vector3 cam)
     {
         if (!go.Enabled) return;
-        foreach (var b in go.Behaviors)
+        foreach (var b in go.Behaviors.Each())
             if (b is MeshLodGroup m && m.Enabled) m.UpdateLOD(cam);
-        foreach (var c in go.Children) WalkMeshLod(c, cam);
+        foreach (var c in go.Children.Each()) WalkMeshLod(c, cam);
     }
 
     public static void RenderPlanetSurface(
@@ -415,6 +415,7 @@ public static class GameRenderPipeline
         if (res.Cache == null || res.PlanetTerrain == null || res.Standard == null) return;
 
         FrameProfile.Enter(FrameProfile.Part.PlanetGround);
+        if (!planetGBufferAvailable) res.GpuTimers?.Begin(GpuPass.PlanetGround);
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
             if (planet?.Config == null) continue;
@@ -427,10 +428,12 @@ public static class GameRenderPipeline
                 lightDir, diffuseK, camPos, pc, shadowFbo, shadowVP, cascadedShadow: cascadedShadow);
         }
         FrameProfile.Enter(FrameProfile.Part.PlanetPlants);
+        res.GpuTimers?.Begin(GpuPass.PlanetTrees);
         SceneRenderer.RenderPlanetVegetationAfterTerrain(g, res.Standard, res.Cache, view, proj, camPos,
             lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
             shadowFbo, shadowVP, sunSD, isES: res.IsES, lightColor: lightColor, cascadedShadow: cascadedShadow,
-            allowWholePlanetForestCanopies: allowWholePlanetForestCanopies);
+            allowWholePlanetForestCanopies: allowWholePlanetForestCanopies, timers: res.GpuTimers);
+        res.GpuTimers?.Begin(GpuPass.Overlays);
     }
 
     /// <summary>
@@ -459,6 +462,7 @@ public static class GameRenderPipeline
         var shader = res.RequestPlanetTerrainGBuffer();
         if (shader == null) return false;
 
+        res.GpuTimers?.Begin(GpuPass.PlanetGround);
         using var dbg = GlDebug.Group(g, "Planet Terrain G-Buffer");
         FrameProfile.Enter(FrameProfile.Part.PlanetGround);
         foreach (var planet in PlanetTerrain.ActivePlanets)
@@ -513,6 +517,7 @@ public static class GameRenderPipeline
         }
 
         FrameProfile.Enter(FrameProfile.Part.Atmosphere);
+        if (PlanetTerrain.ActivePlanets.Count > 0) res.GpuTimers?.Begin(GpuPass.Atmosphere);
         if (res.PlanetAtmosphere != null)
         {
             foreach (var planet in PlanetTerrain.ActivePlanets)
@@ -541,6 +546,7 @@ public static class GameRenderPipeline
         }
 
         FrameProfile.Enter(FrameProfile.Part.PlanetWater);
+        if (PlanetTerrain.ActivePlanets.Count > 0) res.GpuTimers?.Begin(GpuPass.PlanetWater);
         if (res.PlanetWater != null)
         {
             foreach (var planet in PlanetTerrain.ActivePlanets)
@@ -638,6 +644,7 @@ public static class GameRenderPipeline
         bool planetGBuffer = PlanetTerrain.ActivePlanets.Count > 0
             && RenderPlanetTerrainGBuffer(g, res, view, proj, camPos, SN.Vector3.Normalize(-L), diffuseK, ambient,
                 shadowFbo, shadowVP, light, fallbackSun, cascadedShadow);
+        res.GpuTimers?.Begin(GpuPass.Lighting);
         DecalGBufferPass.Render(g, res, in view, in proj, camPos);
 
         GPUTexture? ssaoResult = null;
@@ -728,6 +735,7 @@ public static class GameRenderPipeline
         }
 
         var lightDir = SN.Vector3.Normalize(-L);
+        if (PlanetTerrain.ActivePlanets.Count == 0) res.GpuTimers?.Begin(GpuPass.Overlays);
         if (res.Standard != null)
         {
             // Dedicated planet geometry must be in the scene color and depth before
@@ -1164,6 +1172,23 @@ public static class GameRenderPipeline
             }
         }
 
+        CameraPostInputs camera = default;
+        if (postSettings?.MotionBlurEnabled == true)
+        {
+            bool moved = res.CameraMotion.Advance(in view, in proj, camPos, out var toPrevious);
+            camera = camera with { HasMotion = moved, ClipToPreviousClip = toPrevious };
+        }
+        else
+        {
+            res.CameraMotion.Reset();
+        }
+        if (postSettings?.SunShaftsEnabled == true)
+        {
+            var sun = Light.FindMainLight();
+            if (CameraPostEffects.TryProjectSun(sun, in view, in proj, out var sunUv))
+                camera = camera with { HasSun = true, SunUv = sunUv, SunColor = ProjectQualitySettings.ColorToShader(sun!.GetFilteredColor01()) };
+        }
+
         // FSR 1.0: post (and FXAA) run at scene size into an LDR target, then EASU + RCAS upscale to the output.
         bool fsr = ProjectQualitySettings.Current.Upscaler == UpscaleFilter.Fsr1
                    && (W != outW || H != outH) && !SceneRenderer.IsDiagnosticDebugView
@@ -1198,7 +1223,7 @@ public static class GameRenderPipeline
         g.BindVertexArray(res.FsQuad.VAO);
         SceneRenderer.ApplyPostProcessing(g, res.PostProcess, finalSceneTex, W, H,
             postSettings, underwater, time, sceneDepthTex, hdrInput: hdrInput,
-            bloomTexture: bloomTex, bloomLevels: bloomLevels, exposureTexture: exposureTex);
+            bloomTexture: bloomTex, bloomLevels: bloomLevels, exposureTexture: exposureTex, camera: camera);
 
         if (fxaa && res.FxaaFbo?.ColorTexture != null)
         {

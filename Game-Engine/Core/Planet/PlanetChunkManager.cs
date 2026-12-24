@@ -369,16 +369,26 @@ public sealed class PlanetChunkManager
         _lastLocalCamera = localCameraPos;
 
         int maxLeaves = ResolveMaxLeaves();
-        int leafCount = CollectLeavesInto(_leafScratch);
-        bool startedOverBudget = maxLeaves > 0 && leafCount > maxLeaves;
-        int remainingSplits = maxLeaves > 0 ? Math.Max(0, maxLeaves - leafCount) : int.MaxValue;
+        // Play lets the leaf count sit this far above the budget before merging, so that is the real limit.
+        int leafLimit = maxLeaves > 0 && SceneService.PlayMode ? maxLeaves + PlayMergeBudgetHysteresis : maxLeaves;
+        int remainingSplits = int.MaxValue;
+        if (leafLimit > 0)
+        {
+            int committed = 0;
+            for (int f = 0; f < 6; f++)
+                committed += Faces[f].CountCommittedLeaves();
+            remainingSplits = leafLimit - committed;
+        }
 
         if (allowLodChanges)
         {
+            Span<int> faceOrder = stackalloc int[6];
+            NearestFacesFirst(localCameraPos, faceOrder);
             for (int f = 0; f < 6; f++)
-                Faces[f].Update(localCameraPos, Config, approachSpeed, ref remainingSplits);
+                Faces[faceOrder[f]].Update(localCameraPos, Config, approachSpeed, ref remainingSplits);
+            ReclaimBudgetForNearPatches(localCameraPos);
 
-            if (!startedOverBudget && remainingSplits > 0)
+            if (remainingSplits >= 3)
             {
                 for (int pass = 0; pass < 4; pass++)
                 {
@@ -396,6 +406,7 @@ public sealed class PlanetChunkManager
             for (int f = 0; f < 6; f++)
                 Faces[f].CommitReadySplits(ref remainingSplits, localCameraPos, worldRCommit);
         }
+        // The splits above are paid for, so only a lowered budget (leaving a cave, a setting) exceeds it.
 
         _renderableDirty = true;
 
@@ -1216,7 +1227,8 @@ public sealed class PlanetChunkManager
     void CancelPrefetchIfOverBudget(int maxLeaves)
     {
         if (maxLeaves <= 0) return;
-        if (CollectLeavesInto(_leafScratch) < maxLeaves) return;
+        int limit = SceneService.PlayMode ? maxLeaves + PlayMergeBudgetHysteresis : maxLeaves;
+        if (CollectLeavesInto(_leafScratch) <= limit) return;
         float worldRadius = Config.EffectiveWorldRadius;
         var cam = _lastLocalCamera;
         // Only dump far prefetches. Cancelling near the camera discarded cliff
@@ -1276,6 +1288,80 @@ public sealed class PlanetChunkManager
             if (!mergedAny)
                 break;
         }
+    }
+
+    void NearestFacesFirst(SN.Vector3 localCameraPos, Span<int> order)
+    {
+        float worldRadius = Config.EffectiveWorldRadius;
+        Span<float> dist = stackalloc float[6];
+        for (int f = 0; f < 6; f++)
+        {
+            float d = Faces[f].Root.CameraPriorityDistance(localCameraPos, worldRadius);
+            int at = f;
+            while (at > 0 && dist[at - 1] > d)
+            {
+                dist[at] = dist[at - 1];
+                order[at] = order[at - 1];
+                at--;
+            }
+            dist[at] = d;
+            order[at] = f;
+        }
+    }
+
+    // A patch gives up its leaves only when it needs them this much less than the one asking. The gap keeps
+    // two patches from trading the same leaves back and forth.
+    const float ReclaimUrgencyGap = 1.6f;
+    const float ReclaimMinRatio = 0.35f;
+
+    /// <summary>
+    /// With the leaf budget spent, a patch near the camera could never refine until something far away left
+    /// its merge distance. Merge the least needed refined patch instead; the freed leaves are used next update.
+    /// </summary>
+    void ReclaimBudgetForNearPatches(SN.Vector3 localCameraPos)
+    {
+        float blocked = float.PositiveInfinity;
+        for (int f = 0; f < 6; f++)
+            blocked = MathF.Min(blocked, Faces[f].BlockedSplitRatio);
+        if (float.IsPositiveInfinity(blocked))
+            return;
+
+        float worldRadius = Config.EffectiveWorldRadius;
+        QuadNode? victim = null;
+        float victimRatio = MathF.Max(ReclaimMinRatio, blocked * ReclaimUrgencyGap);
+        for (int f = 0; f < 6; f++)
+            FindLeastNeededParent(Faces[f].Root, localCameraPos, worldRadius, ref victim, ref victimRatio);
+        victim?.Merge();
+    }
+
+    static void FindLeastNeededParent(QuadNode node, SN.Vector3 cam, float worldRadius, ref QuadNode? best, ref float bestRatio)
+    {
+        if (node.IsLeaf || node.Children == null)
+            return;
+        bool leafParent = true;
+        for (int i = 0; i < 4; i++)
+        {
+            var child = node.Children[i];
+            if (child == null) continue;
+            if (!child.IsLeaf)
+            {
+                leafParent = false;
+                FindLeastNeededParent(child, cam, worldRadius, ref best, ref bestRatio);
+            }
+            else if (child.HasPrefetchChildren)
+            {
+                leafParent = false;
+            }
+        }
+        if (!leafParent || node.GeneratedMesh == null)
+            return; // without its own shell the merge would open a hole until it is rebuilt
+        float ratio = node.SplitUrgency(cam, worldRadius);
+        if (ratio <= bestRatio)
+            return;
+        if (SceneService.PlayMode && node.CameraPriorityDistance(cam, worldRadius) <= FaceQuadtree.PlayMergeLockDistance)
+            return;
+        best = node;
+        bestRatio = ratio;
     }
 
     static bool TryMergeParent(QuadNode leaf, SN.Vector3 cameraPos, float worldRadius, float playSafeDist)

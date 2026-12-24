@@ -9,7 +9,28 @@ namespace Game_Engine.Core.Rendering.GPU;
 /// needs its own entry: screen-space effects (<see cref="Post"/>) and the final tone map / upscale (<see cref="Present"/>), which
 /// particles split apart, are timed separately.
 /// </summary>
-public enum GpuPass { Shadow, Scene, Post, Particles, Present, Ui, Count }
+public enum GpuPass
+{
+    Shadow,
+    /// <summary>Opaque meshes: the G-buffer, or the forward scene walk.</summary>
+    Scene,
+    /// <summary>Decals, ambient occlusion, sky and deferred lighting.</summary>
+    Lighting,
+    PlanetGround,
+    /// <summary>Planet canopies, trees and scatter.</summary>
+    PlanetTrees,
+    PlanetGrass,
+    /// <summary>Forward and transparent meshes drawn after the planet, and scene water.</summary>
+    Overlays,
+    /// <summary>Planet atmosphere, rings and clouds.</summary>
+    Atmosphere,
+    PlanetWater,
+    Post,
+    Particles,
+    Present,
+    Ui,
+    Count
+}
 
 /// <summary>Reads one query slot for <see cref="GpuTimerRing.Harvest"/>.</summary>
 public interface IGpuQueryReader
@@ -101,6 +122,9 @@ public sealed class GpuPassTimers : IDisposable
     readonly GpuTimerRing[] _rings = new GpuTimerRing[(int)GpuPass.Count];
     readonly double[] _latestMs = new double[(int)GpuPass.Count];
     readonly bool[] _issuedThisFrame = new bool[(int)GpuPass.Count];
+    readonly double[] _windowSum = new double[(int)GpuPass.Count];
+    readonly double[] _windowMax = new double[(int)GpuPass.Count];
+    int _windowFrames;
     int _activePass = -1;
     bool _hasResult;
 
@@ -155,8 +179,43 @@ public sealed class GpuPassTimers : IDisposable
         return false;
     }
 
+    // GpuPass.Count and any other value outside the timed passes reads 0 instead of throwing on the render thread.
+    bool TryIndex(GpuPass pass, out int index)
+    {
+        index = (int)pass;
+        return (uint)index < (uint)_latestMs.Length;
+    }
+
     /// <summary>Latest GPU time for <paramref name="pass"/> in milliseconds (0 until a result arrives).</summary>
-    public double GetMs(GpuPass pass) => _latestMs[(int)pass];
+    public double GetMs(GpuPass pass) => TryIndex(pass, out int i) ? _latestMs[i] : 0;
+
+    /// <summary>
+    /// Average milliseconds per frame since <see cref="ResetWindow"/>. Passes that do not run every frame
+    /// (shadow maps refresh a few times a second) read 0 in most single samples; this spreads their cost.
+    /// </summary>
+    public double GetAverageMs(GpuPass pass) => _windowFrames > 0 && TryIndex(pass, out int i) ? _windowSum[i] / _windowFrames : 0;
+
+    /// <summary>Longest single measurement since <see cref="ResetWindow"/>.</summary>
+    public double GetMaxMs(GpuPass pass) => TryIndex(pass, out int i) ? _windowMax[i] : 0;
+
+    /// <summary>Sum of the newest results of every pass that draws the world (all but shadows, effects, particles, present and UI).</summary>
+    public double WorldMs
+    {
+        get
+        {
+            double ms = 0;
+            for (var p = GpuPass.Scene; p <= GpuPass.PlanetWater; p++) ms += _latestMs[(int)p];
+            return ms;
+        }
+    }
+
+    /// <summary>Start a new averaging window.</summary>
+    public void ResetWindow()
+    {
+        Array.Clear(_windowSum);
+        Array.Clear(_windowMax);
+        _windowFrames = 0;
+    }
 
     /// <summary>True once at least one query result has been read back.</summary>
     public bool IsWorking => _hasResult;
@@ -174,12 +233,15 @@ public sealed class GpuPassTimers : IDisposable
             return;
         }
 
+        _windowFrames++;
         for (int p = 0; p < _rings.Length; p++)
         {
             var reader = new Reader(_gl, _queries, p * RingSize);
             if (_rings[p].Harvest(ref reader, out double ms) > 0)
             {
                 _latestMs[p] = ms;
+                _windowSum[p] += reader.TotalMs;
+                if (reader.MaxMs > _windowMax[p]) _windowMax[p] = reader.MaxMs;
                 _hasResult = true;
             }
             else if (!_issuedThisFrame[p] && _rings[p].PendingCount == 0)
@@ -196,7 +258,7 @@ public sealed class GpuPassTimers : IDisposable
     /// </summary>
     public void Begin(GpuPass pass)
     {
-        if (!Enabled) return;
+        if (!Enabled || !TryIndex(pass, out _)) return;
         if (_activePass == (int)pass) return;
         if (_activePass >= 0) End();
         int slot = _rings[(int)pass].TryAcquire();
@@ -226,8 +288,11 @@ public sealed class GpuPassTimers : IDisposable
         Array.Clear(_queries);
     }
 
-    readonly struct Reader : IGpuQueryReader
+    struct Reader : IGpuQueryReader
     {
+        /// <summary>Everything read through this instance (a late harvest can return two frames at once).</summary>
+        public double TotalMs, MaxMs;
+
         readonly GL _gl;
         readonly uint[] _queries;
         readonly int _base;
@@ -237,6 +302,7 @@ public sealed class GpuPassTimers : IDisposable
             _gl = gl;
             _queries = queries;
             _base = baseIndex;
+            TotalMs = MaxMs = 0;
         }
 
         public bool IsAvailable(int slot)
@@ -248,7 +314,10 @@ public sealed class GpuPassTimers : IDisposable
         public double ReadMs(int slot)
         {
             _gl.GetQueryObject(_queries[_base + slot], QueryObjectParameterName.Result, out uint ns);
-            return ns / 1_000_000.0;
+            double ms = ns / 1_000_000.0;
+            TotalMs += ms;
+            if (ms > MaxMs) MaxMs = ms;
+            return ms;
         }
     }
 }

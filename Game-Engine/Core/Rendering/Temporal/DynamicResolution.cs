@@ -17,9 +17,18 @@ public sealed class DynamicResolution
     public const float UpThreshold = 0.80f;
     const int DownCooldownFrames = 10;
     const int UpCooldownFrames = 30;
+    /// <summary>One sample counts for at most this multiple of the average, so a single slow frame does not resize the targets.</summary>
+    const float MaxSampleOverAverage = 1.5f;
+    /// <summary>Going down again this soon after going up means the higher scale does not fit.</summary>
+    const int FailedUpWindowFrames = 240;
+    const int FailedUpHoldFrames = 240;
+    const int MaxUpHoldFrames = 1920;
 
     float _avgMs;
     int _cooldown;
+    int _framesSinceUp = int.MaxValue;
+    int _upHold;
+    int _nextUpHold = FailedUpHoldFrames;
 
     /// <summary>Current dynamic scale (multiplies the quality render scale).</summary>
     public float Scale { get; private set; } = 1f;
@@ -32,6 +41,9 @@ public sealed class DynamicResolution
         Scale = scale;
         _avgMs = 0f;
         _cooldown = 0;
+        _framesSinceUp = int.MaxValue;
+        _upHold = 0;
+        _nextUpHold = FailedUpHoldFrames;
     }
 
     public static float Quantize(float s) => MathF.Round(s / Step) * Step;
@@ -51,7 +63,9 @@ public sealed class DynamicResolution
         Scale = Math.Clamp(Scale, minScale, maxScale);
         if (!(frameMs > 0f) || !float.IsFinite(frameMs) || !(budgetMs > 0f)) return Scale;
 
-        _avgMs = _avgMs <= 0f ? frameMs : _avgMs * 0.85f + frameMs * 0.15f;
+        if (_framesSinceUp < int.MaxValue) _framesSinceUp++;
+        if (_upHold > 0) _upHold--;
+        _avgMs = _avgMs <= 0f ? frameMs : _avgMs * 0.85f + MathF.Min(frameMs, _avgMs * MaxSampleOverAverage) * 0.15f;
         if (_cooldown > 0)
         {
             _cooldown--;
@@ -66,12 +80,23 @@ public sealed class DynamicResolution
             Scale = Math.Clamp(next, minScale, maxScale);
             _cooldown = DownCooldownFrames;
             _avgMs = 0f;
+            if (_framesSinceUp <= FailedUpWindowFrames)
+            {
+                _upHold = _nextUpHold;
+                _nextUpHold = Math.Min(_nextUpHold * 2, MaxUpHoldFrames);
+            }
+            else
+            {
+                _nextUpHold = FailedUpHoldFrames;
+            }
+            _framesSinceUp = int.MaxValue;
         }
-        else if (ratio < UpThreshold && Scale < maxScale)
+        else if (ratio < UpThreshold && Scale < maxScale && _upHold == 0)
         {
             Scale = Math.Clamp(Quantize(Scale) + Step, minScale, maxScale);
             _cooldown = UpCooldownFrames;
             _avgMs = 0f;
+            _framesSinceUp = 0;
         }
         return Scale;
     }

@@ -659,6 +659,9 @@ public sealed class ModernRenderingSettingsTests : IDisposable
         s.DynamicShadowResolution = true;
         s.CacheStaticShadows = true;
         s.GBufferDecals = true;
+        s.AllowMotionBlur = false;
+        s.AllowSunShafts = false;
+        s.DefaultPostEffects = true;
 
         Assert.True(ProjectRenderingSettings.SaveQuality(_project, s));
         ProjectQualitySettings.SetCurrent(ProjectQualitySettings.CreatePreset(QualityLevel.Low));
@@ -667,6 +670,8 @@ public sealed class ModernRenderingSettingsTests : IDisposable
         var a = ProjectQualitySettings.Authored;
         Assert.Equal(TaaMode.MotionVectors, a.TemporalAA);
         Assert.True(a.TaaForwardPath && a.TaaOnPlanets && a.MotionVectorOverlays);
+        Assert.False(a.AllowMotionBlur || a.AllowSunShafts);
+        Assert.True(a.DefaultPostEffects);
         Assert.Equal(AmbientOcclusionMethod.Gtao, a.AoMethod);
         Assert.Equal(SsrMode.HiZ, a.SsrMode);
         Assert.Equal(UpscaleFilter.Fsr1, a.Upscaler);

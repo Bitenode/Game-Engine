@@ -27,9 +27,10 @@ public static class PlanetGpuTrees
     readonly record struct TreeKey(PlanetVegetationSystem Owner, int Token);
     readonly record struct BatchKey(PlanetVegetationSystem Owner, Mesh Mesh, Material? Material, bool DoubleSided);
 
-    sealed class SlotRef
+    // A value in one array per tree: a planet has thousands of trees with several parts each.
+    struct SlotRef
     {
-        public TreeBatch Batch = null!;
+        public TreeBatch Batch;
         public int Slot;
     }
 
@@ -60,7 +61,7 @@ public static class PlanetGpuTrees
     [ThreadStatic] static FrustumPlane[]? s_frustumPlanes;
     [ThreadStatic] static float[]? s_visibleScratch;
 
-    static readonly Dictionary<TreeKey, List<SlotRef>> s_trees = new();
+    static readonly Dictionary<TreeKey, SlotRef[]> s_trees = new();
     static readonly List<TreeBatch> s_batches = new();
     static readonly Dictionary<BatchKey, TreeBatch> s_batchByKey = new();
     static readonly Dictionary<object, TreesGpu> s_gpus = new();
@@ -101,7 +102,12 @@ public static class PlanetGpuTrees
 
         var up = localUp.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(localUp) : SN.Vector3.UnitY;
         var col = tint.LengthSquared() > 1e-6f ? tint : SN.Vector3.One;
-        var refs = new List<SlotRef>(parts.Count);
+        int refCount = 0;
+        for (int p = 0; p < parts.Count; p++)
+            if (parts[p].Mesh != null) refCount++;
+        if (refCount == 0) return;
+        var refs = new SlotRef[refCount];
+        refCount = 0;
 
         for (int p = 0; p < parts.Count; p++)
         {
@@ -113,13 +119,12 @@ public static class PlanetGpuTrees
             if (batch.Packed.Length < need)
                 Array.Resize(ref batch.Packed, Math.Max(need, Math.Max(FloatsPerInstance * 32, batch.Packed.Length * 2)));
 
-            batch.SlotOwners.Add((key, refs.Count));
+            batch.SlotOwners.Add((key, refCount));
             WriteSlot(batch, slot, localPos, up, scale, yawRad, col);
-            refs.Add(new SlotRef { Batch = batch, Slot = slot });
+            refs[refCount++] = new SlotRef { Batch = batch, Slot = slot };
         }
 
-        if (refs.Count > 0)
-            s_trees[key] = refs;
+        s_trees[key] = refs;
     }
 
     /// <summary>Update an existing tree's seat/orientation in-place without reallocating slots.</summary>
@@ -136,7 +141,7 @@ public static class PlanetGpuTrees
             return false;
 
         var up = localUp.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(localUp) : SN.Vector3.UnitY;
-        for (int i = 0; i < refs.Count; i++)
+        for (int i = 0; i < refs.Length; i++)
         {
             var sr = refs[i];
             int o = sr.Slot * FloatsPerInstance;
@@ -152,7 +157,7 @@ public static class PlanetGpuTrees
         var key = new TreeKey(owner, token);
         if (!s_trees.Remove(key, out var refs))
             return;
-        for (int i = 0; i < refs.Count; i++)
+        for (int i = 0; i < refs.Length; i++)
             ReleaseSlot(refs[i].Batch, refs[i].Slot);
     }
 
@@ -210,7 +215,7 @@ public static class PlanetGpuTrees
             Array.Copy(batch.Packed, last * FloatsPerInstance, batch.Packed, slot * FloatsPerInstance, FloatsPerInstance);
             var moved = batch.SlotOwners[last];
             batch.SlotOwners[slot] = moved;
-            if (s_trees.TryGetValue(moved.Tree, out var refs) && moved.PartIndex >= 0 && moved.PartIndex < refs.Count)
+            if (s_trees.TryGetValue(moved.Tree, out var refs) && moved.PartIndex >= 0 && moved.PartIndex < refs.Length)
                 refs[moved.PartIndex].Slot = slot;
         }
         batch.SlotOwners.RemoveAt(last);

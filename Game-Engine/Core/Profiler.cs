@@ -238,7 +238,7 @@ namespace Game_Engine.Core
                 MeshCount = Rendering.GPU.GpuMemoryStats.MeshCount,
                 GpuTimingsAvailable = _gpuTimingsAvailable,
                 GpuShadowMs = _gpuMs[(int)Rendering.GPU.GpuPass.Shadow],
-                GpuSceneMs = _gpuMs[(int)Rendering.GPU.GpuPass.Scene],
+                GpuSceneMs = GpuWorldMs(),
                 GpuPostMs = _gpuMs[(int)Rendering.GPU.GpuPass.Post] + _gpuMs[(int)Rendering.GPU.GpuPass.Present],
                 GpuParticlesMs = _gpuMs[(int)Rendering.GPU.GpuPass.Particles],
                 GpuUiMs = _gpuMs[(int)Rendering.GPU.GpuPass.Ui],
@@ -511,6 +511,13 @@ namespace Game_Engine.Core
             _gpuTimingsAvailable = timers.IsWorking;
             for (int i = 0; i < _gpuMs.Length; i++)
                 _gpuMs[i] = timers.GetMs((Rendering.GPU.GpuPass)i);
+        }
+
+        static double GpuWorldMs()
+        {
+            double ms = 0;
+            for (var p = Rendering.GPU.GpuPass.Scene; p <= Rendering.GPU.GpuPass.PlanetWater; p++) ms += _gpuMs[(int)p];
+            return ms;
         }
 
         // ── Helpers ──

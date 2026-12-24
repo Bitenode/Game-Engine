@@ -167,7 +167,10 @@ namespace Game_Engine.Core.Rendering
             g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
 
             var res = s.Res!;
-            Sky.RenderGPU(g, res.Sky!, res.FsQuad!, res.Cache!, view, proj, skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
+            // The deferred path draws its own sky into the scene target and the present pass covers this framebuffer.
+            bool skyInSceneOnly = res.PostProcess != null && GameRenderPipeline.UseDeferred(res);
+            if (!skyInSceneOnly)
+                Sky.RenderGPU(g, res.Sky!, res.FsQuad!, res.Cache!, view, proj, skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
 
             FrameProfile.Enter(FrameProfile.Part.Shadows);
             var sunSD = -(sunDir ?? SN.Vector3.Normalize(new SN.Vector3(-0.35f, 0.60f, 0.45f)));
@@ -188,8 +191,7 @@ namespace Game_Engine.Core.Rendering
 
             FrameProfile.Enter(FrameProfile.Part.Other);
             var underwater = UnderwaterQuery.GetState(camPos);
-            var postSettings = PostProcessVolume.SampleBlended(camPos);
-            ProjectQualitySettings.Current.ApplyPostLimits(postSettings);
+            var postSettings = ProjectQualitySettings.Current.ResolvePost(camPos);
             bool usePostFX = (postSettings != null || underwater != null) && res.PostProcess != null;
             bool useDeferred = GameRenderPipeline.UseDeferred(res);
             bool onPlanet = PlanetTerrain.ActivePlanets.Count > 0;
@@ -275,6 +277,12 @@ namespace Game_Engine.Core.Rendering
                     msaa = GameRenderPipeline.BindForwardSceneTarget(g, res, s.SceneFbo, msaaSamples);
                     g.ClearColor(0.12f, 0.12f, 0.15f, 1f);
                     g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+                    Sky.RenderGPU(g, res.Sky!, res.FsQuad!, res.Cache!, view, proj, skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
+                }
+                else if (skyInSceneOnly)
+                {
+                    g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
+                    g.Viewport(0, 0, (uint)outW, (uint)outH);
                     Sky.RenderGPU(g, res.Sky!, res.FsQuad!, res.Cache!, view, proj, skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
                 }
 

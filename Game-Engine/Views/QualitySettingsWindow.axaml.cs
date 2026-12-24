@@ -124,6 +124,9 @@ public partial class QualitySettingsWindow : Window
         BloomCheck.IsCheckedChanged += (_, _) => Edit(t => t.AllowBloom = BloomCheck.IsChecked == true);
         TaaCheck.IsCheckedChanged += (_, _) => Edit(t => t.AllowTaa = TaaCheck.IsChecked == true);
         VolFogCheck.IsCheckedChanged += (_, _) => Edit(t => t.AllowVolumetricFog = VolFogCheck.IsChecked == true);
+        MotionBlurCheck.IsCheckedChanged += (_, _) => Edit(t => t.AllowMotionBlur = MotionBlurCheck.IsChecked == true);
+        SunShaftsCheck.IsCheckedChanged += (_, _) => Edit(t => t.AllowSunShafts = SunShaftsCheck.IsChecked == true);
+        DefaultPostCheck.IsCheckedChanged += (_, _) => Edit(t => t.DefaultPostEffects = DefaultPostCheck.IsChecked == true);
         VolFogStepsBox.ValueChanged += (_, _) => Edit(t => t.VolumetricFogMaxSteps = (int)Math.Round(VolFogStepsBox.Value ?? 0m));
         TaaModeCombo.SelectionChanged += (_, _) =>
         {
@@ -251,6 +254,9 @@ public partial class QualitySettingsWindow : Window
             TaaCheck.IsChecked = t.AllowTaa;
             VolFogCheck.IsChecked = t.AllowVolumetricFog;
             VolFogStepsBox.Value = t.VolumetricFogMaxSteps;
+            MotionBlurCheck.IsChecked = t.AllowMotionBlur;
+            SunShaftsCheck.IsChecked = t.AllowSunShafts;
+            DefaultPostCheck.IsChecked = t.DefaultPostEffects;
             TaaModeCombo.SelectedIndex = t.TemporalAA == TaaMode.MotionVectors ? 1 : 0;
             TaaForwardCheck.IsChecked = t.TaaForwardPath;
             TaaPlanetsCheck.IsChecked = t.TaaOnPlanets;
@@ -284,7 +290,7 @@ public partial class QualitySettingsWindow : Window
             CascadesCombo.IsEnabled = editable && shadowsOn;
             SpotShadowsBox.IsEnabled = editable && shadowsOn;
             PointShadowsBox.IsEnabled = editable && shadowsOn;
-            foreach (Control c in new Control[] { SsaoCombo, SsrCheck, BloomCheck, TaaCheck, VolFogCheck })
+            foreach (Control c in new Control[] { SsaoCombo, SsrCheck, BloomCheck, TaaCheck, VolFogCheck, MotionBlurCheck, SunShaftsCheck, DefaultPostCheck })
                 c.IsEnabled = editable && postOn;
             VolFogStepsBox.IsEnabled = editable && postOn && t.AllowVolumetricFog;
             foreach (Control c in new Control[]
@@ -317,6 +323,7 @@ public partial class QualitySettingsWindow : Window
                 $"Game View previews the {ProjectQualitySettings.ActivePlatform} tier. " +
                 "Lights keep their own Shadow Resolution / Cascade Count; these values cap them. Post-processing volumes keep " +
                 "their settings; the tier only turns effects off or caps their cost. " +
+                PostEffectsStatus.Describe() + " " +
                 $"Play-view tick: {tickMs.ToString("0.0", CultureInfo.InvariantCulture)} ms " +
                 $"(~{(1000.0 / tickMs).ToString("0", CultureInfo.InvariantCulture)} fps max). " +
                 "The editor compositor is always display-synced, so VSync off cannot exceed the monitor refresh in practice. " +

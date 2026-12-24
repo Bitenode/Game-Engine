@@ -19,6 +19,7 @@ using Silk.NET.OpenGL;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using SN = System.Numerics;
@@ -264,25 +265,25 @@ namespace Game_Engine.Views
         {
             if (!go.Enabled) return;
             if (go.HideInHierarchy) return;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
                 if (b is TreeLOD tl && tl.Enabled) { tl.UpdateLOD(cam); break; }
-            foreach (var c in go.Children) WalkTreeLOD(c, cam);
+            foreach (var c in go.Children.Each()) WalkTreeLOD(c, cam);
         }
 
         static void WalkMeshLodGroup(GameObject go, SN.Vector3 cam)
         {
             if (!go.Enabled) return;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
                 if (b is MeshLodGroup mg && mg.Enabled) mg.UpdateLOD(cam);
-            foreach (var c in go.Children) WalkMeshLodGroup(c, cam);
+            foreach (var c in go.Children.Each()) WalkMeshLodGroup(c, cam);
         }
 
         static void WalkTerrainLOD(GameObject go, SN.Vector3 cam)
         {
             if (!go.Enabled) return;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
                 if (b is Terrain t && t.Enabled) { t.UpdateLOD(cam); break; }
-            foreach (var c in go.Children) WalkTerrainLOD(c, cam);
+            foreach (var c in go.Children.Each()) WalkTerrainLOD(c, cam);
         }
 
         static void CollectPlanetProfilerStats(out int planetCount, out int chunkCount, out int activeJobs, out int pendingJobs)
@@ -602,8 +603,11 @@ namespace Game_Engine.Views
             g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
 
             // --- SKY ---
-            Sky.RenderGPU(g, res.Sky, res.FsQuad, res.Cache, view, proj,
-                skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
+            // The deferred path draws its own sky into the scene target and the present pass covers this framebuffer.
+            bool skyInSceneOnly = res.PostProcess != null && GameRenderPipeline.UseDeferred(res);
+            if (!skyInSceneOnly)
+                Sky.RenderGPU(g, res.Sky, res.FsQuad, res.Cache, view, proj,
+                    skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
 
             _tSetup = sec.Elapsed.TotalMilliseconds; sec.Restart();
             FrameProfile.Enter(FrameProfile.Part.Shadows);
@@ -685,8 +689,7 @@ namespace Game_Engine.Views
             var underwater = _underwaterFxLatch ? _underwaterFxCached : null;
 
             // --- POST-PROCESSING setup (global + local volume blending) ---
-            var postSettings = PostProcessVolume.SampleBlended(camPos);
-            ProjectQualitySettings.Current.ApplyPostLimits(postSettings);
+            var postSettings = ProjectQualitySettings.Current.ResolvePost(camPos);
             bool usePostFX = (postSettings != null || underwater != null || SceneRenderer.DebugViewMode == RenderDebugMode.ToneMapCompare) && res.PostProcess != null;
             double planetLodMs = 0.0;
 
@@ -880,6 +883,13 @@ namespace Game_Engine.Views
                 postSettings, fallbackPlanetSunDir, planetSkyUp, activeCsm);
             planetRenderSw.Stop();
             planetRenderMs = planetRenderSw.Elapsed.TotalMilliseconds;
+            if (finalSceneTex == null && skyInSceneOnly)
+            {
+                g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
+                g.Viewport(0, 0, (uint)outW, (uint)outH);
+                Sky.RenderGPU(g, res.Sky, res.FsQuad, res.Cache, view, proj,
+                    skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
+            }
             sceneDepthTex = res.SceneFbo?.DepthTexture ?? res.GBufferFbo?.DepthTexture;
 
             // WORLD-SPACE UI CANVASES (rendered in 3D space before post-processing)
@@ -1046,15 +1056,24 @@ namespace Game_Engine.Views
             if (_breakdownWatch.Elapsed.TotalSeconds < FRAME_BREAKDOWN_INTERVAL_SEC) return;
             _breakdownWatch.Restart();
 
-            string gpuText = gpu is { IsWorking: true }
-                ? $"GPU ms: shadow {gpu.GetMs(GpuPass.Shadow):F1}, scene {gpu.GetMs(GpuPass.Scene):F1}, effects {gpu.GetMs(GpuPass.Post):F1}, "
-                    + $"particles {gpu.GetMs(GpuPass.Particles):F1}, present {gpu.GetMs(GpuPass.Present):F1}, UI {gpu.GetMs(GpuPass.Ui):F1}"
-                : "GPU timers unavailable";
-            Log.Info($"[FrameProfile] {_fpsDisplay:F0} FPS, rendering {w}x{h} for {outW}x{outH}; {gpuText}");
+            Log.Info($"[FrameProfile] {_fpsDisplay:F0} FPS, rendering {w}x{h} for {outW}x{outH}; {DescribeGpu(gpu)}");
+            Log.Info("[FrameProfile]   " + PostEffectsStatus.Describe());
             foreach (var line in FrameProfile.TakeReport())
                 Log.Info("[FrameProfile]   " + line);
         }
         #endregion
+
+        // Average and slowest GPU time of every pass since the last report.
+        static string DescribeGpu(GpuPassTimers? gpu)
+        {
+            if (gpu is not { IsWorking: true }) return "GPU timers unavailable";
+            var text = new System.Text.StringBuilder("GPU ms, average (slowest):");
+            // GpuPass.Count is the array size, not a pass; asking for it threw and took the editor down.
+            for (var pass = GpuPass.Shadow; pass < GpuPass.Count; pass++)
+                text.Append(CultureInfo.InvariantCulture, $" {pass} {gpu.GetAverageMs(pass):F1} ({gpu.GetMaxMs(pass):F1})");
+            gpu.ResetWindow();
+            return text.ToString();
+        }
 
         #region 2D HUD overlay (after GL render)
         public override void Render(DrawingContext ctx)
@@ -1068,8 +1087,16 @@ namespace Game_Engine.Views
             DrawFpsHud(ctx);
         }
 
-        void DrawFpsHud(DrawingContext ctx)
+        TextLayout? _hudLine1, _hudLine2;
+        double _hudWidth;
+        long _hudBuiltAt;
+
+        // The numbers change every frame; laying the text out four times a second is enough to read them.
+        void RefreshHudText()
         {
+            long now = Stopwatch.GetTimestamp();
+            if (_hudLine1 != null && now - _hudBuiltAt < Stopwatch.Frequency / 4) return;
+            _hudBuiltAt = now;
             string line1 = $"FPS:{_fpsDisplay:F0}  GL:{_msFrameEma:F1}ms  Sh:{_tShadow:F0} M:{_tScene:F0}";
             string? line2 = null;
             if (Profiler.SampleScripts && Profiler.LatestTopScriptCount > 0)
@@ -1077,16 +1104,26 @@ namespace Game_Engine.Views
                 var top = Profiler.GetLatestTopScript(0);
                 line2 = $"Scripts:{Profiler.LatestScriptsMs:F1}ms  {top.TypeName} {top.Ms:F1}";
             }
-            const double font = 12, padX = 8, padY = 6;
-            int lines = line2 == null ? 1 : 2;
-            double est = Math.Max(line1.Length, line2?.Length ?? 0) * font * 0.62;
-            double lineH = font * 1.4;
-            double w = est + padX * 2, h = lineH * lines + padY * 2;
+            _hudLine1?.Dispose();
+            _hudLine2?.Dispose();
+            _hudLine1 = new TextLayout(line1, HudTypeface, HudFont, HudText);
+            _hudLine2 = line2 == null ? null : new TextLayout(line2, HudTypeface, HudFont, HudText);
+            _hudWidth = Math.Max(line1.Length, line2?.Length ?? 0) * HudFont * 0.62;
+        }
+
+        const double HudFont = 12;
+
+        void DrawFpsHud(DrawingContext ctx)
+        {
+            RefreshHudText();
+            const double padX = 8, padY = 6;
+            int lines = _hudLine2 == null ? 1 : 2;
+            double lineH = HudFont * 1.4;
+            double w = _hudWidth + padX * 2, h = lineH * lines + padY * 2;
             var bg = new Rect(6, 6, Math.Ceiling(w), Math.Ceiling(h));
             ctx.FillRectangle(HudBg, bg);
-            new TextLayout(line1, HudTypeface, font, HudText).Draw(ctx, new Point(bg.X + padX, bg.Y + padY));
-            if (line2 != null)
-                new TextLayout(line2, HudTypeface, font, HudText).Draw(ctx, new Point(bg.X + padX, bg.Y + padY + lineH));
+            _hudLine1!.Draw(ctx, new Point(bg.X + padX, bg.Y + padY));
+            _hudLine2?.Draw(ctx, new Point(bg.X + padX, bg.Y + padY + lineH));
         }
         #endregion
 
@@ -1636,7 +1673,7 @@ namespace Game_Engine.Views
         static GameObject? FindByName(GameObject go, string name)
         {
             if (go.Name == name) return go;
-            foreach (var c in go.Children)
+            foreach (var c in go.Children.Each())
             {
                 var found = FindByName(c, name);
                 if (found != null) return found;
@@ -1660,7 +1697,7 @@ namespace Game_Engine.Views
         {
             string path = string.IsNullOrEmpty(parentPath) ? go.Name : (parentPath + "/" + go.Name);
             int mrIndex = 0;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is MeshRenderer mr)
                 {
@@ -1675,7 +1712,7 @@ namespace Game_Engine.Views
                     mrIndex++;
                 }
             }
-            foreach (var child in go.Children)
+            foreach (var child in go.Children.Each())
                 CacheMaterialTexturesRecursive(child, path, cache);
         }
 
@@ -1689,7 +1726,7 @@ namespace Game_Engine.Views
         {
             string path = string.IsNullOrEmpty(parentPath) ? go.Name : (parentPath + "/" + go.Name);
             int mrIndex = 0;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is MeshRenderer mr)
                 {
@@ -1710,7 +1747,7 @@ namespace Game_Engine.Views
                     mrIndex++;
                 }
             }
-            foreach (var child in go.Children)
+            foreach (var child in go.Children.Each())
                 RestoreMaterialTexturesRecursive(child, path, cache);
         }
 

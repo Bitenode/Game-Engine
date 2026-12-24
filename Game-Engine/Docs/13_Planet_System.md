@@ -330,7 +330,7 @@ Near the camera, `PlanetLifeStreaming.UpdateLandmarkPois`:
 
 ### GPU vegetation draw path
 
-`SceneRenderer.RenderPlanetVegetationAfterTerrain` runs **after** planet terrain (and optional terrain G-buffer) and draws four GPU layers in order: **whole-planet forest canopy** → **near-ring 3D trees** → **scatter rocks** → **grass patches**. All four keep **separate VAO/VBO state per `ResourceCache`** (Scene View vs Game View) and release GPU memory in `ResourceCache.FlushAll()` / `Dispose()`.
+`SceneRenderer.RenderPlanetVegetationAfterTerrain` runs **after** planet terrain (and optional terrain G-buffer) and draws, in order: GameObject trees (dedicated vegetation pass only) → **whole-planet forest canopy** → **near-ring 3D trees** → **scatter rocks** → **grass patches**. All four keep **separate VAO/VBO state per `ResourceCache`** (Scene View vs Game View) and release GPU memory in `ResourceCache.FlushAll()` / `Dispose()`.
 
 `PlanetVegetationSystem.TickStreaming` (and saved-placement warmup) decides *what* exists near the camera; the GPU layers only *draw* registered instances. Streaming uses fixed face/UV cell keys (see [Streaming stability](#streaming-stability-lod-safe-keys)), not quadtree leaf IDs.
 
@@ -342,7 +342,7 @@ Planet grass is drawn as GPU instances (built-in cross-card mesh, batched by alb
 |-------|----------|
 | **Shaders** | `PlanetGpuGrass.vert/frag.glsl` — wind sway, alpha cutout, snow mix (`uSnow`), altitude fade |
 | **Slots** | Each streamed patch owns a fixed slot in its batch; sparse CPU↔GPU upload when ≤32 slots change per batch, otherwise one contiguous range |
-| **Stream upload** | Before each `BufferSubData`, non-growing buffers call `glBufferData(..., null, StreamDraw)` so the driver need not wait for last frame's draw (same pattern on trees/scatter) |
+| **Stream upload** | Before each `BufferSubData`, non-growing buffers call `glBufferData(..., null, StreamDraw)` so the driver need not wait for last frame's draw (same pattern on trees/scatter). Compiled out on Xbox UWP |
 | **LOD** | Distant patches may draw a single quad of the cross (`singleCard`) to cut overdraw |
 | **Altitude blend** | `ShouldDrawGpuGrass` extends to `r + 550 m` with `uAltitudeFade` from 550 m down to 300 m so orbit/scene zoom blends into terrain splat |
 | **Clear zones** | Patches inside `VegetationClearZone` are not submitted |
@@ -400,7 +400,7 @@ Key limits from `PlanetConfig`:
 - Internal `MaxConcurrentJobs` - async mesh worker limit
 
 High-level update sequence:
-1. Update all face quadtrees (prefetch children before committing a split)
+1. Update all face quadtrees (prefetch children before committing a split; the three extra leaves are reserved when prefetch starts, nearest patches first)
 2. Enforce leaf budget (merges far leaves first)
 3. Apply completed meshes (bounded)
 4. Sort leaves by camera distance
@@ -551,7 +551,7 @@ Planet water is a **two-tier** system: a low-resolution **orbit shell** for dist
 
 | Mesh | Source | When used |
 |------|--------|-----------|
-| **Orbit shell** | `PlanetWater` — uniform cube-sphere at `GetOceanFillRadius`, 56 subdivisions per face | Far-orbit silhouette only; also reused as the atmosphere proxy mesh |
+| **Orbit shell** | `PlanetWater` — uniform cube-sphere at `GetOceanFillRadius`, 56 subdivisions per face | Far-orbit silhouette only |
 | **Chunk patches** | `PlanetMeshGenerator.GenerateWaterPatch` — same UV grid as the terrain leaf | **Always preferred** whenever a renderable leaf has `GeneratedWaterMesh` |
 
 Chunk water rules:
@@ -574,7 +574,7 @@ Draw order (Game View deferred path **and** standalone `PlayerView`, after plane
 
 Water pass state: double-sided (`CullFace` off), `DepthFunc.Lequal`, **depth write off**, alpha blend.
 
-`RenderPlanetWater` draws **every** renderable leaf water mesh. It does **not** skip far-hemisphere patches, coarse parents, or frustum-sphere tests that used to leave grassland “oceans” from the orbit shell. The uniform `PlanetWater` GameObject is drawn only when:
+`RenderPlanetWater` draws the renderable leaf water meshes that are inside the frustum and not behind the planet's horizon (`PlanetVisibility`). A culled patch still counts as present, so culling never brings in the orbit shell. The uniform `PlanetWater` GameObject is drawn only when:
 - the camera is **not** inside crust density,
 - the camera is **not** near-surface,
 - **no** chunk patches were drawn, and
@@ -730,7 +730,7 @@ Additional runtime state:
 
 For planet traversal:
 - Controllers such as `RigidbodyPlayer` set `Camera.WorldUp` each frame
-- Atmosphere/cloud rendering requires a `WaterGO` shell mesh when no dedicated atmosphere proxy exists; terrain leaves are **not** drawn as a fallback cloud shell (that was a second full-planet pass)
+- Atmosphere and clouds draw on their own sphere mesh and need no `WaterGO`; terrain leaves are **not** drawn as a fallback cloud shell (that was a second full-planet pass)
 - First-person / third-person planet cameras set `UseLookOverride` + `LookEye` so Game View is not stuck at a nested local offset (which sat inside the water sphere)
 - View matrix uses this vector in `CreateLookAt(...)`
 - `Camera.GetViewMatrix()` includes forward/up collinearity safeguards for stability
@@ -750,7 +750,7 @@ For planet traversal:
 
 Recommended setup:
 1. Add `PlanetTerrain` to a root GameObject
-2. Add `PlanetPlayerSpawner` to the planet (or any scene object) **or** manually add a player with `RigidbodyPlayer` + `Rigidbody` + `CapsuleCollider`. Spawn stands on `SampleCollisionRadius` (same radius the motor snaps to) — not an isosurface / density ray that can hit a pit. `EnsureSunLight` **enables** an existing directional light (and turns on shadows) instead of ignoring it or spawning a second sun. With **`AttachPostProcess`** (default **on**), spawn also adds a global `PostProcessVolume` on the player camera with lighter bloom (fewer iterations), ACES color grading, vignette, and FXAA; **SSAO is off on desktop** and **light SSAO (12 samples) on Xbox UWP** for deferred validation — enable `SSREnabled` / `TAAEnabled` on the volume yourself; set **`AttachPostProcess: false`** in the scene to skip. Fog stays off so `PlanetWeatherController` can drive it when present
+2. Add `PlanetPlayerSpawner` to the planet (or any scene object) **or** manually add a player with `RigidbodyPlayer` + `Rigidbody` + `CapsuleCollider`. Spawn stands on `SampleCollisionRadius` (same radius the motor snaps to) — not an isosurface / density ray that can hit a pit. `EnsureSunLight` **enables** an existing directional light (and turns on shadows) instead of ignoring it or spawning a second sun. With **`AttachPostProcess`** (default **on**), spawn also adds a global `PostProcessVolume` on the player camera with lighter bloom (fewer iterations), ACES color grading, vignette, and FXAA; **SSAO is off on desktop** and **light SSAO (12 samples) on Xbox UWP** for deferred validation — for SSR, TAA or volumetric fog put your own `PostProcessVolume` on the camera (the spawner then leaves it alone) or turn on **Default effects** in Quality Settings (bloom, AO, TAA); set **`AttachPostProcess: false`** in the scene to skip. Fog stays off so `PlanetWeatherController` can drive it when present
 3. Ensure there is a `Camera` for the player/controller
 4. Author and compile a biome graph, then assign/verify `BiomeGraphPath`
 5. On land biomes, enable `CavesEnabled` in the Biome Graph layer properties (ocean/beach default off)
@@ -801,7 +801,7 @@ Play-mode **PlanetTool** (Standard Assets, attached by `PlanetPlayerSpawner` whe
 Planet visuals support a dedicated atmosphere workflow via `PlanetAtmosphere`.
 
 - Add `PlanetAtmosphere` beside `PlanetTerrain` on the planet root object
-- Atmosphere settings are persisted and editable in Inspector
+- Atmosphere settings are persisted and editable in Inspector. `SampleCount` (default 8) sets the scattering steps, limited by the quality tier (4 / 6 / 8 / 12)
 - Terrain and planet-water shading consume atmosphere uniforms per planet
 - Clouds are rendered in a dedicated volumetric spherical-shell pass (`PlanetClouds*` shaders) using analytic ray-sphere intersection across `[PlanetRadius + CloudBaseHeight, PlanetRadius + CloudTopHeight]`, Beer-Lambert transmittance, sun-direction self-shadowing, Henyey-Greenstein forward scattering (silver lining), and smooth day/night terminator lighting.
   - Works seamlessly from ground view (interior sky dome), flying through the cloud layer, and orbit view (exterior front-face shell clipped against the solid planet sphere) without requiring a water mesh.
@@ -962,11 +962,11 @@ Use **`ImportedTreeMeshEulerCorrection`** only for one-off asset fixes; most Z-u
 
 | Piece | Behavior |
 |-------|----------|
-| **Cache key** | `Path.GetFullPath(model)` + `TreeTemplateCacheKeySuffix` (`|hier_v30_pine002` today) + optional `|zupy` for grass-oriented imports. **Bump the suffix** when import/orientation/spawn logic changes so stale baked trees are not reused. |
+| **Cache key** | `Path.GetFullPath(model)` + `TreeTemplateCacheKeySuffix` (a version tag, `hier_v30_pine002` today) + an optional `zupy` tag for grass-oriented imports. **Bump the suffix** when import/orientation/spawn logic changes so stale baked trees are not reused. |
 | **Storage** | Up to **128** entries in `s_treeTemplateCache`; oldest evicted when full |
 | **Background load** | `RequestTreeTemplateLoad` enqueues paths; `TemplateLoaderLoop` on a thread-pool worker calls `GetOrLoadTreeTemplate` one file at a time (no main-thread Assimp parse). |
 | **Ready gate** | `TryGetReadyTreeTemplate` / `_readyTreeScratch` — carpet spawn picks only models whose template finished loading (`_deferSpawnForTemplate` waits instead of synchronous import). |
-| **Heavy reject** | `IsExcessivelyHeavySourceModel` skips files over **~1.8 MB** or **>48k** triangles before queueing |
+| **Heavy reject** | `IsExcessivelyHeavySourceModel` skips files over **~1.8 MB** and the stock `Tree/Tree.obj` / `Tree/Tree.fbx` before queueing. There is no triangle limit |
 | **Failed imports** | Models that import with **no drawable triangles** are recorded in `s_failedTreeTemplates` keyed by file **last-write time**; they are **not** re-queued until the FBX changes (log: `cannot be used: nothing left to draw after import`). |
 | **Play prefetch** | `QueueProfileTemplateLoads` / `QueuePlacementTemplateLoads` enqueue a bounded set of profile/placement models at startup (console limits to **6** paths per queue pass). |
 | **Reset** | Scene/planet teardown clears cache, pending queue, failed table, and bumps `s_treeTemplateVersion`. |
