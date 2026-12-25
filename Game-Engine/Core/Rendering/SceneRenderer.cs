@@ -2153,9 +2153,9 @@ namespace Game_Engine.Core
                 var tp = planet.gameObject.Transform?.Position;
                 var planetCenter = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
                 float cloudTopHeight = Math.Max(atmo.CloudBaseHeight + 1.0f, atmo.CloudTopHeight);
-                float outerRadius = atmo.GroundRadius + cloudTopHeight;
                 float camDist = (camPos - planetCenter).Length();
-                bool cameraInsideShell = camDist <= outerRadius * 1.015f;
+                bool cameraInsideShell = XboxRenderingRuntime.CameraInsidePlanetSkyShell(
+                    camDist, atmo.GroundRadius, cloudTopHeight);
 
                 shader.Use();
                 shader.SetVector3("uPlanetCenter", planetCenter);
@@ -2171,10 +2171,10 @@ namespace Game_Engine.Core
                 shader.SetFloat("uPrevTime", prevTime);
                 shader.SetMatrix4("uModel", SN.Matrix4x4.CreateTranslation(planetCenter));
 
-                gl.Enable(EnableCap.CullFace);
-                gl.CullFace(cameraInsideShell ? TriangleFace.Front : TriangleFace.Back);
+                BindPlanetSkyShellRaster(gl, cameraInsideShell);
                 gpuMesh.Draw();
             }
+            gl.Enable(EnableCap.CullFace);
             gl.CullFace(TriangleFace.Back);
         }
 
@@ -4853,7 +4853,7 @@ namespace Game_Engine.Core
             float time)
             => RenderVolumetricFog(gl, volFogShader, fsQuad, sceneColor, sceneDepth,
                 in view, in proj, camPos, lightDir, lightColor, shadowFBO, in shadowVP,
-                PostProcessSettings.FromVolume(volume), time);
+                PostProcessSettings.FromVolume(volume), time, stabilizeJitter: false);
 
         public static void RenderVolumetricFog(
             GL gl,
@@ -4870,7 +4870,8 @@ namespace Game_Engine.Core
             in SN.Matrix4x4 shadowVP,
             PostProcessSettings settings,
             float time,
-            CascadedShadowMap? cascades = null)
+            CascadedShadowMap? cascades = null,
+            bool stabilizeJitter = false)
         {
             volFogShader.Use();
 
@@ -4900,6 +4901,15 @@ namespace Game_Engine.Core
             int fogSteps = Math.Clamp(settings.VolumetricFogSteps, 4, 64);
             volFogShader.SetInt("uFogSteps", fogSteps);
             volFogShader.SetFloat("uTime", time);
+            // Animated IGN hides banding without TAA. With TAA the offset must stay put or fog flickers
+            // across the whole frame as history rejects the changing dither.
+            if (stabilizeJitter)
+                volFogShader.SetVector2("uJitterOffset", 0f, 0f);
+            else
+            {
+                float t = MathF.Abs(time * 7f);
+                volFogShader.SetVector2("uJitterOffset", (t - MathF.Floor(t)) * 64f, (t * 0.37f - MathF.Floor(t * 0.37f)) * 64f);
+            }
 
             // Unit 6: clustered lights for local in-scattering (off = the legacy sun-only fog).
             var clusters = ClusteredLightSystem.Active;
@@ -6892,9 +6902,9 @@ namespace Game_Engine.Core
             GlobalUniforms.ForContext(gl).UpdateFrame(in view, in proj, camPos, timeSec);
 
             float cloudTopHeight = Math.Max(atmo.CloudBaseHeight + 1.0f, atmo.CloudTopHeight);
-            float outerRadius = atmo.GroundRadius + cloudTopHeight;
             float camDist = (camPos - planetCenter).Length();
-            bool cameraInsideShell = camDist <= outerRadius * 1.015f;
+            bool cameraInsideShell = XboxRenderingRuntime.CameraInsidePlanetSkyShell(
+                camDist, atmo.GroundRadius, cloudTopHeight);
 
             cloudShader.Use();
             cloudShader.SetVector3("uPlanetCenter", planetCenter);
@@ -6925,10 +6935,10 @@ namespace Game_Engine.Core
             gl.Enable(EnableCap.Blend);
             gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
             gl.DepthMask(false);
-            gl.Enable(EnableCap.CullFace);
             // Inside or below the cloud shell: draw back faces (sky dome).
             // Outside in orbit: draw front faces (so depth test passes in front of the planet).
-            gl.CullFace(cameraInsideShell ? TriangleFace.Front : TriangleFace.Back);
+            // Xbox draws both sides while inside so a dropped cull band cannot punch a sky hole.
+            BindPlanetSkyShellRaster(gl, cameraInsideShell);
 
             var gpuMesh = cache.GetMesh(s_planetCloudShellMesh);
             gpuMesh.Draw();
@@ -6937,6 +6947,23 @@ namespace Game_Engine.Core
             gl.Enable(EnableCap.CullFace);
             gl.DepthMask(true);
             gl.Disable(EnableCap.Blend);
+        }
+
+        /// <summary>
+        /// Raster state for the planet atmosphere/cloud sphere. Desktop keeps one-sided cull
+        /// (back faces from inside, front faces from orbit). Xbox draws both sides while the
+        /// camera is inside so a dropped cull band cannot leave a faceted sky window.
+        /// </summary>
+        static void BindPlanetSkyShellRaster(GL gl, bool cameraInsideShell)
+        {
+            gl.FrontFace(FrontFaceDirection.Ccw);
+            if (XboxRenderingRuntime.PlanetSkyShellDrawBothSides(cameraInsideShell))
+            {
+                gl.Disable(EnableCap.CullFace);
+                return;
+            }
+            gl.Enable(EnableCap.CullFace);
+            gl.CullFace(cameraInsideShell ? TriangleFace.Front : TriangleFace.Back);
         }
 
         /// <summary>View steps of the atmosphere: the component's sample count, fewer on the lower quality levels.</summary>
@@ -7000,9 +7027,9 @@ namespace Game_Engine.Core
             // (haze over the planet). The shader finds the ray through the air itself.
             s_planetCloudShellMesh ??= Mesh.CreateUvSphere(48, 28, 1.0f);
             atmoShader.SetMatrix4("uModel", SN.Matrix4x4.CreateTranslation(planetCenter));
-            bool insideAir = (camPos - planetCenter).Length() <= (atmo.GroundRadius + atmo.AtmosphereHeight) * 1.01f;
-            gl.Enable(EnableCap.CullFace);
-            gl.CullFace(insideAir ? TriangleFace.Front : TriangleFace.Back);
+            bool insideAir = XboxRenderingRuntime.CameraInsidePlanetSkyShell(
+                (camPos - planetCenter).Length(), atmo.GroundRadius, atmo.AtmosphereHeight);
+            BindPlanetSkyShellRaster(gl, insideAir);
             var gpuMesh = cache.GetMesh(s_planetCloudShellMesh);
             gpuMesh.Draw();
             gl.CullFace(TriangleFace.Back);

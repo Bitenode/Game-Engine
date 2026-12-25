@@ -33,5 +33,19 @@ namespace Game_Engine.Core.Component
         /// <summary><see cref="Resolve"/> against the active project color space.</summary>
         public static bool DrawsDeferred(TerrainRenderPath requested, bool deferredAvailable)
             => Resolve(requested, Rendering.ProjectQualitySettings.LinearActive, deferredAvailable) == TerrainRenderPath.Deferred;
+
+        /// <summary>
+        /// Planet crust: Auto prefers the G-buffer while deferred is active. Xbox treats Auto as Deferred
+        /// even in Gamma so SSAO/SSR/TAA see the crust; desktop Gamma Auto stays forward.
+        /// </summary>
+        public static bool PlanetDrawsDeferred(TerrainRenderPath requested, bool deferredAvailable)
+        {
+            bool linear = Rendering.ProjectQualitySettings.LinearActive;
+#if XBOX_UWP
+            if (deferredAvailable && requested != TerrainRenderPath.Forward)
+                linear = true;
+#endif
+            return Resolve(requested, linear, deferredAvailable) == TerrainRenderPath.Deferred;
+        }
     }
 }

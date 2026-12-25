@@ -12,7 +12,7 @@ namespace Game_Engine.Core.Rendering;
 /// <summary>Shared play/player world draw: CSM shadows, planet stack, deferred lighting, and post-processing.</summary>
 public static class GameRenderPipeline
 {
-    /// <summary>Xbox sets this so the console stays on the forward path until deferred is measured.</summary>
+    /// <summary>When true, play views skip the deferred G-buffer path. Xbox clears this after GBuffer + DeferredLight link.</summary>
     public static bool PreferForward { get; set; }
 
     /// <summary>
@@ -55,6 +55,17 @@ public static class GameRenderPipeline
                 return;
             }
         }
+    }
+
+    static long s_lastGBufferIncompleteWarnMs;
+
+    static void WarnGBufferIncomplete()
+    {
+        long now = Environment.TickCount64;
+        if (s_lastGBufferIncompleteWarnMs != 0 && now - s_lastGBufferIncompleteWarnMs < 1000)
+            return;
+        s_lastGBufferIncompleteWarnMs = now;
+        Log.Warning("[GameRenderPipeline] G-Buffer FBO incomplete; deferred pass skipped");
     }
 
     public static float TaaHalton(int index, int b)
@@ -121,7 +132,7 @@ public static class GameRenderPipeline
     /// Dynamic resolution scale for this frame (1 when off). Feeds the summed GPU pass timers of the last measured
     /// frame, or <paramref name="cpuFrameMs"/> when the context has no timer queries.
     /// </summary>
-    public static float UpdateDynamicResolution(ViewRenderResources res, double cpuFrameMs)
+    public static float UpdateDynamicResolution(ViewRenderResources res, double cpuFrameMs, int panelW = 0, int panelH = 0)
     {
         var q = ProjectQualitySettings.Current;
         float ms = 0f;
@@ -137,8 +148,14 @@ public static class GameRenderPipeline
                 ms = (float)cpuFrameMs;
             }
         }
-        return res.DynamicRes.Update(ms, q.DynamicResolutionBudgetMs(), q.DynamicResolutionMinScale,
-            q.DynamicResolutionMaxScale, q.DynamicResolution);
+        float minScale = q.DynamicResolutionMinScale;
+        float maxScale = q.DynamicResolutionMaxScale;
+        float budgetMs = q.DynamicResolutionBudgetMs();
+#if XBOX_UWP
+        if (panelW > 0 && panelH > 0)
+            XboxRenderingRuntime.ApplyDynamicResolutionPolicy(panelW, panelH, ref minScale, ref maxScale, ref budgetMs);
+#endif
+        return res.DynamicRes.Update(ms, budgetMs, minScale, maxScale, q.DynamicResolution);
     }
 
     /// <summary>
@@ -420,7 +437,7 @@ public static class GameRenderPipeline
         {
             if (planet?.Config == null) continue;
             // Drawn into the G-buffer by RenderPlanetTerrainGBuffer; vegetation below stays forward.
-            if (TerrainRenderPaths.DrawsDeferred(planet.RenderPath, planetGBufferAvailable)) continue;
+            if (TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, planetGBufferAvailable)) continue;
             var tp = planet.gameObject?.Transform?.Position;
             var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
@@ -452,7 +469,7 @@ public static class GameRenderPipeline
         bool any = false;
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
-            if (planet?.Config != null && TerrainRenderPaths.DrawsDeferred(planet.RenderPath, deferredAvailable: true))
+            if (planet?.Config != null && TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, deferredAvailable: true))
             {
                 any = true;
                 break;
@@ -467,7 +484,7 @@ public static class GameRenderPipeline
         FrameProfile.Enter(FrameProfile.Part.PlanetGround);
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
-            if (planet?.Config == null || !TerrainRenderPaths.DrawsDeferred(planet.RenderPath, deferredAvailable: true)) continue;
+            if (planet?.Config == null || !TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, deferredAvailable: true)) continue;
             var tp = planet.gameObject?.Transform?.Position;
             var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
@@ -605,11 +622,22 @@ public static class GameRenderPipeline
         bool motionVectors = mvShader != null;
         var gbufferShader = mvShader ?? res.GBuffer;
         if (res.GBufferFbo == null) res.GBufferFbo = new GPUFramebuffer(g);
-        if (res.GBufferW != W || res.GBufferH != H || res.GBufferHasVelocity != motionVectors)
+        if (res.GBufferW != W || res.GBufferH != H || res.GBufferHasVelocity != motionVectors
+            || !res.GBufferFbo.GBufferComplete)
         {
             res.GBufferFbo.SetupGBuffer(W, H, withVelocity: motionVectors);
-            res.GBufferW = W; res.GBufferH = H;
-            res.GBufferHasVelocity = motionVectors;
+            // 4-target MRT can fail on some GLES drivers after a velocity realloc. Keep deferred with
+            // depth-reprojected TAA rather than dropping the whole G-buffer.
+            if (!res.GBufferFbo.GBufferComplete && motionVectors)
+                res.GBufferFbo.SetupGBuffer(W, H, withVelocity: false);
+            if (res.GBufferFbo.GBufferComplete)
+            {
+                bool resized = res.GBufferW != W || res.GBufferH != H;
+                res.GBufferW = W; res.GBufferH = H;
+                res.GBufferHasVelocity = motionVectors;
+                if (resized)
+                    InvalidateTemporalHistories(res);
+            }
         }
         var frameGlobals = GlobalUniforms.ForContext(g);
         if (temporal != null) temporal.ApplyToGlobals(frameGlobals);
@@ -617,13 +645,12 @@ public static class GameRenderPipeline
 
         if (!res.GBufferFbo.GBufferComplete)
         {
-#if XBOX_UWP
-            if (!XboxRenderingRuntime.ForceDeferredRuntime)
-                PreferForward = true;
-#endif
-            Log.Warning("[GameRenderPipeline] G-Buffer FBO incomplete; deferred pass skipped");
+            WarnGBufferIncomplete();
             return null;
         }
+#if XBOX_UWP
+        XboxRenderingRuntime.NoteGBufferFbo(true);
+#endif
 
         res.GBufferFbo.Bind();
         g.ClearColor(0f, 0f, 0f, 0f);
@@ -695,7 +722,15 @@ public static class GameRenderPipeline
         {
             res.SceneFbo.SetupHdrColorDepth(W, H);
             res.SceneW = W; res.SceneH = H;
+            InvalidateTemporalHistories(res);
         }
+#if XBOX_UWP
+        if (!s_loggedXboxTargets)
+        {
+            s_loggedXboxTargets = true;
+            XboxGpuProbe.LogChosenTargets(res);
+        }
+#endif
 
         bool prevHdr = SceneRenderer.HdrOutputActive;
         SceneRenderer.HdrOutputActive = res.SceneFbo.IsHdr;
@@ -713,7 +748,7 @@ public static class GameRenderPipeline
         SceneRenderer.RenderDeferredLighting(g, res.DeferredLight, res.FsQuad, res.GBufferFbo, ssaoResult, shadowFbo,
             view, proj, camPos, shadowVP, sunSD, ambient, 0.008f, ssaoIntensity, res.TiledLights, W, H,
             null, 0f, cascadedShadow, specOcclusionMode, res.Clusters);
-        g.BindVertexArray(0);
+        GPU.GlVertexArray.Unbind(g);
 
         res.SceneFbo.Bind();
         if (res.DepthCopy != null && res.GBufferFbo.DepthTexture != null)
@@ -760,6 +795,16 @@ public static class GameRenderPipeline
         }
 
         return res.SceneFbo.ColorTexture;
+    }
+
+    static bool s_loggedXboxTargets;
+
+    /// <summary>DRS reallocates G-buffer / scene targets; stale TAA, GTAO and SSR history must not stretch over the new size.</summary>
+    public static void InvalidateTemporalHistories(ViewRenderResources res)
+    {
+        res.Gtao?.InvalidateHistory();
+        res.TaaState?.InvalidateHistory();
+        res.SsrHiZ?.InvalidateHistory();
     }
 
     /// <summary>
@@ -835,6 +880,25 @@ public static class GameRenderPipeline
         => res.TaaState?.WantsMotionVectors == true && ProjectQualitySettings.Current.TaaForwardPath;
 
     /// <summary>
+    /// Wind grass, forest, water and clouds need overlay velocity whenever motion-vector TAA is on.
+    /// The quality flag stays optional on desktop; Xbox planet TAA enables overlays so blades do not
+    /// flicker against a depth-only history.
+    /// </summary>
+    public static bool OverlayMotionWanted
+    {
+        get
+        {
+            var q = ProjectQualitySettings.Current;
+            if (q.MotionVectorOverlays) return true;
+#if XBOX_UWP
+            return q.TemporalAA == TaaMode.MotionVectors && q.TaaOnPlanets;
+#else
+            return false;
+#endif
+        }
+    }
+
+    /// <summary>
     /// Forward-path per-object motion for TAA. Runs after the MSAA resolve (so it works with any sample count):
     /// moving and skinned opaque renderers recorded by <see cref="RenderForwardWorld"/> are redrawn into an RG16F
     /// velocity target over the single-sample scene depth. Returns null when motion-vector TAA is off or no float
@@ -854,7 +918,7 @@ public static class GameRenderPipeline
             res.ForwardVelocity ??= new Temporal.ForwardVelocityTarget(g);
             bool ok = SceneRenderer.RenderForwardVelocity(g, shader, res.Cache, res.ForwardVelocity,
                 sceneFbo.DepthTexture, sceneFbo.Width, sceneFbo.Height, temporal, in view, in proj, camPos, ambient, res.IsES);
-            if (ok && ProjectQualitySettings.Current.MotionVectorOverlays)
+            if (ok && OverlayMotionWanted)
             {
                 SceneRenderer.RenderOverlayVelocity(g, res.Cache, temporal, shader,
                     res.RequestGrassVelocity(), res.RequestForestVelocity(),
@@ -903,7 +967,7 @@ public static class GameRenderPipeline
             blit.SetTexture("uTex", 0);
             g.BindVertexArray(res.FsQuad.VAO);
             res.FsQuad.Draw();
-            g.BindVertexArray(0);
+            GPU.GlVertexArray.Unbind(g);
         }
         else
         {
@@ -972,7 +1036,7 @@ public static class GameRenderPipeline
                     postSettings.SSRMaxRaySteps,
                     postSettings.SSRRoughnessCutoff,
                     postSettings.SSRMaxRayDistance);
-                g.BindVertexArray(0);
+                GPU.GlVertexArray.Unbind(g);
             }
 
             finalSceneTex = res.SsrFbo.ColorTexture;
@@ -1001,15 +1065,15 @@ public static class GameRenderPipeline
                 view, proj, camPos,
                 sunSD, lightColor,
                 shadowFbo, shadowVP, postSettings,
-                (float)Time.time, cascadedShadow);
-            g.BindVertexArray(0);
+                (float)Time.time, cascadedShadow, stabilizeJitter: useTaa);
+            GPU.GlVertexArray.Unbind(g);
 
             finalSceneTex = res.VolFogFbo.ColorTexture;
         }
 
         // 3. TAA — temporal resolve
         GPUTexture? overlayVelocity = null;
-        if (useTaa && ProjectQualitySettings.Current is { TemporalAA: TaaMode.MotionVectors, MotionVectorOverlays: true })
+        if (useTaa && ProjectQualitySettings.Current.TemporalAA == TaaMode.MotionVectors && OverlayMotionWanted)
             overlayVelocity = RenderDeferredOverlayVelocity(g, res, W, H, in view, in proj, camPos);
         RunTemporalResolve(g, res, W, H, postSettings, useTaa, in invVpCurr, in prevVp, depthTex, sceneIsHdr,
             ref taaResetHistory, ref finalSceneTex, velocityOverride: overlayVelocity);
@@ -1084,7 +1148,7 @@ public static class GameRenderPipeline
                 postSettings?.TAAFrameBlend ?? 0.12f,
                 postSettings?.TAASharpen ?? 0.35f,
                 taaResetHistory);
-            g.BindVertexArray(0);
+            GPU.GlVertexArray.Unbind(g);
 
             g.BindFramebuffer(FramebufferTarget.ReadFramebuffer, res.TaaTempFbo.Handle);
             g.BindFramebuffer(FramebufferTarget.DrawFramebuffer, res.TaaHistoryFbo.Handle);
@@ -1143,7 +1207,7 @@ public static class GameRenderPipeline
             finalSceneTex = SceneRenderer.RenderDepthOfField(g, res.DepthOfField, res.FsQuad,
                 finalSceneTex, sceneDepthTex, res.DofTempFbo, res.DofOutFbo, W, H,
                 postSettings, nearP, farP);
-            g.BindVertexArray(0);
+            GPU.GlVertexArray.Unbind(g);
             hdrInput = res.DofOutFbo.IsHdr;
         }
 
@@ -1190,7 +1254,12 @@ public static class GameRenderPipeline
         }
 
         // FSR 1.0: post (and FXAA) run at scene size into an LDR target, then EASU + RCAS upscale to the output.
-        bool fsr = ProjectQualitySettings.Current.Upscaler == UpscaleFilter.Fsr1
+        bool wantFsr = ProjectQualitySettings.Current.Upscaler == UpscaleFilter.Fsr1;
+#if XBOX_UWP
+        // Series S presents at panel size; FSR1 reconstructs the scaled 3D target.
+        wantFsr = true;
+#endif
+        bool fsr = wantFsr
                    && (W != outW || H != outH) && !SceneRenderer.IsDiagnosticDebugView
                    && Temporal.FsrPass.Available(res);
         if (fsr)
@@ -1247,7 +1316,7 @@ public static class GameRenderPipeline
             g.BindVertexArray(res.FsQuad.VAO);
         }
 
-        g.BindVertexArray(0);
+        GPU.GlVertexArray.Unbind(g);
         g.Enable(EnableCap.DepthTest);
     }
 }

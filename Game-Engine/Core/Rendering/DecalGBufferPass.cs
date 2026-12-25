@@ -99,7 +99,7 @@ public sealed class DecalGBufferPass : IDisposable
         }
         finally
         {
-            g.BindVertexArray(0);
+            GPU.GlVertexArray.Unbind(g);
             g.CullFace(TriangleFace.Back);
             g.Disable(EnableCap.Blend);
             g.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
@@ -205,7 +205,7 @@ public sealed class DecalGBufferPass : IDisposable
             _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(verts.Length * sizeof(float)), p, BufferUsageARB.StaticDraw);
         _gl.EnableVertexAttribArray(0);
         _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, 3 * sizeof(float), (void*)0);
-        _gl.BindVertexArray(0);
+        GPU.GlVertexArray.Unbind(_gl);
         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, 0);
     }
 

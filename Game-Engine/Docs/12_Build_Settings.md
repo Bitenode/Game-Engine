@@ -361,7 +361,7 @@ All C# player hosts share the same load and draw path:
 | `PlayerBootstrap` | Reads `build.json`, unpacks `Assets.dll` / loose `Data/Assets`, loads `GameScripts.dll`, wires scene serialization (`WireSceneSerialization`), loads the startup scene |
 | `PlayerSimulation` | Fixed-update timestep, behavior lifecycle, deferred scene loads |
 | `PlayerFrameState` | Per-frame camera, viewport, and scene handles for the renderer |
-| `PlayerFrameRenderer` | One entry point used by **PlayerView** (Avalonia) and **Engine.Player.XboxUwp** (`XboxGameLoop`): rebuild caches, `SceneRenderer` forward pass, `CanvasRenderer` overlays |
+| `PlayerFrameRenderer` | One entry point used by **PlayerView** (Avalonia) and **Engine.Player.XboxUwp** (`XboxGameLoop`): rebuild caches, shared `GameRenderPipeline` (deferred when shaders link), `CanvasRenderer` overlays |
 
 Desktop **Engine.Player** calls `PlayerBootstrap` from `Program.cs` / `PlayerRoot`; Xbox UWP calls `Load` on the GL thread after ANGLE init. **`AssetPathRemap`** rewrites absolute asset paths staged under `Data/Assets/_external`.
 
@@ -369,7 +369,7 @@ Desktop **Engine.Player** calls `PlayerBootstrap` from `Program.cs` / `PlayerRoo
 
 **PlayerView** (standalone build) runs the same class of work as **Game View**: render the 3D frame, then overlay UI, then pump input and networking.
 
-- **OpenGL** — Xbox UWP attempts deferred when `useDeferredRendering` is true (forward fallback if link/FBO fails); heightmap terrain; **planet** terrain / atmosphere / clouds / water (`PlanetTerrain*` / `PlanetAtmosphere*` / `PlanetClouds*` / `PlanetWater*` shaders), `PlanetTerrain.RefreshLodAroundCamera`; **2×384 CSM** shadows (`MaxShadowDistance` 120); `PostProcessVolume` bloom/fog/grading/FXAA/**DoF**/**Volumetric Fog**, plus SSAO/SSR/TAA when deferred + volume enables them. See [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md).
+- **OpenGL** — Xbox UWP defaults to the shared deferred pipeline when `useDeferredRendering` is true and GBuffer + DeferredLight link (forward fallback if link fails; incomplete G-buffer falls back per frame). Heightmap terrain; **planet** crust prefers G-buffer while deferred is active; atmosphere / clouds / water stay forward. **2×384 CSM** shadows (`MaxShadowDistance` 120); conservative local shadow atlas; internal 1080p + FSR1 when the panel is larger. `PostProcessVolume` bloom/fog/grading/FXAA/**DoF**/**Volumetric Fog**, plus SSAO/SSR/TAA when deferred + volume enables them. See [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md).
 - **Canvas** — **`CanvasRenderer.RenderOverlays`** draws **Screen Space Overlay** canvases on top of the framebuffer
 - **Input** — **`UIEventSystem.ProcessEvents`**, viewport size, **`Input.FeedMousePosition`** on pointer move
 - **Networking** — **`NetworkManager.Update()`** when `IsActive` ([Game loop integration](09_Scene_And_Project_Management.md#game-loop-integration))

@@ -729,8 +729,9 @@ public sealed class ModernRenderingSettingsTests : IDisposable
         var xbox = a.ResolveFor(QualityPlatform.Xbox);
         Assert.True(android.MaxVisibleLights < a.MaxVisibleLights);
         Assert.True(xbox.MaxVisibleLights < a.MaxVisibleLights);
-        Assert.True(xbox.TaaForwardPath);
+        Assert.True(xbox.TaaForwardPath && xbox.TaaOnPlanets && xbox.MotionVectorOverlays);
         Assert.Equal(UpscaleFilter.Fsr1, xbox.Upscaler);
+        Assert.True(xbox.DynamicResolution);
     }
 
     [Fact]

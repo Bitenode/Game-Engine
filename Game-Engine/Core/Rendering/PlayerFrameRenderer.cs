@@ -45,20 +45,25 @@ namespace Game_Engine.Core.Rendering
                 timers.Enabled = Profiler.Enabled || ProjectQualitySettings.Current.DynamicResolution;
                 timers.BeginFrame();
             }
-#if XBOX_UWP
-            int W = outW, H = outH;
-#else
             // Quality render scale (times the dynamic resolution scale): the world renders off-screen at W×H and
-            // the present pass resamples to outW×outH.
+            // the present pass resamples to outW×outH. Xbox keeps frame.RenderScale at 1 so the menu is not letterboxed.
             float qualityScale = ProjectQualitySettings.Current.RenderScale
-                * GameRenderPipeline.UpdateDynamicResolution(s.Res, s.MsFrameEma);
+                * GameRenderPipeline.UpdateDynamicResolution(s.Res, s.MsFrameEma, outW, outH);
+#if XBOX_UWP
+            qualityScale = Math.Min(qualityScale, XboxRenderingRuntime.InternalRenderScale(outW, outH));
+#endif
             int W = ProjectQualitySettings.ScaledDimension(outW, qualityScale);
             int H = ProjectQualitySettings.ScaledDimension(outH, qualityScale);
-#endif
             bool renderScaled = W != outW || H != outH;
+            if (s.Res != null && s.SceneW > 0 && (s.SceneW != W || s.SceneH != H))
+            {
+                s.TaaResetHistory = true;
+                GameRenderPipeline.InvalidateTemporalHistories(s.Res);
+            }
 
             g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
             g.Viewport(0, 0, (uint)outW, (uint)outH);
+            g.Disable(EnableCap.ScissorTest);
             g.Enable(EnableCap.DepthTest);
             g.DepthFunc(DepthFunction.Less);
             g.Disable(EnableCap.Blend);
@@ -195,8 +200,11 @@ namespace Game_Engine.Core.Rendering
             bool usePostFX = (postSettings != null || underwater != null) && res.PostProcess != null;
             bool useDeferred = GameRenderPipeline.UseDeferred(res);
             bool onPlanet = PlanetTerrain.ActivePlanets.Count > 0;
-            bool useTaa = GameRenderPipeline.TemporalAAActive(postSettings, useDeferred, onPlanet)
-                && (useDeferred || res.PostProcess != null);
+            // If last frame's G-buffer died, treat TAA as the forward path so Halton jitter is not
+            // presented unresolved when deferred is skipped. RenderDeferred still retries the FBO.
+            bool deferredForTaa = useDeferred && (res.GBufferFbo == null || res.GBufferFbo.GBufferComplete);
+            bool useTaa = GameRenderPipeline.TemporalAAActive(postSettings, deferredForTaa, onPlanet)
+                && (deferredForTaa || res.PostProcess != null);
 
             if (cam != null && cam.InvalidateTemporalHistory)
             {
@@ -251,7 +259,7 @@ namespace Game_Engine.Core.Rendering
                 }
                 else
                 {
-                    Log.Warning("[Player] Deferred pass unavailable; forward fallback");
+                    WarnDeferredFallback();
                 }
             }
 
@@ -341,8 +349,8 @@ namespace Game_Engine.Core.Rendering
                         view, proj, camPos,
                         sunSD, lightColorNorm,
                         shadowFBO, shadowVP, postSettings,
-                        (float)Time.time, activeCsm);
-                    g.BindVertexArray(0);
+                        (float)Time.time, activeCsm, stabilizeJitter: forwardTaa);
+                    GPU.GlVertexArray.Unbind(g);
 
                     finalSceneTex = res.VolFogFbo.ColorTexture;
                 }
@@ -417,7 +425,7 @@ namespace Game_Engine.Core.Rendering
             g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
             g.UseProgram(0);
             ShaderProgram.NotifyProgramUnbound(g);
-            g.BindVertexArray(0);
+            GPU.GlVertexArray.Unbind(g);
             g.BindBuffer(BufferTargetARB.ArrayBuffer, 0);
             g.BindBuffer(BufferTargetARB.ElementArrayBuffer, 0);
             g.Disable(EnableCap.DepthTest);
@@ -441,6 +449,17 @@ namespace Game_Engine.Core.Rendering
                 s.FpsFrames = 0;
                 s.FpsWindow.Restart();
             }
+        }
+
+        static long s_lastDeferredFallbackWarnMs;
+
+        static void WarnDeferredFallback()
+        {
+            long now = Environment.TickCount64;
+            if (s_lastDeferredFallbackWarnMs != 0 && now - s_lastDeferredFallbackWarnMs < 1000)
+                return;
+            s_lastDeferredFallbackWarnMs = now;
+            Log.Warning("[Player] Deferred pass unavailable; forward fallback");
         }
 
         public static void RebuildSceneCaches(PlayerFrameState s)

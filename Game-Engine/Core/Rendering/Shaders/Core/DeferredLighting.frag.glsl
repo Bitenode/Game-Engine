@@ -157,6 +157,10 @@ void main()
 
     bool  linearCs  = uLinearColorSpace;
     if (linearCs) g_ShadowMinVisibility = 0.0;
+#if defined(TARGET_XBOX)
+    // 384 CSM + Linear shadow floor 0 crushed planet props to black; keep the Gamma fill.
+    if (linearCs) g_ShadowMinVisibility = 0.10;
+#endif
     vec3  albedo    = linearCs ? SrgbToLinear(albedoMetal.rgb) : albedoMetal.rgb;
     float metallic  = albedoMetal.a;
     vec3  N         = DecodeGBufferNormal(normalRough.xy);
@@ -279,6 +283,10 @@ void main()
         float sky = clamp(dot(N, radial), 0.0, 1.0);
         float aoLift = mix(0.7, 1.0, clamp(ao, 0.0, 1.0));
         float amb = linearCs ? uAmbient : max(uAmbient, 0.12);
+#if defined(TARGET_XBOX)
+        // Forward planet terrain used this floor; deferred Linear night otherwise leaves meshes unreadably black.
+        if (linearCs) amb = max(uAmbient, 0.12);
+#endif
         vec3 irr = DiffuseIrradianceApprox(radial, amb, irrFloor) * (0.90 + 0.55 * sky);
         ambient = kD * albedo * irr * aoLift + envSpec * aoLift;
     }
@@ -288,6 +296,9 @@ void main()
         // go black outside a hard rectangular sun patch.
         float ambShadow = mix(0.72, 1.0, shadow);
         float amb = linearCs ? uAmbient : max(uAmbient, 0.18);
+#if defined(TARGET_XBOX)
+        if (linearCs) amb = max(uAmbient, 0.18);
+#endif
         vec3 irr = AmbientIrradiance(N, amb, irrFloor);
         if (uSpecOcclusionMode == 1)
         {

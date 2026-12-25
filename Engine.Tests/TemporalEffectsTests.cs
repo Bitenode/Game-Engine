@@ -174,6 +174,7 @@ public sealed class FogLocalLightsTests
             var fog = ShaderPreprocessor.PreprocessBuiltin("PostProcess/VolumetricFog.frag.glsl", opts).Source;
             Assert.Contains("LocalInScatter(", fog);
             Assert.Contains("uFogLocalLights", fog);
+            Assert.Contains("uJitterOffset", fog);
         }
     }
 

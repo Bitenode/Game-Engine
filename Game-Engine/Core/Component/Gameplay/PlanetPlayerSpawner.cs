@@ -479,11 +479,12 @@ namespace Game_Engine.Core.Component
             volume.Saturation = 1.1f;
 
 #if XBOX_UWP
-            // Lighter deferred-validation defaults on console only — desktop spawn stays SSAO off.
+            // Console deferred play: light SSAO + TAA. SSR stays off until a volume enables it.
             volume.SSAOEnabled = true;
             volume.SSAOSamples = 12;
             volume.SSAOIntensity = 0.85f;
             volume.SSAORadius = 0.45f;
+            volume.TAAEnabled = true;
 #else
             volume.SSAOEnabled = false;
             volume.SSAOSamples = 8;

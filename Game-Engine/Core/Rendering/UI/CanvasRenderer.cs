@@ -99,7 +99,7 @@ namespace Game_Engine.Core.Rendering.UI
             _gl.EnableVertexAttribArray(2);
             unsafe { _gl.VertexAttribPointer(2, 4, VertexAttribPointerType.Float, false, stride, (void*)(4 * sizeof(float))); }
 
-            _gl.BindVertexArray(0);
+            GlVertexArray.Unbind(_gl);
 
             // 1x1 white texture for solid-color quads
             _whiteTexture = _gl.GenTexture();
@@ -510,7 +510,7 @@ namespace Game_Engine.Core.Rendering.UI
                 }
             }
 
-            _gl.BindVertexArray(0);
+            GlVertexArray.Unbind(_gl);
         }
 
         static bool ClipQuad(ref UIQuad quad, in RectTransform.Rect clip)

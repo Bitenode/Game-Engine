@@ -273,9 +273,18 @@ public sealed class ViewRenderResources : IDisposable
                 resolution: quality.EffectiveShadowResolution(csmResolution));
         }
 #endif
-#if !XBOX_UWP
-        LocalShadows = new LocalShadowAtlas(g);
+        try
+        {
+            LocalShadows = new LocalShadowAtlas(g);
+#if XBOX_UWP
+            Game_Engine.Core.Log.Info("[Shadows] Xbox local shadow atlas enabled (≤1024, 1 spot, no cube shadows until first allocate)");
 #endif
+        }
+        catch (Exception ex)
+        {
+            LocalShadows = null;
+            Game_Engine.Core.Log.Warning("[Shadows] Local shadow atlas unavailable: " + ex.GetType().Name + "; local lights stay unshadowed");
+        }
         Bloom = new BloomChain(g);
         Decals = new DecalRenderer(g, this);
         Canvas = new CanvasRenderer(g, Shaders);
@@ -464,6 +473,10 @@ public sealed class ViewRenderResources : IDisposable
 
                 if (logProgress) Game_Engine.Core.Log.Info("[Shader] taa");
                 TaaResolve = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.TaaResolveFrag, throwOnInitialError: false);
+#if XBOX_UWP
+                // Motion-vector TAA (depth fallback inside the resolve when velocity RT fails).
+                Optional(ShaderSources.Paths.TaaResolveMVFrag);
+#endif
 #if XBOX_UWP
                 DepthCopy = lib.GetBuiltin(ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DepthCopyFrag, throwOnInitialError: false);
 #else

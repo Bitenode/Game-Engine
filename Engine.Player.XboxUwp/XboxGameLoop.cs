@@ -114,6 +114,15 @@ namespace Engine.Player.XboxUwp
                 }
                 catch { }
                 XboxPlayerLog.Write("Info", "[Host] GL " + version + " detectedES=" + glCtx.IsES);
+                try
+                {
+                    egl.QuerySize(out int bootW, out int bootH);
+                    XboxGpuProbe.LogBoot(glCtx.GL, bootW > 0 ? bootW : _width, bootH > 0 ? bootH : _height, AppMemoryLine());
+                }
+                catch (Exception ex)
+                {
+                    XboxPlayerLog.Write("Warning", "[Host] GPU probe failed: " + ex.GetType().Name + ": " + ex.Message);
+                }
                 // What this run can be compared with: an unoptimised build under a debugger and
                 // a package the console treats as an app (1 GB, part of the GPU) are both slow
                 // for reasons that have nothing to do with the scene.
@@ -142,6 +151,9 @@ namespace Engine.Player.XboxUwp
                 else
                     deferMode += " (GBuffer + DeferredLight)";
                 XboxPlayerLog.Write("Info", "[Host] Render path: " + deferMode);
+                float xboxScale = XboxRenderingRuntime.InternalRenderScale(_width, _height);
+                XboxPlayerLog.Write("Info", "[Host] Internal 3D scale " + xboxScale.ToString("0.00")
+                    + " panel " + _width + "x" + _height + " (present stays panel size; FSR1 when scaled)");
                 XboxPlayerLog.Write("Info", "[Host] Render resources (shaders) ready in " + phase.ElapsedMilliseconds + " ms");
                 var frame = new PlayerFrameState { Res = res, Playing = true };
                 frame.FpsTick.Restart();
@@ -214,8 +226,8 @@ namespace Engine.Player.XboxUwp
                     // Textures that were not readable when the scene was deserialized are retried here.
                     MaterialRebind.RepairScene();
                     frame.Playing = true;
-                    // Must be 1: RenderScale only shrinks the GL viewport on the default
-                    // framebuffer (no stretch), which letterboxed the main menu on the TV.
+                    // Must be 1: PlayerFrameState.RenderScale shrinks the present viewport.
+                    // Internal 3D scale lives in PlayerFrameRenderer / quality settings.
                     frame.RenderScale = 1;
                     frame.WidthDip = _width;
                     frame.HeightDip = _height;
@@ -243,7 +255,10 @@ namespace Engine.Player.XboxUwp
                     {
                         double fps = perfFrames * 1000.0 / perf.ElapsedMilliseconds;
                         double toMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency / Math.Max(1, perfFrames);
+                        int internalW = frame.SceneW > 0 ? frame.SceneW : _width;
+                        int internalH = frame.SceneH > 0 ? frame.SceneH : _height;
                         ReportPerf("[Host] " + fps.ToString("F1") + " fps at " + _width + "x" + _height
+                            + " internal " + internalW + "x" + internalH
                             + " — per frame: update " + (updateTicks * toMs).ToString("F1")
                             + " ms, physics " + (fixedTicks * toMs).ToString("F1")
                             + " ms, render " + (renderTicks * toMs).ToString("F1")

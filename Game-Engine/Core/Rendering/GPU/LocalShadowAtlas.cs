@@ -140,6 +140,9 @@ public sealed class LocalShadowAtlas : IDisposable
         if (_limitedUniforms < 0) _limitedUniforms = DetectLimitedUniforms(_gl) ? 1 : 0;
         bool missedMotion = SyncMotion();
         var budget = LocalShadowPlanner.ResolveBudget(ProjectQualitySettings.Current, _limitedUniforms == 1);
+#if XBOX_UWP
+        budget = XboxRenderingRuntime.ClampLocalShadowBudget(budget);
+#endif
         if (!budget.Enabled) { _cache.Clear(); return; }
 
         GatherCandidates(view * proj, in view, in proj, camPos, viewportH, in budget);
@@ -433,14 +436,31 @@ public sealed class LocalShadowAtlas : IDisposable
 
     void EnsureAtlas(int atlasSize)
     {
-        if (_fbo != null && _atlasSize == atlasSize) return;
+        if (_fbo != null && _atlasSize == atlasSize && _fbo.DepthComplete) return;
         _fbo?.Dispose();
+        _fbo = null;
         _atlasSize = atlasSize;
-        _fbo = new GPUFramebuffer(_gl);
-        _fbo.SetupDepthOnly(atlasSize, atlasSize);
-        if (_packer == null) _packer = new ShadowAtlasPacker(atlasSize);
-        else _packer.Reset(atlasSize);
-        _cache.Clear();
+        try
+        {
+            _fbo = new GPUFramebuffer(_gl);
+            _fbo.SetupDepthOnly(atlasSize, atlasSize);
+            if (!_fbo.DepthComplete || _fbo.DepthTexture == null)
+            {
+                Game_Engine.Core.Log.Warning($"[LocalShadows] Atlas {atlasSize} incomplete; local lights stay unshadowed");
+                _fbo.Dispose();
+                _fbo = null;
+                return;
+            }
+            if (_packer == null) _packer = new ShadowAtlasPacker(atlasSize);
+            else _packer.Reset(atlasSize);
+            _cache.Clear();
+        }
+        catch (Exception ex)
+        {
+            Game_Engine.Core.Log.Warning("[LocalShadows] Atlas allocate failed: " + ex.GetType().Name + "; local lights stay unshadowed");
+            try { _fbo?.Dispose(); } catch { }
+            _fbo = null;
+        }
     }
 
     static bool DetectLimitedUniforms(GL gl)

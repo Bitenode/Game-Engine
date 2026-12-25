@@ -100,7 +100,7 @@ public sealed class ProjectQualitySettings
     /// <summary>Temporal AA resolve used when TAA is on.</summary>
     public TaaMode TemporalAA { get; set; } = TaaMode.Legacy;
 
-    /// <summary>Allow TAA on the forward path (needs an off-screen scene; Xbox stays forward unless deferred is forced).</summary>
+    /// <summary>Allow TAA on the forward path (needs an off-screen scene; Xbox deferred uses the G-buffer velocity target).</summary>
     public bool TaaForwardPath { get; set; }
 
     /// <summary>Allow TAA while planets are in the scene (they write motion vectors in the G-buffer).</summary>
@@ -255,8 +255,8 @@ public sealed class ProjectQualitySettings
 
     /// <summary>
     /// Recommended starting tier when a platform override is first enabled. Android trades resolution and
-    /// screen-space effects for frame time; Xbox mirrors the Dev Mode budget the renderer already enforces
-    /// (2×512 cascades, 120 m shadows, 16-sample SSAO).
+    /// screen-space effects for frame time; Xbox mirrors the Series S deferred budget the renderer enforces
+    /// (2-cascade CSM clamp ≤512, 120 m shadows, 16-sample SSAO, 1080p internal + FSR1).
     /// </summary>
     public static ProjectQualitySettings CreatePlatformDefaults(QualityPlatform platform, ProjectQualitySettings? baseline = null)
     {
@@ -278,13 +278,17 @@ public sealed class ProjectQualitySettings
                 s.ShadowsEnabled = true; s.ShadowResolutionCap = 512; s.MaxCascades = 2; s.ShadowDistance = 120f;
                 s.RenderScale = 1f; s.MsaaSamples = 1;
                 s.MaxTextureSize = 0; s.TextureMipLimit = 0; s.LodBias = 1f;
-                s.MaxLightsPerObject = ForwardLightSelector.MaxPerObject; s.MaxShadowedSpotLights = -1; s.MaxShadowedPointLights = -1;
+                s.MaxLightsPerObject = ForwardLightSelector.MaxPerObject; s.MaxShadowedSpotLights = 1; s.MaxShadowedPointLights = 0;
                 s.Ssao = SsaoQuality.Medium; s.AllowSsr = true; s.AllowBloom = true;
                 s.AllowVolumetricFog = true; s.VolumetricFogMaxSteps = 0; s.AllowTaa = true; s.AllowPostProcessing = true;
+                s.AllowMotionBlur = true; s.AllowSunShafts = true;
                 s.MaxVisibleLights = 256; s.MaxLightsPerCluster = 24;
                 s.VolumetricFogLocalLights = Math.Min(s.VolumetricFogLocalLights, 4);
-                // Xbox renders forward, so the new TAA only reaches it through the forward path.
-                if (s.TemporalAA == TaaMode.MotionVectors) { s.TaaForwardPath = true; s.Upscaler = UpscaleFilter.Fsr1; }
+                s.TaaOnPlanets = true;
+                s.TaaForwardPath = true;
+                s.MotionVectorOverlays = true;
+                s.Upscaler = UpscaleFilter.Fsr1;
+                s.DynamicResolution = true;
                 break;
         }
         s.RefreshLevelFromValues();

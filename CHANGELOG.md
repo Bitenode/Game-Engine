@@ -215,7 +215,7 @@ The engine is distributed as source. The editor builds games by running `dotnet 
 - Particles drew over geometry in front of them.
 
 ### Known limitations
-- SSAO, SSR, and TAA are desktop only; Xbox UWP uses two shadow cascades.
+- Xbox UWP uses two shadow cascades and a conservative local-shadow atlas; SSAO, SSR, and TAA run on the shared deferred path when the volume and quality tier allow them.
 - Android and Xbox targets need extra workloads and SDKs (see the README).
 - The editor runs on Windows; macOS and Linux are player targets.
 - Code formatting is not yet uniform; the CI formatting check reports but does not fail.

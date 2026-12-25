@@ -22,6 +22,7 @@ uniform float uFogMaxDistance;
 uniform vec3  uFogColor;
 uniform int   uFogSteps;
 uniform float uTime;
+uniform vec2  uJitterOffset;   // 0 when TAA is on so history can accumulate the ray-start dither
 
 // Shadow maps for light occlusion during ray march: up to 4 CSM cascades (or one plain map).
 // Each sample uses the first cascade whose light frustum contains it.
@@ -156,7 +157,7 @@ void main()
     float maxDist = min(length(worldPos - uCamPos), uFogMaxDistance);
     int steps = clamp(uFogSteps, 1, MAX_FOG_STEPS);
     float stepSize = maxDist / float(steps);
-    float jitter = InterleavedGradientNoise(gl_FragCoord.xy + vec2(fract(uTime * 7.0) * 64.0));
+    float jitter = InterleavedGradientNoise(gl_FragCoord.xy + uJitterOffset);
 
     // Phase function for directional light scattering
     float cosAngle = dot(rayDir, -uLightDir);

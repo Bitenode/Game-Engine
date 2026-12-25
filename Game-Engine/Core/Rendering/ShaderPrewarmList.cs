@@ -126,7 +126,8 @@ public static class ShaderPrewarmList
                 list.Add(new(ShaderSources.Paths.PlanetTerrainVert, ShaderSources.Paths.PlanetTerrainFrag, s_planetGBuffer));
         }
 
-        if (q.Upscaler == UpscaleFilter.Fsr1 && (q.RenderScale < 0.999f || q.DynamicResolution))
+        bool xboxInternalScale = ProjectQualitySettings.RuntimePlatform == QualityPlatform.Xbox;
+        if (q.Upscaler == UpscaleFilter.Fsr1 && (q.RenderScale < 0.999f || q.DynamicResolution || xboxInternalScale))
         {
             list.Add(new(fs, ShaderSources.Paths.FsrEasuFrag));
             list.Add(new(fs, ShaderSources.Paths.FsrRcasFrag));

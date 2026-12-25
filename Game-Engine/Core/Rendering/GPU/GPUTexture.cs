@@ -20,6 +20,8 @@ public sealed class GPUTexture : IDisposable
     public int Height { get; private set; }
     public int Layers { get; private set; } = 1;
     public TextureTarget Target { get; private set; } = TextureTarget.Texture2D;
+    /// <summary>Short format name of the last allocate (RGBA8, RGBA16F, RG16F, …) for Xbox probes.</summary>
+    public string FormatLabel { get; private set; } = "unknown";
 
     /// <summary>Import settings this texture was uploaded with; null means engine defaults.</summary>
     public TextureImportSettings? ImportSettings { get; private set; }
@@ -438,6 +440,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        FormatLabel = "RGBA8";
         TrackMemory(4, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
@@ -466,6 +469,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        FormatLabel = "RGBA16F";
         TrackMemory(8, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
@@ -495,6 +499,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        FormatLabel = "RGBA16F";
         TrackMemory(8, mipmapped: false);
 
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
@@ -719,6 +724,7 @@ public sealed class GPUTexture : IDisposable
     {
         Width = width;
         Height = height;
+        FormatLabel = FormatLabelFor(internalFormat);
         mipLevels = Math.Max(1, mipLevels);
         TrackMemory(bytesPerPixel, mipmapped: mipLevels > 1);
         _gl.BindTexture(TextureTarget.Texture2D, Handle);
@@ -1099,4 +1105,15 @@ public sealed class GPUTexture : IDisposable
     /// <summary>Report this texture's estimated size (current Width/Height) to <see cref="GpuMemoryStats"/>.</summary>
     void TrackMemory(int bytesPerPixel, bool mipmapped, int layers = 1) =>
         GpuMemoryStats.SetTexture(this, GpuMemoryStats.EstimateTextureBytes(Width, Height, bytesPerPixel, mipmapped, layers));
+
+    static string FormatLabelFor(InternalFormat format) => format switch
+    {
+        InternalFormat.Rgba8 => "RGBA8",
+        InternalFormat.Rgba16f => "RGBA16F",
+        InternalFormat.RG16f => "RG16F",
+        InternalFormat.R32f => "R32F",
+        InternalFormat.R16f => "R16F",
+        InternalFormat.Rgba32f => "RGBA32F",
+        _ => format.ToString(),
+    };
 }

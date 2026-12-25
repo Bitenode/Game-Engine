@@ -209,6 +209,13 @@ public sealed class QualityTierTests : IDisposable
         Assert.Equal(2, xbox.MaxCascades);
         Assert.Equal(120f, xbox.ShadowDistance);
         Assert.Equal(SsaoQuality.Medium, xbox.Ssao);
+        Assert.Equal(1, xbox.MaxShadowedSpotLights);
+        Assert.Equal(0, xbox.MaxShadowedPointLights);
+        Assert.True(xbox.AllowSsr && xbox.AllowTaa && xbox.AllowVolumetricFog);
+        Assert.True(xbox.TaaOnPlanets && xbox.TaaForwardPath && xbox.MotionVectorOverlays);
+        Assert.Equal(UpscaleFilter.Fsr1, xbox.Upscaler);
+        Assert.True(xbox.DynamicResolution);
+        Assert.Equal(1f, xbox.RenderScale, 3);
 
         // Presets still apply to the preset fields only.
         Assert.True(baseline.MatchesPreset(QualityLevel.High));

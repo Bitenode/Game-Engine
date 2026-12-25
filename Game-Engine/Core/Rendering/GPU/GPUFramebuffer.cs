@@ -28,6 +28,9 @@ public sealed class GPUFramebuffer : IDisposable
     /// <summary>Last <see cref="SetupGBuffer"/> finished with <c>GL_FRAMEBUFFER_COMPLETE</c>.</summary>
     public bool GBufferComplete { get; private set; } = true;
 
+    /// <summary>Last depth-only setup finished complete (local shadow atlas / CSM).</summary>
+    public bool DepthComplete { get; private set; }
+
     public GPUFramebuffer(GL gl)
     {
         _gl = gl;
@@ -42,6 +45,7 @@ public sealed class GPUFramebuffer : IDisposable
     {
         Width = width;
         Height = height;
+        DepthComplete = false;
 
         // Create depth texture
         DepthTexture?.Dispose();
@@ -64,7 +68,8 @@ public sealed class GPUFramebuffer : IDisposable
         try { _gl.ReadBuffer(ReadBufferMode.None); } catch { /* GLES may not support this */ }
 
         var status = _gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
-        if (status != GLEnum.FramebufferComplete)
+        DepthComplete = status == GLEnum.FramebufferComplete;
+        if (!DepthComplete)
             System.Diagnostics.Debug.WriteLine($"[GPUFramebuffer] Depth FBO incomplete: {status}");
 
         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
@@ -212,6 +217,13 @@ public sealed class GPUFramebuffer : IDisposable
 
         while (_gl.GetError() != GLEnum.NoError) { }
 
+        // Bind before deleting attachments. GLES only auto-detaches a texture from the
+        // *currently bound* FBO; deleting RT3 while another framebuffer is current leaves a
+        // dangling COLOR_ATTACHMENT3. The next completeness check then fails even for RGBA8
+        // MRT, deferred is skipped every frame, and DRS realloc never recovers.
+        _gl.BindFramebuffer(FramebufferTarget.Framebuffer, Handle);
+        DetachGBufferAttachments();
+
         // Dispose old textures
         if (ColorTextures != null)
             foreach (var t in ColorTextures) t?.Dispose();
@@ -240,6 +252,10 @@ public sealed class GPUFramebuffer : IDisposable
         DepthTexture.CreateDepthStencil24(width, height);
 
         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, Handle);
+        // Drop RT3 from the previous allocate so a 3-target completeness check cannot see a stale velocity image.
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+            FramebufferAttachment.ColorAttachment3,
+            TextureTarget.Texture2D, 0, 0);
 
         _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
             FramebufferAttachment.ColorAttachment0,
@@ -315,6 +331,10 @@ public sealed class GPUFramebuffer : IDisposable
         {
             GBufferComplete = true;
             if (withVelocity) AttachVelocity(width, height);
+            string rt1 = ColorTextures[1].FormatLabel;
+            string rt2 = ColorTextures[2].FormatLabel;
+            string vel = VelocityTexture != null ? VelocityTexture.FormatLabel : "none";
+            Log.Info($"[GPUFramebuffer] G-Buffer {width}x{height} RT0=RGBA8 RT1={rt1} RT2={rt2} velocity={vel}");
         }
     }
 
@@ -350,7 +370,28 @@ public sealed class GPUFramebuffer : IDisposable
             while (_gl.GetError() != GLEnum.NoError) { }
         }
         Log.Warning("[GPUFramebuffer] G-Buffer velocity target unavailable; TAA uses depth reprojection only");
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment3,
+            TextureTarget.Texture2D, 0, 0);
         ApplyDrawBuffers();
+    }
+
+    /// <summary>
+    /// Unbind every G-buffer attachment. Call with this FBO bound, before deleting the textures.
+    /// </summary>
+    void DetachGBufferAttachments()
+    {
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+            FramebufferAttachment.ColorAttachment0, TextureTarget.Texture2D, 0, 0);
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+            FramebufferAttachment.ColorAttachment1, TextureTarget.Texture2D, 0, 0);
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+            FramebufferAttachment.ColorAttachment2, TextureTarget.Texture2D, 0, 0);
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+            FramebufferAttachment.ColorAttachment3, TextureTarget.Texture2D, 0, 0);
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+            FramebufferAttachment.DepthStencilAttachment, TextureTarget.Texture2D, 0, 0);
+        _gl.FramebufferTexture2D(FramebufferTarget.Framebuffer,
+            FramebufferAttachment.DepthAttachment, TextureTarget.Texture2D, 0, 0);
     }
 
     unsafe void ApplyDrawBuffersWith(GPUTexture? velocity)

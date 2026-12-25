@@ -66,6 +66,23 @@ public sealed class TerrainRenderPathTests : IDisposable
         Assert.False(TerrainRenderPaths.DrawsDeferred(TerrainRenderPath.Auto, deferredAvailable: false));
     }
 
+    [Fact]
+    public void PlanetDrawsDeferred_DesktopAutoFollowsColorSpace_ForwardStaysForward()
+    {
+        var q = ProjectQualitySettings.CreatePreset(QualityLevel.Medium);
+        q.ColorSpace = RenderColorSpace.Gamma;
+        ProjectQualitySettings.SetCurrent(q);
+        Assert.False(TerrainRenderPaths.PlanetDrawsDeferred(TerrainRenderPath.Auto, deferredAvailable: true));
+        Assert.False(TerrainRenderPaths.PlanetDrawsDeferred(TerrainRenderPath.Forward, deferredAvailable: true));
+        Assert.True(TerrainRenderPaths.PlanetDrawsDeferred(TerrainRenderPath.Deferred, deferredAvailable: true));
+
+        q = ProjectQualitySettings.CreatePreset(QualityLevel.Medium);
+        q.ColorSpace = RenderColorSpace.Linear;
+        ProjectQualitySettings.SetCurrent(q);
+        Assert.True(TerrainRenderPaths.PlanetDrawsDeferred(TerrainRenderPath.Auto, deferredAvailable: true));
+        Assert.False(TerrainRenderPaths.PlanetDrawsDeferred(TerrainRenderPath.Auto, deferredAvailable: false));
+    }
+
     // ── Defaults and persistence ──
 
     [Fact]

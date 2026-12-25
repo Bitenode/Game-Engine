@@ -471,6 +471,11 @@ namespace Game_Engine.Views
             W = ProjectQualitySettings.ScaledDimension(outW, qualityScale);
             H = ProjectQualitySettings.ScaledDimension(outH, qualityScale);
             bool renderScaled = W != outW || H != outH;
+            if (res.SceneW > 0 && (res.SceneW != W || res.SceneH != H))
+            {
+                _taaResetHistory = true;
+                GameRenderPipeline.InvalidateTemporalHistories(res);
+            }
 
             // --- SCENE SETUP ---
             var sky = _sky;
@@ -775,8 +780,9 @@ namespace Game_Engine.Views
             // then runs SSR / Volumetric Fog / TAA / DepthOfField / PostProcess cleanly).
             bool onPlanet = PlanetTerrain.ActivePlanets.Count > 0;
             bool useDeferred = GameRenderPipeline.UseDeferred(res);
-            bool useTaa = GameRenderPipeline.TemporalAAActive(postSettings, useDeferred, onPlanet)
-                && (useDeferred || res.PostProcess != null);
+            bool deferredForTaa = useDeferred && (res.GBufferFbo == null || res.GBufferFbo.GBufferComplete);
+            bool useTaa = GameRenderPipeline.TemporalAAActive(postSettings, deferredForTaa, onPlanet)
+                && (deferredForTaa || res.PostProcess != null);
             if (cam != null && cam.InvalidateTemporalHistory)
             {
                 _taaResetHistory = true;

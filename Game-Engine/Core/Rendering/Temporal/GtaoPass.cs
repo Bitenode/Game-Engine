@@ -80,6 +80,8 @@ public sealed class GtaoPass : IDisposable
             return null;
 
         int w = Math.Max(1, W / 2), h = Math.Max(1, H / 2);
+        if (_raw.Width != w || _raw.Height != h)
+            InvalidateHistory();
         if (!_raw.EnsureRgba8(w, h) || !_blur.EnsureRgba8(w, h)) return null;
 
         float radius = post != null ? Math.Clamp(post.SSAORadius, 0.05f, 3f) : 0.5f;
