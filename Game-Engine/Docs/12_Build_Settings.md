@@ -57,7 +57,7 @@ XSAPI / xbox-live-api is a **GDK native dependency**, never copied into `Assets.
 
 ### Xbox / Visual Studio packaging (UWP Dev Mode)
 
-Desktop Bridge / FullTrust Avalonia MSIX packages **do not run on Xbox** (console shows “we don’t support …”). The **Xbox** platform now stages a real UWP app.
+Desktop Bridge / FullTrust Avalonia MSIX packages **do not run on Xbox** (console shows “we don’t support …”). The **Xbox** platform stages a real UWP package. Build Settings **Package type** chooses **App** (default, same as earlier builds) or **Game**.
 
 | Output under `Builds/Xbox/` | Contents |
 |-----------------------------|----------|
@@ -71,17 +71,26 @@ Desktop Bridge / FullTrust Avalonia MSIX packages **do not run on Xbox** (consol
 2. Copy `Engine.Player.XboxUwp` into `VisualStudio/`, write identity into `Package.appxmanifest` (**no** `runFullTrust`, EntryPoint = `Engine.Player.XboxUwp.App`).
 3. MSBuild **x64** produces a signed `.msix` for sideload/deploy.
 
-**Deploy to console:** Open in Visual Studio → platform **x64** → Target device **Remote Machine** → Authentication **Universal** → sign in a user on the Xbox → Deploy / F5.
+**Deploy to console:** Open in Visual Studio → platform **x64** → Target device **Remote Machine** → Authentication **Universal** → sign in a user on the Xbox → Deploy / F5. The staged solution marks the UWP project for Deploy. If Visual Studio still says the project needs to be deployed, open **Build → Configuration Manager** and check **Deploy** for **x64**.
 
-**App type (App vs Game) — not a packaging bug:** `XboxVisualStudioPackager` writes a normal UWP `Package.appxmanifest` (`EntryPoint = Engine.Player.XboxUwp.App`, no `runFullTrust`). `Application Id="App"` is the UWP app id string only. Dev Mode **defaults new packages to App**. There is no Category / SCID / `MicrosoftGame.config` knob on this UWP path that flips Dev Home “App type” (those belong to Store / **Xbox GDK**). Set **Game** after deploy:
+**Package type (App vs Game):** Build Settings → **Xbox** → **Package type**. The choice is saved as `xboxPackageKind` in `ProjectSettings/build.json` (default **App**). `XboxVisualStudioPackager` writes a UWP `Package.appxmanifest` (`EntryPoint = Engine.Player.XboxUwp.App`, no `runFullTrust`). `Application Id="App"` is the UWP app id string on both package types. **Xbox GDK** stays a `MicrosoftGame.config` game host; this App / Game switch is for the UWP **Xbox** platform.
+
+| Package type | Manifest |
+|--------------|----------|
+| **App** (default) | UWP capabilities: `internetClient`, `userAccountInformation`. |
+| **Game** | Same identity, entry point, and capabilities. The game resource budget comes from Dev Home **App type → Game**. `MicrosoftGame.config` / SCID are not written on this path. |
+
+After a **Game** deploy, confirm Dev Home **App type** if a clean install still lists **App**:
 
 1. Dev Home → **My games & apps** → highlight package → **View** → **View details** → **App type** → **Game**.
 2. (Recommended once) Device Portal → Settings → **Treat UWP apps as games by default**, reboot, then redeploy so new installs start as Game.
-3. **Redeploy:** same-identity incremental Deploy usually keeps Game; remove+reinstall / identity change / always-reinstall can reset to **App** — re-check View details. Do not add deprecated `expandedResources` to the manifest.
+3. **Redeploy:** same-identity incremental Deploy usually keeps Game; remove+reinstall / identity change / always-reinstall can reset App type — re-check View details.
+
+Do not add `expandedResources`. It is deprecated, and Xbox Store certification rejects it. Dev Mode App type is set in Dev Home. This Xbox path is a Dev Mode UWP title, not a Store / GDKX package.
 
 Full click path + log grab: [`Engine.Player.XboxUwp/README.md`](../../Engine.Player.XboxUwp/README.md).
 
-**3D on console:** the host creates an ANGLE ES 3 context on a `SwapChainPanel`. Ship **release** ANGLE (`libEGL.dll` / `libGLESv2.dll` from `vcpkg install angle:x64-uwp-rel` with a release overlay triplet—see the Xbox UWP README) plus release `z.dll` and the MSVC UWP CRT DLLs in `native/x64`. With App type **Game** you get full GPU / ~5 GB. The first screen prints `GL_VERSION` and `GL_RENDERER`. 3D play continues only when that string is OpenGL ES 3.0 on a hardware Direct3D11 renderer.
+**3D on console:** the host creates an ANGLE ES 3 context on a `SwapChainPanel`. Ship **release** ANGLE (`libEGL.dll` / `libGLESv2.dll` from `vcpkg install angle:x64-uwp-rel` with a release overlay triplet—see the Xbox UWP README) plus release `z.dll` and the MSVC UWP CRT DLLs in `native/x64`. Dev Home App type **Game** gets full GPU / ~5 GB. The first screen prints `GL_VERSION` and `GL_RENDERER`. 3D play continues only when that string is OpenGL ES 3.0 on a hardware Direct3D11 renderer.
 
 Assets are staged loose under `Data/Assets` (not a zip) by `Core/Editor/XboxContentStager.cs`. Build-time `.dds` sidecars are BC1/BC3 only and are made for material textures. Audio is WAV/MP3 via AudioGraph. Pads use `Windows.Gaming.Input`. Ogg is decoded with NVorbis to a temporary WAV before AudioGraph plays it.
 
@@ -102,7 +111,7 @@ Template: [`Engine.Player.Gdk/`](../../Engine.Player.Gdk/README.md). Editor stag
 
 **Prerequisites:** [Microsoft GDK](https://aka.ms/gdk) (`winget install Microsoft.Gaming.GDK`; `GameDK` / `GameDKCoreLatest`), Visual Studio C++ **x64** (Scarlett console still needs GDKX under a partner account), Partner Center **SCID**, **Title Id**, and **Sandbox**.
 
-Build Settings → **Xbox** or **Xbox GDK** shows an **Xbox Game Config** panel (`MicrosoftGame.config` fields: Identity Name, Display Name, Publisher Display, Description, Title Id, Store Id, MSA App Id, Device Family, logos). **Xbox GDK** also shows SCID / Sandbox. Empty SCID or Title Id fails a GDK build. Missing GDK fails with an install message (no fallback that packs XSAPI into assets). Output goes to `Builds/XboxGdk/`. Package with GDK **MakePkg** / **wdapp**, not MakeAppx.
+Build Settings → **Xbox** or **Xbox GDK** shows an **Xbox Game Config** panel (`MicrosoftGame.config` fields: Identity Name, Display Name, Publisher Display, Description, Title Id, Store Id, MSA App Id, Device Family, logos). **Xbox** also shows **Package type** (App / Game) and **Remote Machine**. **Xbox GDK** also shows SCID / Sandbox. Empty SCID or Title Id fails a GDK build. Missing GDK fails with an install message (no fallback that packs XSAPI into assets). Output goes to `Builds/XboxGdk/`. Package with GDK **MakePkg** / **wdapp**, not MakeAppx.
 
 Retail certification still needs ID@Xbox (or managed partner) credentials; the repo scaffolds and compiles the host when the GDK is installed.
 

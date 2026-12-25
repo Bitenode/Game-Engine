@@ -65,7 +65,7 @@ namespace Game_Engine.Views
             ToolTip.SetTip(PlatformBox,
                 "Desktop: publish Engine.Player to the output folder below. " +
                 "Android: zips game Data as Data.zip in APK assets (first-launch extract). " +
-                "Xbox: UWP Dev Mode host (launches on console — not FullTrust Avalonia). " +
+                "Xbox: UWP Dev Mode host (launches on console — not FullTrust Avalonia). Package type App or Game. " +
                 "Xbox GDK: native PC host with XAudio2 / GameInput / XSAPI. See Docs/12_Build_Settings.md.");
 
             ProjectRenderingSettings.Load(ProjectService.Current);
@@ -343,6 +343,11 @@ namespace Game_Engine.Views
                     SelectComboBoxItem(GcDeviceFamilyBox, deviceFamily.GetString() ?? "PC");
                 if (root.TryGetProperty("gcRemoteMachine", out var remoteMachine))
                     GcRemoteMachineBox.Text = remoteMachine.GetString() ?? "";
+                if (root.TryGetProperty("xboxPackageKind", out var xboxKind))
+                    SelectComboBoxItem(XboxPackageKindBox, XboxVisualStudioPackager.PackageKindName(
+                        XboxVisualStudioPackager.ParsePackageKind(xboxKind.GetString())));
+                else
+                    SelectComboBoxItem(XboxPackageKindBox, "App");
 
                 // ── Scenes ──
                 if (root.TryGetProperty("scenes", out var scenes) && scenes.ValueKind == JsonValueKind.Array)
@@ -416,6 +421,7 @@ namespace Game_Engine.Views
                     gcLogo44           = info.GcLogo44,
                     gcDeviceFamily     = info.GcDeviceFamily,
                     gcRemoteMachine    = info.GcRemoteMachine,
+                    xboxPackageKind    = info.XboxPackageKind,
                     dedicatedServer    = info.DedicatedServer,
                     icon               = info.IconPath,
                     cookAssets         = info.CookAssets,
@@ -754,6 +760,9 @@ namespace Game_Engine.Views
                     GcLogo44           = GcLogo44Box.Text ?? "",
                     GcDeviceFamily     = (GcDeviceFamilyBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "PC",
                     GcRemoteMachine    = GcRemoteMachineBox.Text ?? "",
+                    XboxPackageKind    = XboxVisualStudioPackager.PackageKindName(
+                        XboxVisualStudioPackager.ParsePackageKind(
+                            (XboxPackageKindBox.SelectedItem as ComboBoxItem)?.Content?.ToString())),
                     IconPath           = IconPathBox.Text ?? "",
                     SignCertificate    = SignCertBox.Text ?? "",
                     CookAssets         = CookAssetsCheck.IsChecked == true,
@@ -980,6 +989,7 @@ namespace Game_Engine.Views
             public string GdkScid, GdkTitleId, GdkSandbox;
             public string GcIdentityName, GcDisplayName, GcPublisherDisplay, GcDescription;
             public string GcStoreId, GcMsaAppId, GcLogo150, GcLogo44, GcDeviceFamily, GcRemoteMachine;
+            public string XboxPackageKind;
         }
 
         /// <summary>Returns true if <paramref name="path"/> is a sideloadable Windows app package (.msix, .msixbundle, or .appx).</summary>
@@ -1568,7 +1578,8 @@ namespace Game_Engine.Views
                 Description: info.GcDescription,
                 RemoteMachine: info.GcRemoteMachine,
                 Configuration: info.Configuration,
-                Progress: progress));
+                Progress: progress,
+                PackageKind: info.XboxPackageKind));
 
             Report(progress, 98, "Xbox UWP package ready for Remote Machine deploy...");
             return result.SolutionPath;
@@ -1814,6 +1825,10 @@ namespace Game_Engine.Views
                     fullscreen = info.Fullscreen
                 },
                 compression = info.Compression,
+                xboxPackageKind = string.Equals(info.Platform, "Xbox", StringComparison.OrdinalIgnoreCase)
+                    ? XboxVisualStudioPackager.PackageKindName(
+                        XboxVisualStudioPackager.ParsePackageKind(info.XboxPackageKind))
+                    : null,
                 builtUtc    = DateTime.UtcNow,
                 // Written last: the player refuses to load GameScripts.dll / Assets.dll that do not match.
                 hashes      = BuildContentStager.ComputeHashes(dataDir)

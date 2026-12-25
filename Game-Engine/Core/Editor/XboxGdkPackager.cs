@@ -231,7 +231,6 @@ $@"<?xml version=""1.0"" encoding=""utf-8""?>
         }
         var s = sb.ToString().Trim('.');
         if (string.IsNullOrEmpty(s)) return "GameEngine.Title";
-        if (!char.IsLetter(s[0])) s = "G." + s;
         return s;
     }
 

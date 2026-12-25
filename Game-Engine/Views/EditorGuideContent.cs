@@ -44,7 +44,7 @@ static class EditorGuideContent
             ],
             "Project → Reveal in Explorer opens the project folder; use it when bulk-copying audio, models or textures from outside, then press Refresh in the Project panel.",
             [
-                "There is no \"Save Scene As\" menu item — Ctrl+S only asks for a path when the scene has none. For a variant, use the Project panel: Duplicate the .scene file, then open the copy.",
+                "Project → Save Scene and Ctrl+S write the current scene. They ask for a path only when the scene has never been saved. Project → Save Scene As… and Ctrl+Shift+S always ask for a new path.",
                 "Closing the editor with a dirty scene prompts Save / Don't Save / Cancel; force-killing the process loses unsaved work.",
                 "Editor compiles go to Builds/EditorScripts/EditorScripts_*.dll. Player builds compile your scripts separately into Data/GameScripts.dll — rebuild the player after script changes.",
             ],
@@ -378,7 +378,7 @@ static class EditorGuideContent
         new(false, "Build & ship",
             "Project → Build Settings… (or the top-bar Build button) builds a standalone player: your scripts (Data/GameScripts.dll), the scenes in the list, the assets they need (loose files in Data/Assets on Windows/macOS/Linux; Data/Assets.dll on Android and Xbox GDK) and selected project settings.",
             [
-                "Target: Platform (Windows, Xbox, Xbox GDK, Linux, macOS, Android), Architecture x64 / ARM64, Configuration Debug / Release.",
+                "Target: Platform (Windows, Xbox, Xbox GDK, Linux, macOS, Android), Architecture x64 / ARM64, Configuration Debug / Release. Xbox also has Package type App or Game.",
                 "Scenes In Build: + Add Scene, Remove, ▲ ▼ to reorder. The first scene loads on startup.",
                 "Player Settings: Product Name, Company, Version, \"Deferred shading in Game View (play mode)\", \"Dedicated Server / Headless\" (writes RunDedicatedServer.bat/.sh that start Engine.Player --dedicated).",
                 "Resolution: Width, Height, Launch fullscreen. Output: Output Folder, Compression None / LZ4 / LZMA (Assets.dll packing on Android and Xbox GDK; desktop builds copy loose files and skip unchanged ones on rebuild).",
@@ -392,7 +392,7 @@ static class EditorGuideContent
                 "Pick Platform and Configuration (Release for players, Debug for investigating crashes).",
                 "Click Build and watch the progress steps (compile scripts → publish player → pack assets → copy scenes and settings → manifest).",
                 "Run the player from the output folder; keep the Data/ folder next to the executable.",
-                "Xbox UWP: Open in Visual Studio and deploy to your dev kit (Remote Machine). Xbox GDK needs the Microsoft GDK and the Xbox Game Config IDs.",
+                "Xbox UWP: set Package type to App or Game, then Open in Visual Studio and deploy to your dev kit (Remote Machine). A Game build still needs Dev Home App type set to Game. Do not add expandedResources. Xbox GDK needs the Microsoft GDK and the Xbox Game Config IDs.",
                 "Dedicated server: tick Dedicated Server / Headless, build, then run RunDedicatedServer.bat (see Networking).",
             ],
             "If a script loads a file by a computed path, the collector may miss it — write the path as a literal string somewhere in a player script or reference it from a scene.",

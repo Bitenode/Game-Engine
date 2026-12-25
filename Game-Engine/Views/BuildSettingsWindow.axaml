@@ -251,10 +251,17 @@
 
             <StackPanel x:Name="XboxUwpDeployFields" Spacing="2" IsVisible="False" Margin="0,8,0,0">
               <TextBlock Classes="section-header" Text="Xbox Dev Mode deploy"/>
-              <TextBlock Text="IP from Dev Home. Written into the UWP launch profile (Remote Machine)."
+              <TextBlock Text="Package type is saved with the build. Dev Mode App type is set in Dev Home, not in the manifest. IP from Dev Home is written into the UWP launch profile (Remote Machine)."
                          FontSize="11"
                          Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                          Margin="0,0,0,6" TextWrapping="Wrap"/>
+              <StackPanel Classes="form-row">
+                <TextBlock Classes="label" Text="Package type"/>
+                <ComboBox x:Name="XboxPackageKindBox" Width="160" SelectedIndex="0">
+                  <ComboBoxItem Content="App"/>
+                  <ComboBoxItem Content="Game"/>
+                </ComboBox>
+              </StackPanel>
               <StackPanel Classes="form-row">
                 <TextBlock Classes="label" Text="Remote Machine"/>
                 <TextBox x:Name="GcRemoteMachineBox" Width="200" PlaceholderText="192.168.1.5"/>

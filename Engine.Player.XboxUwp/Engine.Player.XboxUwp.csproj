@@ -6,6 +6,7 @@
     <!-- Overridden when Build Settings stages this project away from the repo. -->
     <GameEngineCoreDir Condition="'$(GameEngineCoreDir)'==''">$(MSBuildThisFileDirectory)..\Game-Engine\Core\</GameEngineCoreDir>
     <GameEngineStdUiDir Condition="'$(GameEngineStdUiDir)'==''">$(MSBuildThisFileDirectory)..\Game-Engine\Standard Assets\Code Examples\UI\</GameEngineStdUiDir>
+    <ProjectGuid>{B2C3D4E5-F6A7-8901-BCDE-F12345678901}</ProjectGuid>
     <RootNamespace>Engine.Player.XboxUwp</RootNamespace>
     <AssemblyName>Engine.Player.XboxUwp</AssemblyName>
     <Nullable>disable</Nullable>

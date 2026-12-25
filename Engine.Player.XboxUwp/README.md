@@ -4,19 +4,24 @@ This is the **Xbox Dev Mode** player: a UWP app that draws through **ANGLE** (Op
 
 ## Getting builds onto the console
 
-1. In the editor: **Build Settings → Xbox → Build** (or Build & Run). That stages `Builds/Xbox/VisualStudio/` with your `Data/`, scenes, and this project.
+1. In the editor: **Build Settings → Xbox**. Set **Package type** to **App** or **Game** (default App), then **Build** (or Build & Run). That stages `Builds/Xbox/VisualStudio/` with your `Data/`, scenes, and this project.
 2. Open the generated `.sln` in Visual Studio 2022, pick **x64**, set the launch profile to **Remote Machine** (your Dev Home IP), sign in a user on the Xbox, then **Deploy** or F5.
-3. Set **App type → Game** (see below). Then launch once and grab `LocalState\player.log` if you need a settled run log.
+3. For a **Game** package, confirm **App type → Game** if Dev Home still lists App after a clean install (see below). Then launch once and grab `LocalState\player.log` if you need a settled run log.
 
 On first boot the title prints `GL_VERSION` and `GL_RENDERER`. You need **OpenGL ES 3** on a real **Direct3D11** device—not WARP, not ES 2. If that check fails, 3D stops there on purpose.
 
 Retail Xbox still needs ID@Xbox and GDKX. This tree is a **Dev Mode UWP** title, not a GDK package.
 
-### Why Dev Home always shows “App” (and how to fix it)
+### App vs Game packages
 
-**The UWP packager does not force App.** `Package.appxmanifest` has no Dev Home “App type” field. `Application Id="App"` is only the UWP application id string. Category / SCID / `MicrosoftGame.config` apply to Store / **GDK**, not this Dev Mode UWP host. Xbox Dev Mode **defaults new UWP packages to App** (~3 GB, shared GPU). Planet titles need **Game** (~5 GB, full GPU).
+Build Settings → **Xbox** → **Package type** chooses the UWP package:
 
-**Set it once per install (exact clicks):**
+- **App** (default) writes the previous App manifest (`internetClient`, `userAccountInformation`).
+- **Game** writes the same UWP identity and `Application Id="App"` entry point. The game resource budget (~5 GB, full GPU) comes from Dev Home **App type → Game**. Planet titles should build as **Game** and set that App type.
+
+`Application Id="App"` is only the UWP application id string. Category / SCID / `MicrosoftGame.config` apply to Store / **GDK**, not this Dev Mode UWP host. Do not add `expandedResources`: it is deprecated and Store certification rejects it on Xbox.
+
+**If Dev Home still shows App after a Game deploy:**
 
 1. Open **Dev Home** on the console.
 2. Under **My games & apps**, highlight this package (do not launch yet).
@@ -33,12 +38,10 @@ Retail Xbox still needs ID@Xbox and GDKX. This tree is a **Dev Mode UWP** title,
 
 **Redeploy warning:** An incremental Deploy/F5 that keeps the same package identity often leaves **Game** alone. A **remove + reinstall**, **publisher/identity change**, or Visual Studio **always reinstall app** can register the package as **App** again unless the Device Portal default above is on. After any clean install, re-open **View details** and confirm **Game** before blaming rendering.
 
-Do **not** add the deprecated `expandedResources` capability to the manifest — Store rejects it, and Microsoft expects Dev Home / Device Portal for development Game mode.
-
 ### Redeploy + short settled `player.log`
 
 1. Deploy from VS (**Remote Machine**, **x64**, prefer **Release** for timing).
-2. Confirm **App type = Game**, then launch from Dev Home / F5.
+2. For Game packages, confirm **App type = Game**, then launch from Dev Home / F5.
 3. Wait until gameplay is up and `FrameProfile` lines start (first boot after shader/ANGLE changes can stall tens of seconds while `LocalCache\Shaders` fills).
 4. Download the log:
    - **Xbox:** Device Portal → File explorer → `LocalAppData` → `Packages` → `<package family name>` → `LocalState` → `player.log`
