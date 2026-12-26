@@ -204,7 +204,8 @@ public sealed class QuadNode
             return worldRadius * 0.5f;
 
         float camR = MathF.Sqrt(camLenSq);
-        bool nearCrust = camR < worldRadius * 1.12f;
+        float shellR = worldRadius + PlanetConfig.SurfaceShellMeters(worldRadius);
+        bool nearCrust = camR < shellR;
         if (!nearCrust)
             return MathF.Sqrt(MinSampleDistanceSq(cameraPos, worldRadius));
 
@@ -215,7 +216,7 @@ public sealed class QuadNode
         // the finest chunks formed beside the player instead of under them.
         var (face, u, v) = CameraFaceUv(dir);
         float innerR = worldRadius * 0.08f;
-        float outerR = worldRadius * 1.06f;
+        float outerR = shellR;
         float sampleR = Math.Clamp(camR, innerR, outerR);
 
         if (face == Face)

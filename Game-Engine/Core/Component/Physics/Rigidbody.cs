@@ -1350,13 +1350,7 @@ namespace Game_Engine.Core.Component
                     best = pt;
                     center = pc;
 
-                    float maxAmp = 0f;
-                    var biomes = pt.Config.Biomes;
-                    if (biomes != null)
-                    {
-                        for (int b = 0; b < biomes.Length; b++)
-                            maxAmp = Math.Max(maxAmp, biomes[b].HeightAmplitude);
-                    }
+                    float maxAmp = DensityGenerator.MaxAmplitude(pt.Config);
                     surfaceRadius = (pt.Config.Radius + maxAmp) * pt.GetWorldRadiusScale();
                 }
             }

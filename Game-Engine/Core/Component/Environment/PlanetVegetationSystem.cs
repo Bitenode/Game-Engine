@@ -255,6 +255,18 @@ public sealed class PlanetVegetationSystem : Behavior
     /// <summary>Fixed grid per cube face - vegetation keys ignore LOD splits so plants do not pop when chunks refine.</summary>
     [Persist] public int VegetationCellsPerFaceEdge { get; set; } = 72;
     static int s_vegetationCellsPerFaceEdge = 72;
+
+    int ResolveVegetationCellsPerFaceEdge()
+    {
+        int cells = Math.Clamp(VegetationCellsPerFaceEdge, 8, 128);
+        float radius = _terrain?.Config?.Radius ?? 0f;
+        if (radius > 1500f)
+        {
+            float grow = MathF.Min(radius / 1000f, 3f);
+            cells = Math.Clamp((int)MathF.Round(VegetationCellsPerFaceEdge * grow), 8, 320);
+        }
+        return cells;
+    }
     /// <summary>Despawn farther out than spawn so nearby grass/trees do not flicker at the stream boundary.</summary>
     const float VegetationCullDistanceHysteresis = 1.45f;
 
@@ -602,7 +614,7 @@ public sealed class PlanetVegetationSystem : Behavior
                 };
             }
         }
-        s_vegetationCellsPerFaceEdge = Math.Clamp(VegetationCellsPerFaceEdge, 8, 128);
+        s_vegetationCellsPerFaceEdge = ResolveVegetationCellsPerFaceEdge();
         if (!s_activeSystems.Contains(this))
             s_activeSystems.Add(this);
         EnsureRuntimeRoot();
@@ -8188,7 +8200,7 @@ public sealed class PlanetVegetationSystem : Behavior
         if (_vegProfiles.Count == 0)
             _vegProfiles = VegetationProfileLibrary.LoadAll();
 
-        int cells = Math.Clamp(VegetationCellsPerFaceEdge, 8, 128);
+        int cells = ResolveVegetationCellsPerFaceEdge();
         s_vegetationCellsPerFaceEdge = cells;
         int grassPerCell = Math.Max(6, MaxGrassClumpsPerLeaf);
         int treePerCell = Math.Max(1, MaxTreesPerLeaf / 2);

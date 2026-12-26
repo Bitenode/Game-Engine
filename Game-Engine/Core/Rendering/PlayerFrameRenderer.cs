@@ -150,8 +150,8 @@ namespace Game_Engine.Core.Rendering
 
                 var pp = planet.gameObject.Transform.Position;
                 var center = new SN.Vector3((float)pp.X, (float)pp.Y, (float)pp.Z);
-                float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.Radius;
-                float atmoR = groundR + Math.Max(1f, atmo.AtmosphereHeight);
+                float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.EffectiveWorldRadius;
+                float atmoR = groundR + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
                 if ((camPos - center).LengthSquared() <= atmoR * atmoR)
                 {
                     skyTex = null;

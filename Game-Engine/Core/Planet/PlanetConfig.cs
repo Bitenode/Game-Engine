@@ -15,6 +15,117 @@ public sealed class PlanetConfig
     public float EffectiveWorldRadius => Radius * MathF.Max(0.0001f, WorldRadiusScale);
     public float SeaLevel { get; set; } = 0.35f;
     public int MaxLodDepth { get; set; } = 8;
+
+    /// <summary>Highest quadtree depth a large planet may use so near-camera spacing stays under a meter.</summary>
+    public const int MaxLodDepthCap = 11;
+
+    /// <summary>Reference radius the original play LOD depth and ~1.5 m vertex spacing were tuned for.</summary>
+    public const float ReferenceRadius = 1000f;
+
+    /// <summary>
+    /// Continent and island layout was authored at <see cref="ReferenceRadius"/>.
+    /// Planets larger than that keep the same spherical land layout, so a 10×
+    /// planet grows its continents instead of shattering them into meter-scale islands.
+    /// </summary>
+    public float LayoutNoiseRadius => MathF.Min(MathF.Max(1f, Radius), ReferenceRadius);
+
+    /// <summary>
+    /// Authored mountain heights were hill-sized. Ranges are lifted by this factor
+    /// so peaks read as mountains on the reference planet.
+    /// </summary>
+    public const float MountainHeightBoost = 3.5f;
+
+    /// <summary>
+    /// Meter scale for landforms authored at <see cref="ReferenceRadius"/>.
+    /// A 10× planet grows those heights with its continents.
+    /// </summary>
+    public static float ReliefScale(float radius)
+        => MathF.Max(1f, MathF.Max(1f, radius) / ReferenceRadius);
+
+    /// <summary>Mountain height multiplier, including planet size and the range boost.</summary>
+    public static float MountainReliefScale(float radius)
+        => ReliefScale(radius) * MountainHeightBoost;
+
+    /// <summary>
+    /// Soft ceiling for stacked plate, range, and plateau uplift.
+    /// Planets with authored ranges get headroom for the boosted peaks.
+    /// </summary>
+    public float UpliftCapMeters()
+    {
+        float radius = MathF.Max(1f, Radius);
+        float boost = MountainRanges is { Length: > 0 } ? MountainHeightBoost : 1f;
+        float scale = ReliefScale(radius) * boost;
+        return MathF.Max(95f * scale, radius * 0.115f * boost);
+    }
+
+    /// <summary>
+    /// Highest crust above <see cref="Radius"/>, including boosted mountain ranges.
+    /// Collision, density bounds, and biome altitude use this so peaks are not clipped.
+    /// </summary>
+    public float MaxSurfaceRelief()
+    {
+        float relief = 48f;
+        if (Biomes != null)
+        {
+            foreach (var b in Biomes)
+                relief = MathF.Max(relief, b.HeightAmplitude);
+        }
+
+        if (MountainRanges is { Length: > 0 })
+        {
+            float scale = MountainReliefScale(Radius);
+            foreach (var range in MountainRanges)
+                relief = MathF.Max(relief, range.Height * scale);
+            relief = MathF.Max(relief, UpliftCapMeters());
+        }
+
+        return relief + 28f;
+    }
+
+    /// <summary>
+    /// Conservative shell above the reference radius that still covers boosted peaks.
+    /// Used where only the world radius is known, such as LOD ranking.
+    /// </summary>
+    public static float SurfaceShellMeters(float worldRadius)
+    {
+        float radius = MathF.Max(1f, worldRadius);
+        float scale = MountainReliefScale(radius);
+        return MathF.Max(140f * scale, radius * 0.115f * MountainHeightBoost) + 36f;
+    }
+
+    /// <summary>
+    /// Whole-planet editor cover. Radius 1000 stays at depth 2. Larger planets
+    /// split further so tall ranges are not coarse radial walls.
+    /// </summary>
+    public static int EditorCoverDepth(float worldRadius, int chunkSize)
+    {
+        float radius = MathF.Max(1f, worldRadius);
+        if (radius <= ReferenceRadius * 1.5f)
+            return 2;
+
+        int chunk = Math.Max(1, chunkSize);
+        float faceArc = MathF.PI * 0.5f * radius;
+        int depth = 2;
+        const float overviewSpacing = 36f;
+        while (depth < 4)
+        {
+            float spacing = faceArc / ((1 << depth) * chunk);
+            if (spacing <= overviewSpacing)
+                break;
+            depth++;
+        }
+        return depth;
+    }
+
+    /// <summary>
+    /// Atmosphere thickness that still clears the highest crust, so a peak stays
+    /// inside the planet sky instead of punching into the space skybox.
+    /// </summary>
+    public float SkyShellHeight(float authoredAtmosphereHeight)
+        => MathF.Max(1f, authoredAtmosphereHeight) + MaxSurfaceRelief();
+
+    /// <summary>Target crust vertex spacing in meters near the camera.</summary>
+    public const float TargetVertexSpacingMeters = 0.85f;
     public int ChunkSize { get; set; } = 32;
     public float LodDistanceMultiplier { get; set; } = 5.0f;
     /// <summary>
@@ -45,8 +156,48 @@ public sealed class PlanetConfig
     /// <summary>Leaf count when every face is split to the same depth. Depth 0 is the 6 face roots.</summary>
     public static int LeafCountAtUniformDepth(int depth)
     {
-        depth = Math.Clamp(depth, 0, 8);
+        depth = Math.Clamp(depth, 0, MaxLodDepthCap);
         return 6 * (1 << (depth * 2));
+    }
+
+    /// <summary>
+    /// LOD depth that keeps crust vertex spacing near <see cref="TargetVertexSpacingMeters"/>
+    /// as radius grows. Radius 1000 and chunk 32 resolve to depth 6.
+    /// </summary>
+    public static int LodDepthForWorldRadius(float worldRadius, int chunkSize)
+    {
+        float radius = MathF.Max(1f, worldRadius);
+        int chunk = Math.Max(1, chunkSize);
+        float faceArc = MathF.PI * 0.5f * radius;
+        int depth = 4;
+        while (depth < MaxLodDepthCap)
+        {
+            float spacing = faceArc / ((1 << depth) * chunk);
+            if (spacing <= TargetVertexSpacingMeters)
+                break;
+            depth++;
+        }
+        return Math.Clamp(depth, 4, MaxLodDepthCap);
+    }
+
+    /// <summary>
+    /// Play leaf cap. Radius 1000 keeps 96 desktop leaves so the finer mesh still
+    /// covers the ground around the camera. Xbox stays in the 64–88 range.
+    /// Larger planets get extra leaves so the farther horizon can stay refined.
+    /// </summary>
+    public static int PlaySurfaceLeafCap(float worldRadius, int authored, bool xbox)
+    {
+        float radius = MathF.Max(1f, worldRadius);
+        if (radius <= ReferenceRadius * 1.5f)
+        {
+            return xbox
+                ? Math.Clamp(Math.Max(authored, 64), 64, 88)
+                : Math.Clamp(Math.Max(authored, 96), 96, 96);
+        }
+
+        int extra = Math.Max(0, LodDepthForWorldRadius(radius, 32) - 5);
+        int cap = xbox ? 88 + extra * 8 : 96 + extra * 36;
+        return Math.Clamp(Math.Max(authored, cap), 96, xbox ? 128 : 288);
     }
 
     public BiomeDefinition[] Biomes { get; set; } = BiomeDefinition.AllPresets;

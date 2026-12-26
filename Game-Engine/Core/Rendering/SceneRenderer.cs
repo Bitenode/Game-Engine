@@ -2042,7 +2042,7 @@ namespace Game_Engine.Core
                 var atmo = ResolvePlanetAtmosphere(planet, null, SN.Vector3.UnitY, 0.2f);
                 float planetRadiusWorld = MathF.Max(1f, atmo.GroundRadius * radiusScale);
                 float camDist = (camPos - resolvedPlanetCenter).Length();
-                bool nearSurface = camDist < planetRadiusWorld * 1.15f;
+                bool nearSurface = camDist < planetRadiusWorld + (planet.Config?.MaxSurfaceRelief() ?? 0f) + 80f;
                 float waveAmp = nearSurface ? 0.08f : 0.4f;
 
                 shader.SetVector3("uPlanetCenter", resolvedPlanetCenter);
@@ -5433,7 +5433,7 @@ namespace Game_Engine.Core
                 var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
                 float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.Radius;
                 float worldR = planet.Config.EffectiveWorldRadius;
-                float atmoR = Math.Max(groundR, worldR) + Math.Max(1f, atmo.AtmosphereHeight);
+                float atmoR = Math.Max(groundR, worldR) + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
                 float d2 = (camPosWorld - center).LengthSquared();
                 if (!perPixel)
                 {
@@ -5485,8 +5485,8 @@ namespace Game_Engine.Core
 
                 var p = planet.gameObject.Transform.Position;
                 var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
-                float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.Radius;
-                float atmoR = groundR + Math.Max(1f, atmo.AtmosphereHeight);
+                float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.EffectiveWorldRadius;
+                float atmoR = groundR + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
                 if ((camPosWorld - center).LengthSquared() > atmoR * atmoR)
                     continue;
 
@@ -5512,6 +5512,7 @@ namespace Game_Engine.Core
                 radius = planet.Config?.Radius ?? planet.Radius;
             if (atmo != null && atmo.GroundRadiusOverride > 0.01f)
                 radius = atmo.GroundRadiusOverride;
+            float relief = planet.Config?.MaxSurfaceRelief() ?? 0f;
 
             SN.Vector3 sunDir = fallbackSunDir.LengthSquared() > 1e-5f
                 ? SN.Vector3.Normalize(fallbackSunDir)
@@ -5544,7 +5545,7 @@ namespace Game_Engine.Core
                 sunIntensity: Math.Max(0.01f, sunIntensity),
                 ambient: Math.Clamp(atmo?.Ambient ?? fallbackAmbient, 0f, 1f),
                 groundRadius: Math.Max(1f, radius),
-                atmosphereHeight: Math.Max(1f, atmo?.AtmosphereHeight ?? 120f),
+                atmosphereHeight: Math.Max(1f, (atmo?.AtmosphereHeight ?? 120f) + relief),
                 atmosphereBlend: Math.Clamp(atmo?.AtmosphereBlend ?? 0.45f, 0f, 1.25f),
                 rayleighStrength: Math.Max(0f, atmo?.RayleighStrength ?? 1.0f),
                 mieStrength: Math.Max(0f, atmo?.MieStrength ?? 0.30f),
@@ -5555,8 +5556,8 @@ namespace Game_Engine.Core
                 zenithTint: zenith,
                 horizonTint: horizon,
                 skyTint: skyTint,
-                cloudBaseHeight: Math.Max(1f, atmo?.CloudBaseHeight ?? 120f),
-                cloudTopHeight: Math.Max(2f, atmo?.CloudTopHeight ?? 220f),
+                cloudBaseHeight: Math.Max(1f, (atmo?.CloudBaseHeight ?? 120f) + relief),
+                cloudTopHeight: Math.Max(2f, (atmo?.CloudTopHeight ?? 220f) + relief),
                 cloudCoverage: Math.Clamp(atmo?.CloudCoverage ?? 0.46f, 0f, 1f),
                 cloudDensity: Math.Max(0f, atmo?.CloudDensity ?? 1.0f),
                 cloudScale: Math.Clamp(atmo?.CloudScale ?? 3.5f, 0.25f, 24f),
@@ -6646,7 +6647,7 @@ namespace Game_Engine.Core
 
             waterShader.SetVector3("uPlanetCenter", resolvedPlanetCenter);
             float camDist = (camPos - resolvedPlanetCenter).Length();
-            bool nearSurface = camDist < planetRadiusWorld * 1.15f;
+            bool nearSurface = camDist < planetRadiusWorld + (planet.Config?.MaxSurfaceRelief() ?? 0f) + 80f;
             float waveAmp = nearSurface ? 0.08f : 0.4f;
 
             waterShader.SetFloat("uTime", planet.WaterAnimTime);

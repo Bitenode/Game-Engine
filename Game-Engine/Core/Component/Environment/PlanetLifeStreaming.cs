@@ -167,7 +167,7 @@ public sealed class PlanetLifeStreaming : Behavior
     const float WaterfallLead = 7f;
     /// <summary>Stride and reach of the walk up a stream to the top of a steep stretch.</summary>
     const float LipWalkStep = 4f;
-    const float LipWalkReach = 140f;
+    const float LipWalkReach = 320f;
     /// <summary>Width multiple at which the stream mask is read for finding and following a stream.</summary>
     const float StreamBandScale = 6f;
     const string WaterfallRootName = "Waterfalls (Runtime)";
@@ -435,7 +435,15 @@ public sealed class PlanetLifeStreaming : Behavior
 
     static PlanetWaterfallGeometry.Settings MakeWaterfallSettings(PlanetConfig config, int relax)
     {
-        var s = new PlanetWaterfallGeometry.Settings { SeaRadius = SeaRadius(config) };
+        var s = new PlanetWaterfallGeometry.Settings
+        {
+            SeaRadius = SeaRadius(config),
+            // Tall faces need a longer course than the old 240 m cap, or the sheet
+            // stops part-way down and a second fall starts in the gap.
+            MaxLength = Math.Clamp(300f + config.MaxSurfaceRelief() * 0.08f, 320f, 680f),
+            MaxTail = 200f,
+            DryTail = 80f
+        };
         // Real cliffs first. When a stream is close and nothing that steep is, settle for
         // steep steps, then for any stretch where the stream tumbles downhill.
         switch (relax)
@@ -662,7 +670,7 @@ public sealed class PlanetLifeStreaming : Behavior
     {
         float radius = MathF.Max(1f, config.Radius);
         float minCos = MathF.Cos(WaterfallSpacing / radius);
-        if (NearActiveFall(streamDir, minCos))
+        if (NearActiveFall(streamDir, minCos) || NearActiveFallPath(streamDir, radius))
             return false;
 
         PlanetWaterfallGeometry.RadiusSampler crust = d => CrustRadius(terrain, d);
@@ -867,6 +875,27 @@ public sealed class PlanetLifeStreaming : Behavior
         {
             if (other.IsWaterfall && SN.Vector3.Dot(other.LipDir, dir) > minCos)
                 return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True when <paramref name="dir"/> already lies on a fall that is drawn.
+    /// A point further down the same face must not start a second sheet.
+    /// </summary>
+    bool NearActiveFallPath(SN.Vector3 dir, float radius)
+    {
+        float reachSq = (16f / MathF.Max(1f, radius)) * (16f / MathF.Max(1f, radius));
+        foreach (var other in _activeEmitters.Values)
+        {
+            if (!other.IsWaterfall || other.Path == null)
+                continue;
+            var nodes = other.Path.Nodes;
+            for (int i = 0; i < nodes.Count; i += 2)
+            {
+                if ((nodes[i].Dir - dir).LengthSquared() <= reachSq)
+                    return true;
+            }
         }
         return false;
     }

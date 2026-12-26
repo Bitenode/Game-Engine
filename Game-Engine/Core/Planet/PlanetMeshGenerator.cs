@@ -176,7 +176,7 @@ public sealed class PlanetMeshGenerator
                 float terrainR = _sampler.SampleEditedSurfaceRadius(dir, vertexSpacing);
                 // Classify ocean/biome from undug height so digging a dry pit below
                 // sea level does not turn grassland into an instant ocean fill.
-                float undugR = _sampler.SampleUndugSurfaceRadius(dir);
+                float undugR = _sampler.SampleUndugSurfaceRadius(dir, vertexSpacing);
                 var sample = PlanetWaterSampler.SampleWaterSurface(
                     dir,
                     _config,
@@ -185,7 +185,8 @@ public sealed class PlanetMeshGenerator
                     _noise.RiverPrimary,
                     _noise.RiverMeander,
                     ResolveBiomeIndex,
-                    _climateAtlas);
+                    _climateAtlas,
+                    d => _sampler.SampleUncarvedSurfaceRadius(d, vertexSpacing));
 
                 // Classify lava against the visible bowl, not undug height.
                 if (sample.Kind != PlanetWaterKind.Lava
@@ -225,6 +226,7 @@ public sealed class PlanetMeshGenerator
                 }
 
                 if (sample.Kind == PlanetWaterKind.Lava
+                    && !PlanetSurfaceUtility.LavaRiverSurface(_config, dir, _biomeMap)
                     && !PlanetSurfaceUtility.CraterWallsHoldLava(
                         _config, dir, sample.Radius, d => _sampler.SampleEditedSurfaceRadius(d)))
                 {
@@ -477,6 +479,17 @@ public sealed class PlanetMeshGenerator
                 if (PlanetSurfaceUtility.SampleMagmaBowl(_config, dir) >= 0.04f)
                     continue;
 
+                // A lava river is a carved channel. The cliff, coast-neighbor, and
+                // isolation tests below are for stray caldera flecks. Applying them
+                // to the channel deletes every sloped or chunk-edge sample and leaves
+                // one flat corner sitting on the nearby water river.
+                if (PlanetSurfaceUtility.LavaRiverSurface(_config, dir, _biomeMap))
+                {
+                    if (terrainRAt[idx] <= oceanFillR + 1.5f)
+                        ClearOrOceanizeLava(idx);
+                    continue;
+                }
+
                 bool drop = terrainRAt[idx] <= oceanFillR + lavaCoastClear;
                 float maxDh = 0f;
                 int lavaN = 0;
@@ -523,6 +536,8 @@ public sealed class PlanetMeshGenerator
                     ? SN.Vector3.Normalize(terrainPos[idx])
                     : SN.Vector3.UnitY;
                 if (PlanetSurfaceUtility.SampleMagmaBowl(_config, dir) >= 0.04f)
+                    continue;
+                if (PlanetSurfaceUtility.LavaRiverSurface(_config, dir, _biomeMap))
                     continue;
 
                 int lavaN = 0;
@@ -634,6 +649,14 @@ public sealed class PlanetMeshGenerator
             return AddVert(shorePos, uv);
         }
 
+        bool LavaRiverCorner(SN.Vector3 pos)
+        {
+            if (pos.LengthSquared() < 1e-8f)
+                return false;
+            var dir = SN.Vector3.Normalize(pos);
+            return PlanetSurfaceUtility.LavaRiverSurface(_config, dir, _biomeMap);
+        }
+
         // Wind every tri so its face points outward (seam was flipping "up" on mixed cells).
         void AddTriIds(int ia, int ib, int ic)
         {
@@ -651,9 +674,14 @@ public sealed class PlanetMeshGenerator
             var pc = data.Positions[ic];
             float ra = pa.Length(), rb = pb.Length(), rc = pc.Length();
             float span = MathF.Max(ra, MathF.Max(rb, rc)) - MathF.Min(ra, MathF.Min(rb, rc));
-            // Lava sheets on coarse LOD used the river-friendly maxSpan and survived as
-            // vertical triangles down cliffs. Keep lava faces nearly flat in radius.
-            float faceMax = lavaA
+            // Caldera lava stays nearly flat. Lava rivers follow a downhill bed, so
+            // they use the same span allowance as water rivers. The old flat cull
+            // dropped every sloped channel face and left a single corner.
+            bool lavaRiverFace = lavaA
+                && LavaRiverCorner(pa)
+                && LavaRiverCorner(pb)
+                && LavaRiverCorner(pc);
+            float faceMax = lavaA && !lavaRiverFace
                 ? MathF.Max(10f, vertexSpacing * 2.5f)
                 : maxSpan;
             if (span > faceMax) return;
@@ -664,7 +692,9 @@ public sealed class PlanetMeshGenerator
                 float ac = (pc - pa).Length();
                 float bc = (pc - pb).Length();
                 float footprint = MathF.Max(ab, MathF.Max(ac, bc));
-                if (span > MathF.Max(faceMax * 0.35f, footprint * 0.9f))
+                float steep = lavaRiverFace ? 1.85f : 0.9f;
+                float floor = lavaRiverFace ? 0f : faceMax * 0.35f;
+                if (span > MathF.Max(floor, footprint * steep))
                     return;
             }
             var nrm = SN.Vector3.Cross(pb - pa, pc - pa);
@@ -1224,7 +1254,7 @@ public sealed class PlanetMeshGenerator
                 var sphereDir = CubeSphereMath.FaceUVToDirection(face, u, v);
                 // Cubemap + digs, no live river carve — matches the sculpt preview
                 // so remesh cannot snap craters back to the biome-graph height.
-                float surfaceR = _sampler.SampleMeshSurfaceRadius(sphereDir);
+                float surfaceR = _sampler.SampleMeshSurfaceRadius(sphereDir, vertexSpacing);
                 float alt = _biomeMap.NormalizeAltitude(surfaceR - _config.Radius);
                 var blends = _biomeMap.GetBiomes(sphereDir, alt);
                 var pos = sphereDir * surfaceR;
@@ -1455,7 +1485,7 @@ public sealed class PlanetMeshGenerator
 
         float minSkirt = MathF.Max(6f, cell * 2.25f);
         float adaptiveSkirt = MathF.Max(minSkirt, maxEdgeDelta * 1.85f + 6f);
-        float maxSkirt = MathF.Max(48f, _config.Radius * 0.06f);
+        float maxSkirt = MathF.Max(48f, MathF.Max(_config.Radius * 0.06f, _config.MaxSurfaceRelief() * 0.35f));
         float skirtLen = Math.Clamp(adaptiveSkirt, 6f, maxSkirt);
 
         int AddSkirtVert(int src)
@@ -1569,7 +1599,8 @@ public sealed class PlanetMeshGenerator
             terrainRadius,
             _noise.RiverPrimary,
             _noise.RiverMeander,
-            FindBiomeIndex);
+            FindBiomeIndex,
+            groundHeight: d => _sampler.SampleUncarvedSurfaceRadius(d));
         if (water.Mask > 0.01f && terrainRadius < water.Radius - 0.25f)
             return;
 

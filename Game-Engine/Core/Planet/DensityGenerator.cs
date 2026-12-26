@@ -30,12 +30,7 @@ public sealed class DensityGenerator
     public void SetClimateAtlas(PlanetClimateAtlas? atlas) => _climateAtlas = atlas;
 
     public static float MaxAmplitude(PlanetConfig config)
-    {
-        float max = 0f;
-        foreach (var b in config.Biomes)
-            max = MathF.Max(max, b.HeightAmplitude);
-        return max;
-    }
+        => config.MaxSurfaceRelief();
 
     public static float MaxCaveDepth(PlanetConfig config)
     {
@@ -62,7 +57,7 @@ public sealed class DensityGenerator
         float maxAmp = MaxAmplitude(config);
         float brush = MathF.Max(edits?.MaxRadius ?? 0f, DefaultBrushReserve);
         float caveDepth = MathF.Max(8f, MaxCaveDepth(config));
-        float outward = maxAmp * 0.85f + brush * 0.35f + 12f;
+        float outward = maxAmp + brush * 0.35f + 16f;
         radialMax = config.Radius + outward;
         radialMin = MathF.Max(16f, config.Radius - caveDepth);
         if (radialMin >= radialMax - 8f)

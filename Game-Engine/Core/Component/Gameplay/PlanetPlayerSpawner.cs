@@ -348,7 +348,7 @@ namespace Game_Engine.Core.Component
                     new SN.Vector3((float)go.Transform.Position.X, (float)go.Transform.Position.Y, (float)go.Transform.Position.Z),
                     out _, out _);
                 if (nearest != null)
-                    far = MathF.Max(far, nearest.Radius * 8f);
+                    far = MathF.Max(far, (nearest.Config?.EffectiveWorldRadius ?? nearest.Radius) * 8f);
 
                 foreach (var cam in go.Behaviors.OfType<Camera>()
                              .Concat(go.Children.SelectMany(c => c.Behaviors.OfType<Camera>())))
@@ -428,7 +428,7 @@ namespace Game_Engine.Core.Component
             capsule.Center = new Vector3(0, 0, 0);
             capsule.Direction = CapsuleCollider.Axis.Y;
 
-            float far = MathF.Max(8000f, planet.Radius * 8f);
+            float far = MathF.Max(8000f, (planet.Config?.EffectiveWorldRadius ?? planet.Radius) * 8f);
             foreach (var cam in player.Behaviors.OfType<Camera>()
                          .Concat(player.Children.SelectMany(c => c.Behaviors.OfType<Camera>())))
             {
@@ -580,7 +580,8 @@ namespace Game_Engine.Core.Component
                 tangent = SN.Vector3.Normalize(tangent);
             TransformUtil.AlignLocalUp(player.Transform, up, tangent);
 
-            float far = MathF.Max(4000f, planet.Radius * 8f);
+            float worldR = planet.Config?.EffectiveWorldRadius ?? planet.Radius;
+            float far = MathF.Max(4000f, worldR * 8f);
             foreach (var cam in player.Behaviors.OfType<Camera>()
                          .Concat(player.Children.SelectMany(c => c.Behaviors.OfType<Camera>())))
             {

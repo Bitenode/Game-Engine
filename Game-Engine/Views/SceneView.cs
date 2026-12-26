@@ -21,6 +21,7 @@ using Avalonia.Threading;
 using static Game_Engine.Core.TransformUtil;
 using Game_Engine.Core.Component;
 using Game_Engine.Core.Component.UI;
+using Game_Engine.Core.Planet;
 using Game_Engine.Core.Input;
 using Game_Engine.Views.Inspector;
 using Silk.NET.OpenGL;
@@ -515,7 +516,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     {
         float r = GetMaxActivePlanetRadius();
         if (r <= 1f) return (1.5f, 200f);
-        return (r * 1.06f, r * 12f);
+        float shell = PlanetConfig.SurfaceShellMeters(r);
+        return (r + shell + 12f, MathF.Max(r * 12f, (r + shell) * 6f));
     }
 
     void ClampOrbitDistance()
@@ -1926,7 +1928,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         {
             if (p?.Config == null || !p.IsActiveAndEnabled) continue;
             float r = MathF.Max(1f, p.Config.EffectiveWorldRadius);
-            if ((camPos - p.GetWorldCenter()).Length() > r * 1.12f)
+            if ((camPos - p.GetWorldCenter()).Length() > r + PlanetConfig.SurfaceShellMeters(r))
             {
                 farFromPlanetSurface = true;
                 break;
@@ -1962,8 +1964,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
             var p = planet.gameObject.Transform.Position;
             var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
-            float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.Radius;
-            float atmoR = groundR + Math.Max(1f, atmo.AtmosphereHeight);
+            float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.EffectiveWorldRadius;
+            float atmoR = groundR + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
             if ((camPos - center).LengthSquared() <= atmoR * atmoR)
             {
                 skyTex = null;

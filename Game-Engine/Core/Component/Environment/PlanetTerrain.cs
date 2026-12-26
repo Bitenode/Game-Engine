@@ -792,15 +792,11 @@ public sealed class PlanetTerrain : Behavior
 
     // PlanetDensitySampler.BakeResolution has to be this same number: chunks meshed before
     // the bake lands are built on the texel grid the bake will fill.
-    static int ResolveSurfaceBakeResolution()
+    int ResolveSurfaceBakeResolution()
     {
-#if XBOX_UWP
-        // 256 keeps the post-bake RGBA8 atlas small enough that Dev Mode survives the upload.
-        // Must stay in lockstep with PlanetDensitySampler.BakeResolution.
-        return PlanetSurfaceCubemap.MinResolution;
-#else
-        return PlanetSurfaceCubemap.DefaultResolution;
-#endif
+        // Must stay in lockstep with PlanetDensitySampler bake resolution.
+        float radius = _config?.Radius ?? Radius;
+        return PlanetSurfaceCubemap.BakeResolutionForRadius(radius);
     }
 
     PlanetWaterCarveContext CreateWaterCarveContext() => new()
@@ -816,25 +812,29 @@ public sealed class PlanetTerrain : Behavior
         if (_config == null || _biomeMap == null || _biomeNoises == null)
             return 0f;
 
-        float live = PlanetSurfaceUtility.SampleHeight(
+        float authored = PlanetSurfaceUtility.SampleHeight(
             _config, _biomeMap, _biomeNoises, _erosionNoise, _ridgeNoise, _basinNoise, sphereDir);
         if (_surfaceCubemap != null)
         {
-            float h = _surfaceCubemap.SampleAuthoredHeight(sphereDir, live);
+            float h = _surfaceCubemap.SampleAuthoredHeight(sphereDir, authored);
             var carve = CreateWaterCarveContext();
-            return PlanetWaterSampler.ApplyWaterCarving(
-                h, sphereDir, carve.Config, _biomeMap, carve.RiverPrimary, carve.RiverMeander, carve.ClimateAtlas);
+            float carved = PlanetWaterSampler.ApplyWaterCarving(
+                h, sphereDir, carve.Config, _biomeMap, carve.RiverPrimary, carve.RiverMeander, carve.ClimateAtlas,
+                d => SampleUncarvedLocalRadius(d));
+            return carved + PlanetSurfaceUtility.SampleMicroRelief(_config, sphereDir, 0f, carved);
         }
 
         if (_climateAtlas != null)
         {
             float macro = _climateAtlas.SampleMacroHeight(sphereDir);
             var carve = CreateWaterCarveContext();
-            return PlanetWaterSampler.ApplyWaterCarving(
-                macro, sphereDir, carve.Config, _biomeMap, carve.RiverPrimary, carve.RiverMeander, carve.ClimateAtlas);
+            float carved = PlanetWaterSampler.ApplyWaterCarving(
+                macro, sphereDir, carve.Config, _biomeMap, carve.RiverPrimary, carve.RiverMeander, carve.ClimateAtlas,
+                d => SampleUncarvedLocalRadius(d));
+            return carved + PlanetSurfaceUtility.SampleMicroRelief(_config, sphereDir, 0f, carved);
         }
 
-        return PlanetSurfaceUtility.SampleHeight(
+        float live = PlanetSurfaceUtility.SampleHeight(
             _config,
             _biomeMap,
             _biomeNoises,
@@ -843,6 +843,7 @@ public sealed class PlanetTerrain : Behavior
             _basinNoise,
             sphereDir,
             CreateWaterCarveContext());
+        return live + PlanetSurfaceUtility.SampleMicroRelief(_config, sphereDir, 0f, live);
     }
 
     /// <summary>
@@ -911,6 +912,10 @@ public sealed class PlanetTerrain : Behavior
             float m = PlanetWaterSampler.SampleRiverMask(
                 sphereDir, path, _riverNoisePrimary, _riverNoiseMeander, _biomeMap,
                 width, alt, _config.Radius);
+            if (m > 0f && !PlanetWaterSampler.ChannelFollowsDownhill(
+                    sphereDir, path, _riverNoisePrimary, _riverNoiseMeander, _biomeMap,
+                    _config.Radius, SampleUncarvedLocalRadius))
+                m = 0f;
             if (m > best) best = m;
         }
         return best;
@@ -968,7 +973,8 @@ public sealed class PlanetTerrain : Behavior
             _riverNoisePrimary,
             _riverNoiseMeander,
             FindBiomeIndex,
-            _climateAtlas);
+            _climateAtlas,
+            d => SampleUncarvedLocalRadius(d));
     }
 
     const int WaterCacheBits = 14;
@@ -1045,6 +1051,15 @@ public sealed class PlanetTerrain : Behavior
         keys[slot] = key;
         vals[slot] = sample;
         return sample;
+    }
+
+    /// <summary>Local crust radius before river carve, used to judge which way a stream runs.</summary>
+    public float SampleUncarvedLocalRadius(SN.Vector3 sphereDir)
+    {
+        var sampler = CreateDensitySampler();
+        if (sampler != null)
+            return MathF.Max(1f, sampler.SampleUncarvedSurfaceRadius(sphereDir));
+        return SampleLocalCrustRadius(sphereDir);
     }
 
     /// <summary>Local crust radius ignoring dig deltas (base cubemap + water carve).</summary>
@@ -1901,7 +1916,7 @@ public sealed class PlanetTerrain : Behavior
         if (_config == null) return;
         // Play streams around the camera. The editor keeps the whole globe meshed.
         _config.EditorCoverWholePlanet = !play;
-        _config.EditorMinLodDepth = play ? 0 : 2;
+        _config.EditorMinLodDepth = play ? 0 : PlanetConfig.EditorCoverDepth(_config.EffectiveWorldRadius, ChunkSize);
 
         if (play)
         {
@@ -1922,10 +1937,13 @@ public sealed class PlanetTerrain : Behavior
             }
             else
             {
+                float worldR = _config.EffectiveWorldRadius;
+                int radiusDepth = PlanetConfig.LodDepthForWorldRadius(worldR, ChunkSize);
 #if XBOX_UWP
                 // Enough leaves for biome-merge cliffs; recycle still keeps jobs bounded.
-                _config.MaxLodDepth = Math.Clamp(Math.Max(MaxLodDepth, 5), 5, 6);
-                int cap = Math.Clamp(Math.Max(MaxActiveChunks, 64), 64, 88);
+                int xboxDepth = Math.Max(6, radiusDepth);
+                _config.MaxLodDepth = Math.Clamp(Math.Max(MaxLodDepth, radiusDepth), 5, xboxDepth);
+                int cap = PlanetConfig.PlaySurfaceLeafCap(worldR, MaxActiveChunks, xbox: true);
                 _config.MaxActiveChunks = cap;
                 _config.MaxLeafNodes = cap;
                 _config.MaxGenerationSchedulesPerUpdate = 5;
@@ -1935,20 +1953,27 @@ public sealed class PlanetTerrain : Behavior
                 _config.LodDistanceMultiplier = Math.Max(1.8f, Math.Min(LodDistanceMultiplier, 2.4f));
                 _config.SplitDistanceScale = 1.05f;
 #else
-                _config.MaxLodDepth = Math.Clamp(MaxLodDepth, 4, 5);
-                int cap = Math.Clamp(MaxActiveChunks, 32, 64);
+                int desktopDepth = Math.Max(5, radiusDepth);
+                _config.MaxLodDepth = Math.Clamp(Math.Max(MaxLodDepth, radiusDepth), 4, desktopDepth);
+                int cap = PlanetConfig.PlaySurfaceLeafCap(worldR, MaxActiveChunks, xbox: false);
                 _config.MaxActiveChunks = cap;
                 _config.MaxLeafNodes = cap;
                 _config.MaxGenerationSchedulesPerUpdate = 6;
+                if (worldR > PlanetConfig.ReferenceRadius * 1.5f)
+                    _config.LodDistanceMultiplier = Math.Max(_config.LodDistanceMultiplier, 2.25f);
 #endif
             }
         }
         else
         {
-            _config.MaxLodDepth = Math.Clamp(MaxLodDepth, 4, 6);
-            // Depth 2 is 96 leaves. Keep the authored cap, but never below that cover plus room to refine near the camera.
+            int editorDepth = Math.Max(6, PlanetConfig.LodDepthForWorldRadius(_config.EffectiveWorldRadius, ChunkSize));
+            _config.MaxLodDepth = Math.Clamp(Math.Max(MaxLodDepth, editorDepth), 4, editorDepth);
+            // Cover depth rises with planet size. Keep the authored cap, but never
+            // below that whole-globe cover plus room to refine near the camera.
             int cover = PlanetConfig.LeafCountAtUniformDepth(_config.EditorMinLodDepth);
-            int cap = Math.Max(Math.Clamp(MaxActiveChunks, 48, 160), cover + 32);
+            int cap = Math.Max(Math.Clamp(MaxActiveChunks, 48, 160), cover + 64);
+            if (_config.EffectiveWorldRadius > PlanetConfig.ReferenceRadius * 1.5f)
+                cap = Math.Max(cap, PlanetConfig.PlaySurfaceLeafCap(_config.EffectiveWorldRadius, MaxActiveChunks, xbox: false));
             _config.MaxActiveChunks = cap;
             _config.MaxLeafNodes = cap;
             _config.LodDistanceMultiplier = Math.Min(LodDistanceMultiplier, 2.8f);
@@ -2224,12 +2249,7 @@ public sealed class PlanetTerrain : Behavior
             return MathF.Max(1f, SampleLocalCrustRadius(sphereDir));
         }
 
-        float maxAmp = 80f;
-        if (_config.Biomes != null)
-        {
-            for (int i = 0; i < _config.Biomes.Length; i++)
-                maxAmp = MathF.Max(maxAmp, _config.Biomes[i].HeightAmplitude);
-        }
+        float maxAmp = DensityGenerator.MaxAmplitude(_config);
         float outerR = _config.Radius + maxAmp + 16f;
 
         static bool RaySphereHit(SN.Vector3 o, SN.Vector3 d, float radius, out float tEnter)
@@ -3457,12 +3477,7 @@ public sealed class PlanetTerrain : Behavior
 
     BiomeMap CreateBiomeMap()
     {
-        float refAmp = 50f;
-        if (_config?.Biomes != null)
-        {
-            foreach (var b in _config.Biomes)
-                refAmp = MathF.Max(refAmp, b.HeightAmplitude);
-        }
+        float refAmp = _config!.MaxSurfaceRelief();
         var map = new BiomeMap(
             _config!.Seed,
             _config.Biomes,

@@ -41,9 +41,9 @@ public static class PlanetWaterfallGeometry
         public float MaxLead = 36f;
         public float MaxLength = 240f;
         /// <summary>How far below the last fall the flow is followed in search of water.</summary>
-        public float MaxTail = 60f;
+        public float MaxTail = 180f;
         /// <summary>Run-off kept below the last fall when that search finds no water.</summary>
-        public float DryTail = 26f;
+        public float DryTail = 72f;
         /// <summary>Rise over run above which the water counts as falling.</summary>
         public float SteepSlope = 0.75f;
         /// <summary>A fall must drop at least this far to be worth drawing.</summary>
@@ -231,6 +231,10 @@ public static class PlanetWaterfallGeometry
             SN.Vector3 f = default;
             SN.Vector3 streamNext = default;
             float streamNextR = 0f;
+            // Once the water is falling, gravity takes over. A stream that crosses the
+            // face would otherwise carry the sheet sideways instead of down the drop.
+            if ((inRun || fell) && stream != null)
+                stream = null;
             if (wasForced)
             {
                 f = Tangent(forcedDir, dir);
@@ -312,18 +316,25 @@ public static class PlanetWaterfallGeometry
                 if (!fell) calm += step;
             }
 
+            // A shelf or a stream crossing is not the foot of the fall. Keep going
+            // while the ground ahead is still dropping.
+            bool stillDropping = GroundStillDrops(crust, dir, r, f, 42f, 3.2f);
+
             // Water: the sea as soon as the ground reaches it, anything else once the
-            // flow has dropped clear of the stream it started in.
+            // flow has dropped clear of the stream it started in and the face has ended.
             if (dist >= 4f)
             {
                 bool nearSea = s.SeaRadius > 1f && r <= s.SeaRadius + 0.5f;
-                bool dropped = startR - r >= s.MinDropBeforeWater && !inRun;
+                bool descentDone = fell && !inRun && !stillDropping;
+                // Before the fall, a lake or the sea can still catch the water.
+                // After it, the stream at the foot counts only once the face has ended.
+                bool dropped = startR - r >= s.MinDropBeforeWater && !inRun && (!fell || descentDone);
                 float spacing = nearSea ? 1.5f : s.WaterCheckSpacing;
                 if ((nearSea || dropped) && dist - lastWater >= spacing)
                 {
                     lastWater = dist;
                     float wr = water != null
-                        ? water(dir, r, fell && !inRun)
+                        ? water(dir, r, descentDone)
                         : (nearSea && r <= s.SeaRadius ? s.SeaRadius : 0f);
                     if (wr > r + 0.1f)
                     {
@@ -341,14 +352,15 @@ public static class PlanetWaterfallGeometry
             // step, and not between a small step and whatever lies far beyond it.
             if (!fell && calm > s.MaxLead)
                 break;
-            if (dist >= s.MaxLength || (fell && !inRun && tail > s.MaxTail))
+            if (dist >= s.MaxLength || (fell && !inRun && tail > s.MaxTail && !stillDropping))
             {
                 path.End = EndKind.Length;
                 break;
             }
             // Below the fall, thirty metres with almost no drop means level ground. Above it
             // a stream bed is allowed to be nearly flat; MaxLead bounds that stretch instead.
-            if (fell && !inRun && nodes.Count > 20 && nodes[^20].Radius - r < 0.3f)
+            // A short bench does not count: the face may continue just beyond it.
+            if (fell && !inRun && !stillDropping && nodes.Count > 20 && nodes[^20].Radius - r < 0.3f)
             {
                 path.End = EndKind.Basin;
                 break;
@@ -384,12 +396,20 @@ public static class PlanetWaterfallGeometry
                     else if (escapes < 6 && TryEscape(crust, dir, r, f, out var toward, out float reach))
                     {
                         // A dimple in the mesh, not a basin: carry on over its rim.
+                        // After the fall this must not climb the ravine wall.
+                        var escapeDir = SN.Vector3.Normalize(dir + toward * (step / r));
+                        float escapeR = crust(escapeDir);
+                        if (fell && escapeR > r + 0.25f)
+                        {
+                            path.End = EndKind.Basin;
+                            break;
+                        }
                         escapes++;
                         forcedDir = toward;
                         forced = Math.Max(0, (int)MathF.Ceiling(reach / step) - 1);
                         f = toward;
-                        next = SN.Vector3.Normalize(dir + f * (step / r));
-                        nr = crust(next);
+                        next = escapeDir;
+                        nr = escapeR;
                         if (nr <= 1f)
                             break;
                     }
@@ -407,13 +427,18 @@ public static class PlanetWaterfallGeometry
             r = nr;
         }
 
-        // No water within reach: the run-off soaks away a little below the fall instead of
-        // wandering off across dry ground.
+        // No water within reach: the run-off soaks away once the ground has levelled,
+        // instead of stopping while the slope below the fall is still dropping.
         if (path.End != EndKind.Water && fell && !inRun && tail > s.DryTail && nodes.Count > 0)
         {
-            float cut = nodes[^1].Dist - (tail - s.DryTail);
-            while (nodes.Count > 8 && nodes[^1].Dist > cut)
-                nodes.RemoveAt(nodes.Count - 1);
+            var endNode = nodes[^1];
+            bool endStillDrops = GroundStillDrops(crust, endNode.Dir, endNode.Radius, endNode.Down, 42f, 3.2f);
+            if (!endStillDrops)
+            {
+                float cut = nodes[^1].Dist - (tail - s.DryTail);
+                while (nodes.Count > 8 && nodes[^1].Dist > cut)
+                    nodes.RemoveAt(nodes.Count - 1);
+            }
         }
 
         Measure(path, s);
@@ -517,6 +542,50 @@ public static class PlanetWaterfallGeometry
         }
         path.End = end;
         Measure(path, s);
+    }
+
+    /// <summary>
+    /// True when the ground a short way along the flow is still clearly lower.
+    /// Used so a ledge, a stream crossing, or a bench does not end the fall.
+    /// </summary>
+    static bool GroundStillDrops(RadiusSampler crust, SN.Vector3 dir, float r, SN.Vector3 flow, float lookMeters, float minDrop)
+    {
+        if (r <= 1f)
+            return false;
+        // Judge the face itself, not only the direction the last step happened to take.
+        // A shelf can flatten the local flow while the drop continues straight down.
+        SN.Vector3 heading = flow;
+        if (Gradient(crust, dir, r, MathF.Max(1.5f, lookMeters * 0.25f), out var grad) && grad.LengthSquared() > 1e-6f)
+            heading = -grad;
+        else if (heading.LengthSquared() < 1e-8f)
+            return false;
+
+        if (DropsAlong(crust, dir, r, heading, lookMeters, minDrop))
+            return true;
+        if (flow.LengthSquared() > 1e-8f && DropsAlong(crust, dir, r, flow, lookMeters, minDrop))
+            return true;
+        return false;
+    }
+
+    static bool DropsAlong(RadiusSampler crust, SN.Vector3 dir, float r, SN.Vector3 heading, float lookMeters, float minDrop)
+    {
+        var tangent = Tangent(heading, dir);
+        var ahead = SN.Vector3.Normalize(dir + tangent * (lookMeters / r));
+        float ar = crust(ahead);
+        if (ar > 1f && r - ar >= minDrop)
+            return true;
+        var side = SN.Vector3.Cross(dir, tangent);
+        if (side.LengthSquared() < 1e-8f)
+            return false;
+        side = SN.Vector3.Normalize(side);
+        for (int s = -1; s <= 1; s += 2)
+        {
+            var probe = SN.Vector3.Normalize(ahead + side * (s * 8f / r));
+            float pr = crust(probe);
+            if (pr > 1f && r - pr >= minDrop)
+                return true;
+        }
+        return false;
     }
 
     static void AppendRunOut(RadiusSampler crust, List<Node> nodes, SN.Vector3 dir, float r, SN.Vector3 f,

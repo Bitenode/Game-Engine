@@ -246,6 +246,96 @@ public static class PlanetWaterSampler
         return 1f;
     }
 
+    /// <summary>Water paths at or above this altitude are highland streams, the ones waterfalls feed.</summary>
+    public const float HighlandStreamAltitude = 0.18f;
+
+    /// <summary>
+    /// True when a stream channel runs with the slope instead of climbing it or cutting across it.
+    /// Gentle ground has no slope to follow, so the channel is kept.
+    /// </summary>
+    public static bool ChannelFollowsDownhill(
+        SN.Vector3 sphereDir,
+        PlanetWaterPath path,
+        SimplexNoise? riverPrimary,
+        SimplexNoise? riverMeander,
+        BiomeMap? biomeMap,
+        float coordinateRadius,
+        Func<SN.Vector3, float> groundHeight)
+    {
+        sphereDir = SN.Vector3.Normalize(sphereDir);
+        float radius = MathF.Max(1f, coordinateRadius);
+        float step = 4f / radius;
+        Basis(sphereDir, out var e1, out var e2);
+
+        float MaskAt(SN.Vector3 dir) => SampleRiverMask(
+            dir, path, riverPrimary, riverMeander, biomeMap, -1f, -1f, coordinateRadius);
+
+        float m1 = MaskAt(SN.Vector3.Normalize(sphereDir + e1 * step));
+        float m2 = MaskAt(SN.Vector3.Normalize(sphereDir - e1 * step));
+        float m3 = MaskAt(SN.Vector3.Normalize(sphereDir + e2 * step));
+        float m4 = MaskAt(SN.Vector3.Normalize(sphereDir - e2 * step));
+        var maskGrad = e1 * (m1 - m2) + e2 * (m3 - m4);
+        // The channel runs across its mask gradient.
+        var tangent = SN.Vector3.Cross(sphereDir, maskGrad);
+        if (tangent.LengthSquared() < 1e-10f)
+            return true;
+        tangent = SN.Vector3.Normalize(tangent);
+
+        // A 4 m stencil follows every gully and rib, so a channel that is descending
+        // overall gets punched into pieces. Judge the slope over a longer span.
+        // The channel still has to run with that slope: a lower point somewhere
+        // along the course is not enough, or water rounds a drop and climbs the wall.
+        const float span = 18f;
+        float wide = span / radius;
+        float h1 = groundHeight(SN.Vector3.Normalize(sphereDir + e1 * wide));
+        float h2 = groundHeight(SN.Vector3.Normalize(sphereDir - e1 * wide));
+        float h3 = groundHeight(SN.Vector3.Normalize(sphereDir + e2 * wide));
+        float h4 = groundHeight(SN.Vector3.Normalize(sphereDir - e2 * wide));
+        var heightGrad = e1 * (h1 - h2) + e2 * (h3 - h4);
+        float slope = heightGrad.Length() / (2f * span);
+        if (!ChannelRunsDownhill(tangent, -heightGrad, slope))
+            return false;
+        if (slope < 0.05f)
+            return true;
+
+        var down = -heightGrad;
+        if (SN.Vector3.Dot(tangent, down) < 0f)
+            tangent = -tangent;
+        float here = groundHeight(sphereDir);
+        float downhill = groundHeight(SN.Vector3.Normalize(sphereDir + tangent * wide));
+        return ChannelDescends(here, downhill, slope, span);
+    }
+
+    /// <summary>
+    /// True when the channel loses height in its downhill direction over <paramref name="span"/> metres.
+    /// </summary>
+    public static bool ChannelDescends(float heightHere, float heightDownhill, float slope, float span)
+    {
+        if (slope < 0.05f)
+            return true;
+        float need = MathF.Max(0.45f, slope * span * 0.18f);
+        return heightHere - heightDownhill >= need;
+    }
+
+    /// <summary>Stream tangent versus downhill. Slope is rise over run.</summary>
+    public static bool ChannelRunsDownhill(SN.Vector3 channelTangent, SN.Vector3 downhill, float slope)
+    {
+        if (slope < 0.05f || downhill.LengthSquared() < 1e-10f || channelTangent.LengthSquared() < 1e-10f)
+            return true;
+        var flow = SN.Vector3.Normalize(channelTangent);
+        var down = SN.Vector3.Normalize(downhill);
+        if (SN.Vector3.Dot(flow, down) < 0f)
+            flow = -flow;
+        return SN.Vector3.Dot(flow, down) >= 0.5f;
+    }
+
+    static void Basis(SN.Vector3 dir, out SN.Vector3 e1, out SN.Vector3 e2)
+    {
+        var axis = MathF.Abs(dir.Y) < 0.9f ? SN.Vector3.UnitY : SN.Vector3.UnitX;
+        e1 = SN.Vector3.Normalize(SN.Vector3.Cross(dir, axis));
+        e2 = SN.Vector3.Cross(dir, e1);
+    }
+
     public static float ApplyWaterCarving(
         float baseHeight,
         SN.Vector3 sphereDir,
@@ -253,7 +343,8 @@ public static class PlanetWaterSampler
         BiomeMap biomeMap,
         SimplexNoise? riverPrimary,
         SimplexNoise? riverMeander,
-        PlanetClimateAtlas? climateAtlas = null)
+        PlanetClimateAtlas? climateAtlas = null,
+        Func<SN.Vector3, float>? groundHeight = null)
     {
         float height = baseHeight;
         // River/lava channels end at the coast. Carving them through already-submerged
@@ -269,6 +360,11 @@ public static class PlanetWaterSampler
                 float mask = SampleRiverMask(
                     sphereDir, path, riverPrimary, riverMeander, biomeMap, -1f, alt, config.Radius);
                 if (mask <= 0f) continue;
+                // On a slope the channel has to run downhill. A course that rounds a
+                // drop or climbs a wall is left dry, including the main river.
+                if (groundHeight != null
+                    && !ChannelFollowsDownhill(sphereDir, path, riverPrimary, riverMeander, biomeMap, config.Radius, groundHeight))
+                    continue;
                 height -= path.Depth * Smooth01(0f, 1f, mask);
             }
         }
@@ -353,21 +449,22 @@ public static class PlanetWaterSampler
         SimplexNoise? riverPrimary,
         SimplexNoise? riverMeander,
         Func<string, int> resolveBiomeIndex,
-        PlanetClimateAtlas? climateAtlas = null)
+        PlanetClimateAtlas? climateAtlas = null,
+        Func<SN.Vector3, float>? groundHeight = null)
     {
         if (sphereDir.LengthSquared() < 1e-8f)
             return PlanetWaterSurfaceSample.Empty;
 
         sphereDir = SN.Vector3.Normalize(sphereDir);
         var memo = t_waterMemo ??= new ColumnSampleMemo<PlanetWaterSurfaceSample>(2048);
-        long tag = WaterMemoTag(config, biomeMap, climateAtlas);
+        long tag = WaterMemoTag(config, biomeMap, climateAtlas) ^ (groundHeight != null ? 0x51A7L : 0L);
         System.Threading.Interlocked.Increment(ref ColumnSampleStats.WaterCalls);
         if (memo.TryGet(config, tag, sphereDir, terrainRadius, out var cached))
             return cached;
         System.Threading.Interlocked.Increment(ref ColumnSampleStats.WaterEvals);
 
         var sample = SampleWaterSurfaceCore(
-            sphereDir, config, biomeMap, terrainRadius, riverPrimary, riverMeander, resolveBiomeIndex, climateAtlas);
+            sphereDir, config, biomeMap, terrainRadius, riverPrimary, riverMeander, resolveBiomeIndex, climateAtlas, groundHeight);
         memo.Set(config, tag, sphereDir, terrainRadius, sample);
         return sample;
     }
@@ -380,7 +477,8 @@ public static class PlanetWaterSampler
         SimplexNoise? riverPrimary,
         SimplexNoise? riverMeander,
         Func<string, int> resolveBiomeIndex,
-        PlanetClimateAtlas? climateAtlas)
+        PlanetClimateAtlas? climateAtlas,
+        Func<SN.Vector3, float>? groundHeight)
     {
         bool belowOcean = IsBelowOcean(config, terrainRadius, 0.25f);
         if (!belowOcean
@@ -567,6 +665,9 @@ public static class PlanetWaterSampler
                 float riverMask = SampleRiverMask(
                     sphereDir, path, riverPrimary, riverMeander, biomeMap, -1f, streamAlt, config.Radius);
                 if (riverMask <= 0f)
+                    continue;
+                if (groundHeight != null
+                    && !ChannelFollowsDownhill(sphereDir, path, riverPrimary, riverMeander, biomeMap, config.Radius, groundHeight))
                     continue;
 
                 float fill = MathF.Max(0.65f, path.Depth * 0.65f * Smooth01(0f, 1f, riverMask));

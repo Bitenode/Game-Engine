@@ -10,6 +10,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Game_Engine.Core;
 using Game_Engine.Core.Component;
+using Game_Engine.Core.Planet;
 using Game_Engine.Core.Input;
 using Game_Engine.Core.Networking;
 using Game_Engine.Core.Physics;
@@ -119,6 +120,7 @@ namespace Game_Engine.Views
         const double MAX_RENDER_DT_SEC = 0.10;
         const double RENDER_GAP_LOD_PAUSE_SEC = 0.25;
         const int PLAYMODE_MAX_PLANET_LOD_DEPTH = 5;
+        const int PLAYMODE_LARGE_PLANET_LOD_DEPTH = PlanetConfig.MaxLodDepthCap;
         double _lodAccumSec;
         double _planetLodAccumSec;
         SN.Vector3 _lastLodCamPos = new(float.NaN);
@@ -583,8 +585,8 @@ namespace Game_Engine.Views
 
                 var p = planet.gameObject.Transform.Position;
                 var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
-                float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.Radius;
-                float atmoR = groundR + Math.Max(1f, atmo.AtmosphereHeight);
+                float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.EffectiveWorldRadius;
+                float atmoR = groundR + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
                 if ((camPos - center).LengthSquared() <= atmoR * atmoR)
                 {
                     skyTex = null;
@@ -764,7 +766,13 @@ namespace Game_Engine.Views
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
                     if (planet?.Config != null)
-                        planet.Config.MaxLodDepth = Math.Clamp(planet.Config.MaxLodDepth, 4, PLAYMODE_MAX_PLANET_LOD_DEPTH);
+                    {
+                        int depthCap = PlanetConfig.LodDepthForWorldRadius(
+                            planet.Config.EffectiveWorldRadius, planet.Config.ChunkSize);
+                        depthCap = Math.Max(PLAYMODE_MAX_PLANET_LOD_DEPTH, depthCap);
+                        depthCap = Math.Min(depthCap, PLAYMODE_LARGE_PLANET_LOD_DEPTH);
+                        planet.Config.MaxLodDepth = Math.Clamp(planet.Config.MaxLodDepth, 4, depthCap);
+                    }
                     planet?.RefreshLodAroundCamera(planetLodCamPos, allowPlanetLodChanges);
                 }
             }

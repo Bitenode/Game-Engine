@@ -328,15 +328,23 @@ public static class PlanetWholePlanetForest
             return;
         }
 
-        var packed = new float[MaxInstances * FloatsPerInstance];
-        int count = 0;
-
+        float radiusScale = MathF.Max(1f, config.Radius / 1000f);
+        int maxInstances = MaxInstances;
         int grid = CellsPerFace;
+        if (radiusScale > 1.5f)
+        {
+            float grow = MathF.Min(radiusScale, 3f);
+            grid = Math.Min(CellsPerFace * 3, (int)MathF.Round(CellsPerFace * grow));
+            maxInstances = Math.Min(MaxInstances * 2, (int)MathF.Round(MaxInstances * MathF.Min(radiusScale, 2f)));
+        }
+
+        var packed = new float[maxInstances * FloatsPerInstance];
+        int count = 0;
         float invGrid = 1f / grid;
         var faceStart = new int[6];
         var faceCount = new int[6];
 
-        for (int face = 0; face < 6 && count < MaxInstances; face++)
+        for (int face = 0; face < 6 && count < maxInstances; face++)
         {
             faceStart[face] = count;
             var hArr = heightFaces[face];
@@ -346,9 +354,9 @@ public static class PlanetWholePlanetForest
             if (hArr == null || dArr == null || s0Arr == null || s1Arr == null)
                 continue;
 
-            for (int gy = 0; gy < grid && count < MaxInstances; gy++)
+            for (int gy = 0; gy < grid && count < maxInstances; gy++)
             {
-                for (int gx = 0; gx < grid && count < MaxInstances; gx++)
+                for (int gx = 0; gx < grid && count < maxInstances; gx++)
                 {
                     uint seed = Hash32((uint)(face * 73856093 ^ gx * 19349663 ^ gy * 83492791) ^ 0x51F3A9C1u);
                     float jx = (seed & 0xFFFF) * (1f / 65536f);
@@ -470,7 +478,7 @@ public static class PlanetWholePlanetForest
             faceCount[face] = count - faceStart[face];
         }
 
-        if (count < MaxInstances)
+        if (count < maxInstances)
             Array.Resize(ref packed, count * FloatsPerInstance);
 
         lock (state.Lock)

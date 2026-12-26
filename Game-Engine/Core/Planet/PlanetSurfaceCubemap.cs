@@ -13,7 +13,23 @@ public sealed class PlanetSurfaceCubemap
 {
     public const int DefaultResolution = 512;
     public const int MinResolution = 256;
-    public const int MaxResolution = 1024;
+    public const int MaxResolution = 2048;
+
+    /// <summary>
+    /// Height/splat resolution for a planet radius. Xbox stays at 256 so the atlas upload fits.
+    /// Desktop uses 1024 through radius 1500 (about 1.5 m texels) and 2048 on larger planets.
+    /// </summary>
+    public static int BakeResolutionForRadius(float radius)
+    {
+#if XBOX_UWP
+        _ = radius;
+        return MinResolution;
+#else
+        return radius > ReferenceRadiusForBake * 1.5f ? MaxResolution : 1024;
+#endif
+    }
+
+    const float ReferenceRadiusForBake = 1000f;
     public const int SplatLayerCount = 8;
 
     public int Resolution { get; }

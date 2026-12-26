@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Game_Engine.Core;
+using Game_Engine.Core.Planet;
 using SN = System.Numerics;
 
 namespace Game_Engine.Core.Component
@@ -23,9 +24,7 @@ namespace Game_Engine.Core.Component
                 var pt = gameObject?.Behaviors.OfType<PlanetTerrain>().FirstOrDefault();
                 if (pt?.Config != null)
                 {
-                    float maxAmp = 0f;
-                    foreach (var b in pt.Config.Biomes)
-                        maxAmp = Math.Max(maxAmp, b.HeightAmplitude);
+                    float maxAmp = DensityGenerator.MaxAmplitude(pt.Config);
                     float scale = 1f;
                     if (gameObject != null)
                     {

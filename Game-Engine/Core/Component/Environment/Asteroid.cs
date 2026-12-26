@@ -49,6 +49,10 @@ public sealed class Asteroid : Behavior
 
     int _appearanceHash = int.MinValue;
     int _shapeHash = int.MinValue;
+    Mesh? _fittedMesh;
+    int _fittedVersion = int.MinValue;
+    float _fittedRadius = float.NaN;
+    float _fittedExtent = float.NaN;
     Texture2D? _surface;
 
     public bool IsDepleted
@@ -213,13 +217,26 @@ public sealed class Asteroid : Behavior
     {
         var sphere = gameObject?.GetComponent<SphereCollider>();
         if (sphere == null) return;
-        float extent = MathF.Max(0.05f, Radius);
         var mesh = gameObject?.GetComponent<MeshFilter>()?.Mesh;
+        // RefreshAll runs before every scene pass. The rock mesh only changes when the
+        // shape is rebuilt, so rescanning every vertex on each pass was the play-mode cost.
+        if (mesh == _fittedMesh
+            && (mesh == null || mesh.GeometryVersion == _fittedVersion)
+            && _fittedRadius == Radius
+            && sphere.Radius == _fittedExtent)
+            return;
+
+        float extent = MathF.Max(0.05f, Radius);
         if (mesh?.Vertices != null)
         {
-            foreach (var v in mesh.Vertices)
-                extent = MathF.Max(extent, v.Length());
+            var verts = mesh.Vertices;
+            for (int i = 0; i < verts.Length; i++)
+                extent = MathF.Max(extent, verts[i].Length());
         }
+        _fittedMesh = mesh;
+        _fittedVersion = mesh?.GeometryVersion ?? int.MinValue;
+        _fittedRadius = Radius;
+        _fittedExtent = extent;
         sphere.Radius = extent;
     }
 

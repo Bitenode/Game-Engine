@@ -269,13 +269,14 @@ public static class PlanetSurfaceUtility
             // relief gentle and broad so it never stacks spiky ridges on top of real ranges.
             bool hasAuthoredRanges = config.MountainRanges is { Length: > 0 };
             float legacyScale = hasAuthoredRanges ? 0.26f : 0.72f;
+            float landScale = PlanetConfig.ReliefScale(config.Radius);
             float inland = Smooth01(0.48f, 0.78f, land);
             float r1 = SoftRidge(n.Noise3D(
                 sphereDir.X * 2.1f + 1.4f, sphereDir.Y * 2.1f, sphereDir.Z * 2.1f - 0.7f), 0.045f);
             float r2 = SoftRidge(n.Noise3D(
                 sphereDir.X * 4.8f - 4.2f, sphereDir.Y * 4.8f + 2.1f, sphereDir.Z * 4.8f), 0.055f);
             float ranges = r1 * (0.62f + 0.38f * r2);
-            height += ranges * inland * 34f * legacyScale;
+            height += ranges * inland * 34f * legacyScale * landScale;
 
             // Inland massifs + strata. Keep this off the coastal band so LOD
             // does not turn high-frequency ridges into pyramid teeth.
@@ -287,12 +288,12 @@ public static class PlanetSurfaceUtility
                 float m1 = SoftRidge(n.Noise3D(
                     sphereDir.X * 3.1f + 8.4f, sphereDir.Y * 3.1f - 1.7f, sphereDir.Z * 3.1f), 0.06f);
                 float crag = m0 * (0.65f + 0.35f * m1);
-                height += crag * massif * 24f * legacyScale;
+                height += crag * massif * 24f * legacyScale * landScale;
 
                 float terrace = n.Noise3D(
                     sphereDir.X * 4.2f + 19f, sphereDir.Y * 4.2f, sphereDir.Z * 4.2f - 6f) * 0.5f + 0.5f;
                 float step = MathF.Floor(terrace * 6f) / 6f;
-                height += (step - 0.5f) * 5f * massif * crag * legacyScale;
+                height += (step - 0.5f) * 5f * massif * crag * legacyScale * landScale;
             }
         }
 
@@ -458,7 +459,8 @@ public static class PlanetSurfaceUtility
                 float bDelta = polarity >= 0f
                     ? boundary * beltMod * tp.UpliftHeight * (0.35f + 0.65f * MathF.Min(1f, polarity * 2f))
                     : -boundary * beltMod * tp.TrenchDepth * (0.35f + 0.65f * MathF.Min(1f, -polarity * 2f));
-                float totalDelta = (bDelta + plateBias * 0.35f) * mask * volcanoLandformFade;
+                float totalDelta = (bDelta + plateBias * 0.35f) * mask * volcanoLandformFade
+                    * PlanetConfig.ReliefScale(config.Radius);
                 if (totalDelta > 0f)
                     geologyUplift += totalDelta;
                 else
@@ -478,7 +480,7 @@ public static class PlanetSurfaceUtility
                 if (mask <= 0.001f) continue;
 
                 float oceanEnv = ar.OceanOnly ? (1f - Smooth01(0.46f, 0.58f, baseContinentLand)) : 1f;
-                SampleArchipelagoPoint(n, config.Radius, sphereDir, ar, i, out float islandMask, out float heightProfile);
+                SampleArchipelagoPoint(n, config.LayoutNoiseRadius, sphereDir, ar, i, out float islandMask, out float heightProfile);
                 if (heightProfile > 0.001f)
                     height += heightProfile * ar.MaxHeight * oceanEnv * mask;
             }
@@ -496,7 +498,8 @@ public static class PlanetSurfaceUtility
 
                 float ridge = SampleSingleMountainRangeRidge(n, config.Radius, sphereDir, mr, i);
                 if (ridge > 0.001f)
-                    geologyUplift += ridge * mr.Height * inlandFactor * mask * volcanoLandformFade;
+                    geologyUplift += ridge * mr.Height * PlanetConfig.MountainReliefScale(config.Radius)
+                        * inlandFactor * mask * volcanoLandformFade;
             }
         }
 
@@ -510,7 +513,7 @@ public static class PlanetSurfaceUtility
                 float mask = SampleNodeMask(config, pl.NodeId, sphereDir, normAlt);
                 if (mask <= 0.001f) continue;
 
-                float freq = MathF.Max(0.0002f, pl.Frequency) * config.Radius;
+                float freq = MathF.Max(0.0002f, pl.Frequency) * config.LayoutNoiseRadius;
                 float seedOff = (pl.Seed & 1023) * 0.23f + i * 11.7f + 29.3f;
                 float raw = n.Noise3D(
                     sphereDir.X * freq + seedOff,
@@ -522,15 +525,15 @@ public static class PlanetSurfaceUtility
                 {
                     float flat = Math.Clamp(pl.TopFlatness, 0f, 1f);
                     float mesa = pMask * flat + MathF.Pow(pMask, 1.35f) * (1f - flat);
-                    geologyUplift += mesa * pl.Height * inlandFactor * mask * volcanoLandformFade;
+                    geologyUplift += mesa * pl.Height * PlanetConfig.ReliefScale(config.Radius)
+                        * inlandFactor * mask * volcanoLandformFade;
                 }
             }
         }
 
         if (geologyUplift > 0f)
         {
-            float upliftCap = MathF.Max(95f, config.Radius * 0.115f);
-            height += SoftCapPositive(geologyUplift, upliftCap);
+            height += SoftCapPositive(geologyUplift, config.UpliftCapMeters());
         }
 
         // 5. Canyons (meandering steep-walled gorges with sedimentary terrace benches)
@@ -543,7 +546,7 @@ public static class PlanetSurfaceUtility
                 float mask = SampleNodeMask(config, cy.NodeId, sphereDir, normAlt);
                 if (mask <= 0.001f) continue;
 
-                float freq = MathF.Max(0.0002f, cy.Frequency) * config.Radius;
+                float freq = MathF.Max(0.0002f, cy.Frequency) * config.LayoutNoiseRadius;
                 float seedOff = (cy.Seed & 1023) * 0.31f + i * 9.4f + 43.1f;
                 float wx = sphereDir.X * freq + seedOff;
                 float wy = sphereDir.Y * freq - seedOff * 0.4f;
@@ -566,7 +569,8 @@ public static class PlanetSurfaceUtility
                         float stepped = MathF.Floor(wall * cy.TerraceSteps) / cy.TerraceSteps;
                         wall = wall * 0.48f + stepped * 0.52f;
                     }
-                    height -= wall * cy.Depth * inlandFactor * mask * volcanoLandformFade;
+                    height -= wall * cy.Depth * PlanetConfig.ReliefScale(config.Radius)
+                        * inlandFactor * mask * volcanoLandformFade;
                 }
             }
         }
@@ -1166,7 +1170,7 @@ public static class PlanetSurfaceUtility
             var mr = mountains[i];
             float mask = SampleNodeMask(config, mr.NodeId, sphereDir, 0.5f);
             if (mask <= 0.001f) continue;
-            float r = SampleSingleMountainRangeRidge(n, config.Radius, sphereDir, mr, i) * mask;
+            float r = SampleSingleMountainRangeRidge(n, config.LayoutNoiseRadius, sphereDir, mr, i) * mask;
             if (r > best) best = r;
         }
         return Math.Clamp(best, 0f, 1f);
@@ -1175,7 +1179,9 @@ public static class PlanetSurfaceUtility
     static float SampleSingleMountainRangeRidge(
         SimplexNoise n, float planetRadius, SN.Vector3 dir, MountainRangeRecipe mr, int index)
     {
-        float freq = MathF.Max(0.0001f, mr.Frequency) * planetRadius;
+        // Layout radius keeps range width tied to the continent layout on large planets.
+        float layoutRadius = MathF.Min(MathF.Max(1f, planetRadius), PlanetConfig.ReferenceRadius);
+        float freq = MathF.Max(0.0001f, mr.Frequency) * layoutRadius;
         float seedOff = (mr.Seed & 1023) * 0.27f + index * 13.3f + 5.7f;
         float wx = dir.X * freq + seedOff;
         float wy = dir.Y * freq - seedOff * 0.6f;
@@ -1183,47 +1189,72 @@ public static class PlanetSurfaceUtility
 
         if (mr.WarpStrength > 1e-4f)
         {
-            float ws = mr.WarpStrength * 1.25f;
-            float ox = n.Noise3D(wx * 0.42f + 5.2f, wy * 0.42f, wz * 0.42f) * ws;
-            float oy = n.Noise3D(wx * 0.42f, wy * 0.42f + 9.1f, wz * 0.42f) * ws;
-            float oz = n.Noise3D(wx * 0.42f, wy * 0.42f, wz * 0.42f + 3.7f) * ws;
+            float ws = mr.WarpStrength * 1.45f;
+            float ox = n.Noise3D(wx * 0.36f + 5.2f, wy * 0.36f, wz * 0.36f) * ws;
+            float oy = n.Noise3D(wx * 0.36f, wy * 0.36f + 9.1f, wz * 0.36f) * ws;
+            float oz = n.Noise3D(wx * 0.36f, wy * 0.36f, wz * 0.36f + 3.7f) * ws;
             wx += ox; wy += oy; wz += oz;
         }
 
-        // 1. Broad, sweeping mountain-belt & foothill envelope (low-frequency warped ridge belt).
-        float beltNoise = n.Noise3D(wx * 0.48f - 3.7f, wy * 0.48f + 2.1f, wz * 0.48f - 1.9f);
-        float beltRidge = SoftRidge(beltNoise, 0.055f);
-        float belt = Smooth01(0.24f, 0.86f, beltRidge);
+        // Broad cordillera envelope. Lower frequency than the ridge field so a range
+        // has a wide massif, foothills, and a sinuous crest rather than a thin wall.
+        float beltNoise = n.Noise3D(wx * 0.32f - 3.7f, wy * 0.32f + 2.1f, wz * 0.32f - 1.9f);
+        float beltRidge = SoftRidge(beltNoise, 0.038f);
+        float belt = Smooth01(0.16f, 0.78f, beltRidge);
         if (belt <= 0.001f)
             return 0f;
 
-        // 2. Swiss/Jordan-style eroded ridged multifractal:
-        //    Each finer octave is weighted by the lower octave's elevation so upper peaks
-        //    gain crisp secondary spurs while valleys stay broad and U-shaped.
+        // Range strength varies along the belt: some stretches are major cordillera,
+        // others fall back to hills so every crest is not the same size.
+        float province = n.Noise3D(wx * 0.10f + 17.2f, wy * 0.10f - 4.4f, wz * 0.10f + 8.1f) * 0.5f + 0.5f;
+        float rangeStrength = Smooth01(0.28f, 0.80f, province);
+
+        // Only some crests become the tall summits. Neighbor peaks stay lower.
+        float summitWide = n.Noise3D(wx * 0.48f - 9.3f, wy * 0.48f + 6.6f, wz * 0.48f - 2.8f) * 0.5f + 0.5f;
+        float summitFine = n.Noise3D(wx * 1.05f + 3.4f, wy * 1.05f - 7.1f, wz * 1.05f + 5.5f) * 0.5f + 0.5f;
+        float summit = Smooth01(0.34f, 0.84f, summitWide * 0.62f + summitFine * 0.38f);
+
+        // Eroded ridged multifractal. Fine octaves stay gated by the parent ridge so
+        // spurs sharpen the crest while valley floors stay open.
         int oct = Math.Clamp(mr.RidgeCount, 2, 6);
         float sum = 0f, amp = 1f, norm = 0f, fMul = 1f;
         float weight = 1f;
         for (int o = 0; o < oct; o++)
         {
-            float k = 0.028f + o * 0.012f;
+            float k = 0.016f + o * 0.007f;
             float r = SoftRidge(n.Noise3D(wx * fMul, wy * fMul, wz * fMul), k);
-            float shaped = r * (0.65f + 0.35f * r);
+            float shaped = r * (0.42f + 0.58f * r);
             float contrib = shaped * weight;
             sum += contrib * amp;
             norm += amp;
-            weight = Math.Clamp(shaped * 1.35f + 0.14f, 0.18f, 1f);
-            amp *= 0.48f;
-            fMul *= 1.98f;
+            weight = Math.Clamp(shaped * 1.55f + 0.08f, 0.12f, 1f);
+            amp *= 0.52f;
+            fMul *= 2.05f;
         }
         float multifractal = norm > 1e-6f ? Math.Clamp(sum / norm, 0f, 1f) : 0f;
 
-        // 3. Blend gentle rolling foothill apron under the main alpine ridges,
-        //    with soft peak rounding to prevent single-vertex needle cones at medium LOD.
-        float foothill = Smooth01(0.06f, 0.54f, belt) * 0.24f;
-        float effSharp = 0.78f + (Math.Clamp(mr.Sharpness, 0.5f, 4.5f) - 0.5f) * 0.30f;
-        float peaks = MathF.Pow(multifractal, effSharp) * belt * 0.76f;
-        float h = Math.Clamp(foothill + peaks, 0f, 1f);
-        return Math.Clamp((h * 1.18f) / (1f + 0.18f * h), 0f, 1f);
+        // Extra spur and gully octaves. These stay in ridge space so the baked
+        // silhouette has buttresses and cuts, not a smooth slab between crests.
+        float spur = SoftRidge(n.Noise3D(wx * 3.15f + 2.4f, wy * 3.15f - 1.7f, wz * 3.15f + 6.2f), 0.020f);
+        float gully = SoftRidge(n.Noise3D(wx * 5.4f - 5.6f, wy * 5.4f + 3.3f, wz * 5.4f - 2.1f), 0.016f);
+        multifractal = Math.Clamp(multifractal * 0.86f + spur * 0.14f, 0f, 1f);
+
+        // Cross-range drainage cuts V-shaped valleys between the main ridges.
+        float drain = SoftRidge(n.Noise3D(wx * 1.55f + 11.4f, wy * 1.55f - 4.8f, wz * 1.55f + 2.6f), 0.022f);
+        float valley = Smooth01(0.28f, 0.82f, 1f - drain) * belt;
+        valley = Math.Clamp(valley + (1f - gully) * belt * 0.18f, 0f, 1f);
+
+        float foothill = Smooth01(0.04f, 0.52f, belt) * (0.08f + 0.14f * rangeStrength);
+        float hillShape = MathF.Pow(multifractal, 0.78f) * belt;
+        float hills = hillShape * (0.16f + 0.28f * (1f - rangeStrength) + 0.10f * province);
+
+        float effSharp = 1.05f + (Math.Clamp(mr.Sharpness, 0.5f, 4.5f) - 0.5f) * 0.48f;
+        float peaks = MathF.Pow(multifractal, effSharp) * belt;
+        // Lesser ridges keep a modest alpine rise. Selected summits reach the full height.
+        float alpine = peaks * (0.34f + 0.66f * summit) * (0.22f + 0.78f * rangeStrength);
+        float h = foothill + hills + alpine * 0.96f;
+        h *= 1f - valley * 0.30f * (1f - alpine * 0.65f);
+        return Math.Clamp(h, 0f, 1f);
     }
 
     static void SampleArchipelagoPoint(
@@ -1301,7 +1332,7 @@ public static class PlanetSurfaceUtility
         for (int i = 0; i < continents.Length; i++)
         {
             var c = continents[i];
-            float freq = MathF.Max(0.0002f, c.Frequency) * config.Radius;
+            float freq = MathF.Max(0.0002f, c.Frequency) * config.LayoutNoiseRadius;
             float ox = i * 13.7f;
             float v = noise.Noise3D(
                 sphereDir.X * freq + ox,
@@ -1331,7 +1362,7 @@ public static class PlanetSurfaceUtility
                     float nodeMask = SampleNodeMask(config, ar.NodeId, sphereDir, 0f);
                     if (nodeMask <= 0.001f) continue;
 
-                    SampleArchipelagoPoint(noise, config.Radius, sphereDir, ar, i, out float islMask, out _);
+                    SampleArchipelagoPoint(noise, config.LayoutNoiseRadius, sphereDir, ar, i, out float islMask, out _);
                     float archLand = islMask * 0.72f * nodeMask;
                     if (archLand > land) land = archLand;
                 }
@@ -1487,6 +1518,77 @@ public static class PlanetSurfaceUtility
         lavaBiomeName = bestBiome;
         return true;
     }
+
+    /// <summary>
+    /// Meter-scale bumps the height cubemap cannot store. Faded out once the mesh
+    /// is coarser than the bumps, so distant chunks stay smooth and skirts hide the join.
+    /// Spacing 0 means full detail, which is what walking and digging use.
+    /// </summary>
+    public static float SampleMicroRelief(PlanetConfig config, SN.Vector3 sphereDir, float spacingMeters, float heightMeters = 0f)
+    {
+        var n = config.GeologyNoise;
+        if (n == null || sphereDir.LengthSquared() < 1e-12f)
+            return 0f;
+
+        float fade = 1f;
+        if (spacingMeters > 0.01f)
+            fade = 1f - Smooth01(2.4f, 6f, spacingMeters);
+
+        sphereDir = SN.Vector3.Normalize(sphereDir);
+        float scale = MathF.Max(1f, config.Radius);
+        float micro = 0f;
+        if (fade > 0.001f)
+        {
+            float a = n.Noise3D(sphereDir.X * scale * 0.07f, sphereDir.Y * scale * 0.07f, sphereDir.Z * scale * 0.07f);
+            float b = n.Noise3D(sphereDir.X * scale * 0.19f + 11.4f, sphereDir.Y * scale * 0.19f, sphereDir.Z * scale * 0.19f - 4.2f);
+            float c = n.Noise3D(sphereDir.X * scale * 0.43f - 6.8f, sphereDir.Y * scale * 0.43f + 2.7f, sphereDir.Z * scale * 0.43f);
+            micro = (a * 0.62f + b * 0.34f + c * 0.18f) * fade;
+        }
+
+        // Mountain faces need meter-scale gullies and ribs. Ridge noise is laid out
+        // with the continents, so on a large planet those features are hundreds of
+        // meters apart and the near mesh would otherwise stay smooth.
+        if (config.MountainRanges is { Length: > 0 } && heightMeters > 6f)
+        {
+            float relief = MathF.Max(48f, config.MaxSurfaceRelief());
+            float alpine = Smooth01(relief * 0.14f, relief * 0.40f, heightMeters);
+            if (alpine > 0.02f)
+            {
+                float gullyFade = spacingMeters <= 0.01f ? 1f : 1f - Smooth01(6.5f, 15f, spacingMeters);
+                float ribFade = spacingMeters <= 0.01f ? 1f : 1f - Smooth01(2.0f, 5.2f, spacingMeters);
+                if (gullyFade > 0.001f || ribFade > 0.001f)
+                {
+                    float amp = 4.4f * MathF.Pow(PlanetConfig.ReliefScale(config.Radius), 0.55f);
+                    float gully = SoftRidge(n.Noise3D(
+                        sphereDir.X * scale * 0.026f + 8.2f,
+                        sphereDir.Y * scale * 0.026f - 3.5f,
+                        sphereDir.Z * scale * 0.026f + 1.4f), 0.028f);
+                    float rib = SoftRidge(n.Noise3D(
+                        sphereDir.X * scale * 0.068f - 2.7f,
+                        sphereDir.Y * scale * 0.068f + 9.4f,
+                        sphereDir.Z * scale * 0.068f - 5.1f), 0.022f);
+                    float rock = n.Noise3D(
+                        sphereDir.X * scale * 0.19f + 13.6f,
+                        sphereDir.Y * scale * 0.19f - 6.2f,
+                        sphereDir.Z * scale * 0.19f + 4.8f);
+                    float cut = (gully - 0.42f) * 1.15f * gullyFade + (rib - 0.48f) * 0.55f * ribFade;
+                    micro += (cut * amp + rock * 0.7f * ribFade) * alpine;
+                }
+            }
+        }
+
+        return micro;
+    }
+
+    /// <summary>
+    /// Lava rivers sit in carved channels on open ground. Only caldera lakes
+    /// need crater walls; testing rivers against a volcano rim deletes the channel
+    /// and leaves isolated orange shards.
+    /// </summary>
+    public static bool LavaRiverSurface(PlanetConfig config, SN.Vector3 sphereDir, BiomeMap? biomeMap)
+        => config.LavaRivers is { Length: > 0 }
+           && SampleMagmaBowl(config, sphereDir) < 0.08f
+           && SampleLavaRiverMask(config, sphereDir, biomeMap) > 0.12f;
 
     /// <summary>
     /// The lava surface has to sit in a crater. If the cone was leveled away, the

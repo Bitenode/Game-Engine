@@ -149,6 +149,41 @@ public sealed class AsteroidTests
     }
 
     [Fact]
+    public void Collider_FitsTheMesh_AndRefitsWhenTheShapeChanges()
+    {
+        var go = new GameObject("rock");
+        var asteroid = go.AddBehavior<Asteroid>();
+        asteroid.Radius = 6f;
+        asteroid.Seed = 11;
+        asteroid.EnsureAppearance();
+
+        var mesh = go.GetComponent<MeshFilter>()?.Mesh;
+        var sphere = go.GetComponent<SphereCollider>();
+        Assert.NotNull(mesh);
+        Assert.NotNull(sphere);
+        float extent = MeshExtent(mesh!, asteroid.Radius);
+        Assert.Equal(extent, sphere!.Radius, 3);
+
+        asteroid.EnsureAppearance();
+        Assert.Equal(extent, sphere.Radius, 3);
+
+        asteroid.Radius = 9f;
+        asteroid.EnsureAppearance();
+        var grown = go.GetComponent<MeshFilter>()?.Mesh;
+        Assert.NotNull(grown);
+        Assert.NotSame(mesh, grown);
+        Assert.Equal(MeshExtent(grown!, asteroid.Radius), sphere.Radius, 3);
+    }
+
+    static float MeshExtent(Mesh mesh, float radius)
+    {
+        float extent = MathF.Max(0.05f, radius);
+        foreach (var v in mesh.Vertices)
+            extent = MathF.Max(extent, v.Length());
+        return extent;
+    }
+
+    [Fact]
     public void Field_MixesSmallAndLargeRocks()
     {
         var go = new GameObject("field");

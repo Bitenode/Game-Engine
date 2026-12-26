@@ -20,6 +20,7 @@ using Game_Engine.Core;
 using Game_Engine.Core.Biome;
 using Game_Engine.Core.Biome.Graph;
 using Game_Engine.Core.Noise;
+using Game_Engine.Core.Planet;
 using Game_Engine.Views.Inspector;
 
 namespace Game_Engine.Views;
@@ -1120,7 +1121,7 @@ public partial class BiomeGraphPanel : UserControl
             altitudeWeight: result.UseBiomeSelect ? result.SelectAltitudeWeight : 0.3f,
             altitudeSeaLevel: result.AltitudeSeaLevel,
             altitudeMaxHeight: result.AltitudeMaxHeight,
-            heightAmplitudeRef: result.HeightAmplitude);
+            heightAmplitudeRef: MathF.Max(result.HeightAmplitude, PreviewMountainRelief(result)));
         biomeMap.UseSelectClassifier = result.UseBiomeSelect;
 
         var pixelData = new byte[width * height * 4];
@@ -2287,5 +2288,18 @@ public partial class BiomeGraphPanel : UserControl
 
         sp.Children.Add(rBox); sp.Children.Add(gBox); sp.Children.Add(bBox);
         _propsPanel?.Children.Add(sp);
+    }
+
+    static float PreviewMountainRelief(BiomeGraphResult result)
+    {
+        float relief = result.HeightAmplitude;
+        var ranges = result.MountainRanges;
+        if (ranges == null || ranges.Length == 0)
+            return relief;
+
+        float scale = PlanetConfig.MountainReliefScale(PlanetConfig.ReferenceRadius);
+        foreach (var range in ranges)
+            relief = MathF.Max(relief, range.Height * scale);
+        return relief + 28f;
     }
 }
