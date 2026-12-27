@@ -251,10 +251,17 @@
 
             <StackPanel x:Name="XboxUwpDeployFields" Spacing="2" IsVisible="False" Margin="0,8,0,0">
               <TextBlock Classes="section-header" Text="Xbox Dev Mode deploy"/>
-              <TextBlock Text="IP from Dev Home. Written into the UWP launch profile (Remote Machine)."
+              <TextBlock Text="Package type is saved with the build. Dev Mode App type is set in Dev Home, not in the manifest. IP from Dev Home is written into the UWP launch profile (Remote Machine)."
                          FontSize="11"
                          Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                          Margin="0,0,0,6" TextWrapping="Wrap"/>
+              <StackPanel Classes="form-row">
+                <TextBlock Classes="label" Text="Package type"/>
+                <ComboBox x:Name="XboxPackageKindBox" Width="160" SelectedIndex="0">
+                  <ComboBoxItem Content="App"/>
+                  <ComboBoxItem Content="Game"/>
+                </ComboBox>
+              </StackPanel>
               <StackPanel Classes="form-row">
                 <TextBlock Classes="label" Text="Remote Machine"/>
                 <TextBox x:Name="GcRemoteMachineBox" Width="200" PlaceholderText="192.168.1.5"/>
@@ -388,6 +395,16 @@
                 <CheckBox x:Name="CookAssetsCheck" IsChecked="True"
                           Content="Pre-import meshes and compress textures"
                           ToolTip.Tip="Meshes are imported once at build time and textures BC-compressed, so the game loads them without Assimp or runtime encoding. Raw files are still shipped as a fallback."/>
+              </StackPanel>
+              <StackPanel Classes="form-row">
+                <TextBlock Classes="label" Text="Android Textures"/>
+                <ComboBox x:Name="AndroidTexturesBox" Width="160" SelectedIndex="0"
+                          ToolTip.Tip="Android builds with Cook Assets on compress material textures larger than 512 px into KTX2 sidecars. Auto: ETC2/EAC always (built-in encoder, every OpenGL ES 3.0 device), plus ASTC (6x6 color, 4x4 normals) when astcenc is installed in &lt;project&gt;/Tools/astcenc, on PATH or via GAMEENGINE_ASTCENC. The player picks ASTC when the GPU supports it. Uncompressed ships the source images as before. Desktop and Xbox keep BC.">
+                  <ComboBoxItem Content="Auto"/>
+                  <ComboBoxItem Content="ETC2"/>
+                  <ComboBoxItem Content="ASTC + ETC2"/>
+                  <ComboBoxItem Content="Uncompressed"/>
+                </ComboBox>
               </StackPanel>
               <StackPanel Classes="form-row">
                 <TextBlock Classes="label" Text="Validation"/>

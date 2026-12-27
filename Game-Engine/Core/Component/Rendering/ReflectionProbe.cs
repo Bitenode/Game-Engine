@@ -22,6 +22,13 @@ public sealed class ReflectionProbe : Behavior
         public bool IsHdr { get; set; }
         /// <summary>RGBA16F cubemap faces were not framebuffer-complete on this context; stay on RGBA8.</summary>
         public bool HdrUnsupported { get; set; }
+        /// <summary>Mip chain holds GGX-prefiltered radiance (sampled with the roughness remap), not box mips.</summary>
+        public bool GgxFiltered { get; set; }
+        /// <summary>Last sampled mip level of <see cref="Cubemap"/>.</summary>
+        public int MaxMip { get; set; }
+        /// <summary>Diffuse irradiance / π of the last capture (valid when <see cref="HasAmbientSH"/>).</summary>
+        public Game_Engine.Core.Rendering.SH9 AmbientSH { get; set; }
+        public bool HasAmbientSH { get; set; }
     }
 
     public static readonly List<ReflectionProbe> ActiveProbes = new(4);
@@ -53,6 +60,15 @@ public sealed class ReflectionProbe : Behavior
 
     /// <summary>Capture into an RGBA16F cubemap (linear HDR); falls back to RGBA8 where float targets are unsupported.</summary>
     [Persist] public bool Hdr { get; set; } = true;
+
+    /// <summary>
+    /// Mip chain filtering. Auto = GGX importance-sampled prefiltering (plus diffuse SH ambient) in Linear projects,
+    /// the legacy box-filtered mips in Gamma.
+    /// </summary>
+    [Persist] public ProbeFiltering Filtering { get; set; } = ProbeFiltering.Auto;
+
+    /// <summary>Resolved filtering for the active color space.</summary>
+    public bool UsesGgx(bool linear) => Filtering == ProbeFiltering.GGX || (Filtering == ProbeFiltering.Auto && linear);
 
     /// <summary>First allocated GPU cubemap across active GL contexts (for Inspector display).</summary>
     [HideInInspector]
@@ -108,6 +124,8 @@ public sealed class ReflectionProbe : Behavior
             kv.Value.Cubemap?.Dispose();
             kv.Value.Cubemap = null;
             kv.Value.HasCaptured = false;
+            kv.Value.GgxFiltered = false;
+            kv.Value.HasAmbientSH = false;
             kv.Value.NeedsCapture = true;
             kv.Value.FrameCounter = 0;
         }
@@ -156,6 +174,8 @@ public sealed class ReflectionProbe : Behavior
         state.IsHdr = hdr;
         state.NeedsCapture = true;
         state.HasCaptured = false;
+        state.GgxFiltered = false;
+        state.HasAmbientSH = false;
         return state;
     }
 
@@ -248,4 +268,14 @@ public enum ProbeRefreshMode
 {
     Baked,
     Realtime
+}
+
+public enum ProbeFiltering
+{
+    /// <summary>GGX in Linear projects, Box in Gamma.</summary>
+    Auto,
+    /// <summary>Legacy glGenerateMipmap box chain.</summary>
+    Box,
+    /// <summary>GGX importance-sampled prefiltered chain (URP-style roughness → mip mapping).</summary>
+    GGX,
 }

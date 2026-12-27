@@ -4,6 +4,8 @@
 #define PI 3.14159265359
 #endif
 
+#include "Common/AmbientSH.glsl"
+
 // ---------------------------------------------------------------------------
 // Microfacet BRDF terms (Cook-Torrance / metallic-roughness)
 // ---------------------------------------------------------------------------
@@ -74,20 +76,39 @@ vec3 SkyHemisphereTint(vec3 dir)
     return mix(groundCol, sky, smoothstep(0.2, 0.65, up));
 }
 
-// Smooth procedural sky-hemisphere reflection when no ReflectionProbe is active
-vec3 ProceduralSkyIBL(vec3 R, float roughness, float ambient)
+// Smooth procedural sky-hemisphere reflection when no ReflectionProbe is active.
+// minAmbient: legacy floor (0.08) for Gamma; Linear color space passes 0.
+vec3 ProceduralSkyIBL(vec3 R, float roughness, float ambient, float minAmbient)
 {
     vec3 env = SkyHemisphereTint(R);
     vec3 avg = vec3(0.92, 0.94, 0.98);
     env = mix(env, avg, clamp(roughness * roughness, 0.0, 1.0));
-    return env * max(ambient, 0.08);
+    return env * max(ambient, minAmbient);
+}
+
+vec3 ProceduralSkyIBL(vec3 R, float roughness, float ambient)
+{
+    return ProceduralSkyIBL(R, roughness, ambient, 0.08);
 }
 
 // Diffuse sky tint (unitless). Multiply by uAmbient outside.
+// minAmbient: legacy floor (0.05) for Gamma; Linear color space passes 0.
+vec3 DiffuseIrradianceApprox(vec3 N, float ambient, float minAmbient)
+{
+    return SkyHemisphereTint(N) * max(ambient, minAmbient);
+}
+
 vec3 DiffuseIrradianceApprox(vec3 N, float ambient)
 {
     // Keep near unit energy so skybox ambient still lifts the scene.
-    return SkyHemisphereTint(N) * max(ambient, 0.05);
+    return DiffuseIrradianceApprox(N, ambient, 0.05);
+}
+
+// Diffuse ambient: the sky/probe SH when bound (Skybox environment lighting), else the legacy hemisphere tint.
+vec3 AmbientIrradiance(vec3 N, float ambient, float minAmbient)
+{
+    if (uHasAmbientSH != 0) return EvaluateAmbientSH(N);
+    return DiffuseIrradianceApprox(N, ambient, minAmbient);
 }
 
 /// Specular IBL term using split-sum: prefilteredColor * EnvBRDF(F0, rough, NdotV)
@@ -100,9 +121,10 @@ vec3 EvaluateSpecularIBL(vec3 prefilteredColor, vec3 F0, float roughness, float 
 }
 
 /// Diffuse + specular ambient for metallic-roughness (no probe).
+/// legacyFloors: keep the Gamma-era ambient floors (false in Linear color space).
 vec3 EvaluateAmbientPBR(
     vec3 albedo, float metallic, float roughness,
-    vec3 N, vec3 V, float ambient, float ao, float shadowFill)
+    vec3 N, vec3 V, float ambient, float ao, float shadowFill, bool legacyFloors)
 {
     float NdotV = max(dot(N, V), 0.0);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
@@ -110,11 +132,11 @@ vec3 EvaluateAmbientPBR(
     vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
 
     // Bright ambient matching prior Lambert fill: albedo * ambient * mild sky tint.
-    vec3 irradiance = DiffuseIrradianceApprox(N, ambient);
+    vec3 irradiance = AmbientIrradiance(N, ambient, legacyFloors ? 0.05 : 0.0);
     vec3 diffuse = kD * albedo * irradiance;
 
     vec3 R = reflect(-V, N);
-    vec3 prefiltered = ProceduralSkyIBL(R, roughness, ambient);
+    vec3 prefiltered = ProceduralSkyIBL(R, roughness, ambient, legacyFloors ? 0.08 : 0.0);
     // Specular IBL is a highlight, not the main fill — keep it modest without a probe.
     vec3 specular = EvaluateSpecularIBL(prefiltered, F0, roughness, NdotV, 0.45);
 
@@ -122,9 +144,18 @@ vec3 EvaluateAmbientPBR(
     return (diffuse * fill + specular) * ao;
 }
 
+vec3 EvaluateAmbientPBR(
+    vec3 albedo, float metallic, float roughness,
+    vec3 N, vec3 V, float ambient, float ao, float shadowFill)
+{
+    return EvaluateAmbientPBR(albedo, metallic, roughness, N, V, ambient, ao, shadowFill, true);
+}
+
 // ---------------------------------------------------------------------------
 // Direct lighting
 // ---------------------------------------------------------------------------
+
+#include "Common/LocalLights.glsl"
 
 // Evaluate direct Cook-Torrance BRDF contribution for one light.
 // radiance = lightColor * intensity (* attenuation). Engine lights are authored for a

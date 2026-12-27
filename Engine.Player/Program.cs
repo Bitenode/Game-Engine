@@ -50,6 +50,16 @@ internal static class Program
                 showFps = true;
         }
 
+#if NATIVE_WINDOW_HOST
+        var native = Game_Engine.NativeHost.NativeWindowOptions.Parse(args, Environment.GetEnvironmentVariable);
+        if (native.Enabled)
+        {
+            Environment.ExitCode = Game_Engine.NativeHost.GlfwPlayerHost.Run(native, buildJson, showFps);
+            FileLogger.Shutdown();
+            return;
+        }
+#endif
+
         if (buildJson == null)
         {
             const string msg = "Could not find Data/build.json. Place it next to the executable or pass its path as an argument.";

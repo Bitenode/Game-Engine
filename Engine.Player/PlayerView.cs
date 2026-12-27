@@ -152,6 +152,7 @@ public class PlayerView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         {
             _glCtx = new GLContext(name => gl.GetProcAddress(name));
             var g = _glCtx.GL;
+            Log.Info($"[PlayerView] Avalonia GL context: GL_VERSION='{_glCtx.VersionString}' GL_RENDERER='{g.GetStringS(StringName.Renderer)}' ES={_glCtx.IsES}");
             _res = new ViewRenderResources();
             int shadowRes = ProjectQualitySettings.Current.EffectiveShadowResolution(Light.FindMainLight()?.ShadowResolution ?? 2048);
             _res.Initialize(g, _glCtx.IsES, shadowResolution: shadowRes, csmResolution: shadowRes);

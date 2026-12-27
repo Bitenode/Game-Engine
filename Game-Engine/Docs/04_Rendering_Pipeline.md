@@ -2,7 +2,11 @@
 
 ## Overview
 
-The engine uses a GPU-accelerated rendering pipeline built on Silk.NET OpenGL (or OpenGL ES 3.0 via ANGLE on Windows), supporting both **forward** (Scene View and fallback) and **deferred** (desktop Game View, standalone `Engine.Player`, and **Xbox UWP when shaders link**) paths. Editor `GameView` and standalone `PlayerFrameRenderer` share `GameRenderPipeline` helpers. When a `PostProcessVolume` is active, both hosts run bloom, fog, color grading, vignette, FXAA, underwater, **Depth of Field**, and **Volumetric Fog**. **SSAO, SSR, and TAA** require the deferred G-Buffer path. On **Xbox UWP**, deferred is attempted when project `useDeferredRendering` is true (`XboxRenderingRuntime`); failed links or incomplete G-Buffer FBOs keep `PreferForward` and per-frame forward fallback. Override with env `GAMEENGINE_XBOX_DEFERRED=0|1`. All editor rendering happens inside Avalonia's `OpenGlControlBase`, where each view maintains its own `ResourceCache` instance tied to its GL context to avoid cross-context resource issues.
+The engine uses a GPU-accelerated rendering pipeline built on Silk.NET OpenGL (or OpenGL ES 3.0 via ANGLE on Windows), supporting both **forward** (Scene View and fallback) and **deferred** (desktop Game View, standalone `Engine.Player`, and **Xbox UWP when shaders link**) paths. Editor `GameView` and standalone `PlayerFrameRenderer` share `GameRenderPipeline` helpers.
+
+**Post-processing** is gated by `ProjectQualitySettings.AllowPostProcessing` (`quality.postProcessing` in `rendering.json`). When it is on, volumes can enable bloom, fog, grading, vignette, FXAA, underwater, **depth of field**, **volumetric fog**, and (when the tier allows) **SSAO/GTAO**, **SSR**, and **TAA**. Tone mapping, color grading, and FXAA still run when post effects are off so the frame does not clip. Screen-space AO/reflections/temporal resolve on the **legacy** path require deferred G-buffer + lighting; the **motion-vector TAA** tier can also run on forward and on planets when enabled (see [Temporal anti-aliasing](#temporal-anti-aliasing-taa)).
+
+On **Xbox UWP**, deferred is the default when project `useDeferredRendering` is true and GBuffer + DeferredLight link (`XboxRenderingRuntime`). Failed links keep `PreferForward`. An incomplete G-buffer falls back for that frame only; once a complete FBO succeeds, deferred stays the default. Override with env `GAMEENGINE_XBOX_DEFERRED=0|1`. Internal 3D is scaled off-screen (1080p on Series S when the panel is larger) and presented at panel size with FSR1; `PlayerFrameState.RenderScale` stays 1 so UI is not letterboxed. Dynamic resolution uses CPU frame time (Xbox GPU timers are unavailable). All editor rendering happens inside Avalonia's `OpenGlControlBase`, where each view maintains its own `ResourceCache` instance tied to its GL context to avoid cross-context resource issues.
 
 ---
 
@@ -33,13 +37,15 @@ Each frame, both SceneView and GameView execute these passes in order:
 
 **Profiler triangle/draw counts:** `Profiler.ShadowPassDepth` suppresses draw/triangle/batch accumulation during shadow map rendering so cascaded shadow passes do not multiply on-screen HUD stats.
 
+**Game View play pacing:** while **Playing**, logic ticks are tied to completed renders when VSync is on (or the cap is ≥ 60 Hz): `OnOpenGlRender` finishes, then the next `TickUpdate` is queued on the UI thread so simulation does not outrun the display. A 16 ms backup timer still runs when the view is hidden or minimized. `_renderInFlight` prevents piling up Avalonia compositor work.
+
 ---
 
 ## Shadow Mapping
 
 ### Setup
 - **Desktop Editor & `Engine.Player` (CSM):** 4-cascade texel-snapped `CascadedShadowMap` (CSM) covering up to `MaxShadowDistance` = **160 world units**, with 10% cascade-border blending (`SampleShadowCascaded` in `Common/Shadows.glsl`)
-- **Xbox UWP (`#if XBOX_UWP`):** **2-cascade** texel-snapped CSM (resolution clamped **256–512** per map; host default **384×384**, `MaxShadowDistance` = **120** world units) plus a fallback `ShadowMapGPU` at the same resolution. Far cascade skips planet-leaf shadow draws via `SkipPlanetLeafShadows` so crust LOD meshes are not redrawn at full cost for both cascades. `XboxGameLoop` logs the budget; desktop is unchanged. Still uses `SampleShadowCascaded` in planet/standard shaders when cascades are bound.
+- **Xbox UWP (`#if XBOX_UWP`):** **2-cascade** texel-snapped CSM (resolution clamped **256–512** per map; host default **384×384**, `MaxShadowDistance` = **120** world units) plus a fallback `ShadowMapGPU` at the same resolution. Far cascade skips planet-leaf shadow draws via `SkipPlanetLeafShadows` so crust LOD meshes are not redrawn at full cost for both cascades. Local shadows use a conservative atlas (**≤1024**, one shadowed spot, no cube shadows); allocate failure leaves local lights unshadowed. `XboxGameLoop` logs the budget; desktop is unchanged. Still uses `SampleShadowCascaded` in planet/standard shaders when cascades are bound.
 - **Type:** Directional light orthographic projection per cascade
 - **Light direction:** Computed from the active directional `Light` (or `Skybox.SunElevation` / `Skybox.Yaw` fallback)
 - **Main light drives the maps:** the main light (first enabled directional light, else any light; `Light.FindMainLight`) owns the shadow maps. Its *Cast Shadows*, *Shadow Resolution* (clamped to the project cap, 256–4096), *Cascade Count* (1–4, clamped to the project's Max cascades) and *Cascade Split Lambda* (0 = uniform, 1 = logarithmic) take effect immediately; maps are rebuilt only when resolution or cascade count changes. With *Cast Shadows* off — or **Shadows** off in Quality Settings — the shadow pass is skipped and receivers render fully lit. Game View, Engine.Player and Scene View share this logic.
@@ -58,8 +64,40 @@ Each frame, both SceneView and GameView execute these passes in order:
 - **Shadows**: master switch for real-time shadows (Game View, player, Scene View).
 - **Shadow resolution cap / Max cascades**: upper bounds for the main light's *Shadow Resolution* and *Cascade Count*.
 - **Render scale (0.5–2.0)**: the 3D scene renders at this fraction of the Game View / player resolution and is resampled during post-processing; UI and particles stay at native resolution. Scene View is not scaled.
-- **VSync / Target frame rate**: sets the play-view update/render tick (VSync on = 60 Hz, or slower with a cap; off = the cap, or uncapped). The Avalonia compositor is always display-synced, so it cannot run faster than the monitor refresh.
+- **VSync / Target frame rate**: sets the backup play-view tick interval (`ProjectQualitySettings.FrameIntervalMs`). With VSync on (or cap ≥ 60), the main loop is still paced by finished renders (see [Render Loop](#render-loop)).
+- **Post processing** (`postProcessing`): master switch for optional effects (bloom, SSAO/GTAO, SSR, TAA, DoF, volumetric fog, vignette, auto exposure). Off keeps tone map + grading + FXAA.
+- **Color space** (`colorSpace`: `Gamma` | `Linear`): Linear projects decode color textures and colors to linear light, light in linear space, and encode to sRGB on present. New projects start in Linear. Projects that never saved `colorSpace` stay Gamma. Color space is project-wide and is not changed by the Low/Medium/High/Ultra presets.
 - Editing any field switches the preset to **Custom**. Changes preview live; **Save** persists them; closing without saving reverts.
+
+Per-platform tiers (Desktop / Android / Xbox) can override the Default block when **Use a separate tier** is checked in **Settings → Quality Settings…**.
+
+### Extended quality keys (`rendering.json` → `quality`)
+
+These sit beside the preset table and are not changed by Low/Medium/High/Ultra unless you edit them in **Quality Settings…**. New projects start with `ProjectQualitySettings.ApplyModernDefaults` (motion-vector TAA, GTAO, Hi-Z SSR, FSR1, clustered lighting, G-buffer decals); existing projects keep what they saved:
+
+| Key / property | Role |
+|----------------|------|
+| `msaa` | Forward off-screen MSAA samples (1/2/4/8). Deferred ignores MSAA. |
+| `shadowDistance` | Directional CSM range (world units); 0 = engine default (160 desktop, 120 Xbox). |
+| `maxTextureSize`, `textureMipLimit`, `lodBias` | Import/render texture and mesh LOD caps. |
+| `maxLightsPerObject` | Forward Standard shader point/spot loop (1–8). |
+| `maxShadowedSpotLights`, `maxShadowedPointLights` | Local shadow atlas budget (−1 = derive from shadow cap). |
+| `ssao` | Tier SSAO sample cap: `Off` / `Low` / `Medium` / `High`. |
+| `aoMethod` | `Ssao` (hemisphere kernel) or `Gtao` (ground-truth AO + temporal accumulate + specular occlusion). |
+| `ssr`, `ssrMode` | Tier allows SSR; `Legacy` linear march vs `HiZ` pyramid trace (`SsrHiZPass`). |
+| `bloom`, `volumetricFog`, `volumetricFogMaxSteps`, `fogLocalLights` | Effect caps; local fog lights need `clusteredLighting` (0–16 samples per ray). |
+| `taa`, `taaMode` | `Legacy` (depth reprojection, deferred, no planets) vs `MotionVectors` (`TaaResolveMV.frag.glsl`). |
+| `taaForward`, `taaPlanets` | Motion-vector TAA on forward path / while a planet is active. |
+| `motionVectorOverlays` | Second draw of grass, forest canopy, planet/cloud/water overlays into the velocity buffer (reduces ghosting; extra GPU cost; default off). |
+| `upscaler`, `fsrSharpness` | `Bilinear` or `Fsr1` (EASU + RCAS) when render scale &lt; 1 or dynamic resolution is active. |
+| `dynamicResolution`, `dynResMinScale`, `dynResMaxScale`, `dynResTargetMs` | Scales `W×H` between min/max to hold a GPU time budget (sum of `GpuPassTimers` when available). |
+| `clusteredLighting`, `maxVisibleLights`, `maxLightsPerCluster` | 3D clustered point/spot lights (`ClusteredLightSystem`) shared by deferred, forward, particles, and fog. |
+| `dynamicShadowResolution`, `cacheStaticShadows` | Per-tile local shadow size from screen coverage; reuse static tiles. |
+| `gbufferDecals` | Projected decals write G-buffer albedo/roughness before lighting instead of unlit overlays. |
+| `motionBlur`, `sunShafts` | The tier allows these volume effects (default on; off in the recommended Android tier). |
+| `defaultPostEffects` | Runs bloom, ambient occlusion and TAA when the scene has no volume of its own, or only the one `PlanetPlayerSpawner` adds. Default off. |
+
+**Allowing is not enabling.** Quality settings only allow or cap effects. An effect runs, and its GPU timer reads above 0, when a `PostProcessVolume` (or `defaultPostEffects`) also asks for it. `PostEffectsStatus.Describe()` reports which effects run and which the tier turned off, in the Quality Settings window and in `[FrameProfile]`.
 
 ### Shadow Pass
 1. Compute sun direction and split the camera frustum into 4 cascades (texel-snapped to eliminate shimmering during camera movement)
@@ -91,7 +129,7 @@ Shadow sampling is shared across Standard, Deferred, and Terrain shaders via `Co
 
 ### Modular GLSL architecture
 
-Built-in shaders ship as **51 embedded `.glsl` files** under `Core/Rendering/Shaders/` (folders: `Common/`, `Core/`, `Terrain/`, `Planet/`, `Effects/`, `PostProcess/`, `Editor/`, `UI/`). Shared headers include `FrameGlobals.glsl`, `LightingGlobals.glsl`, `PBR.glsl`, `Shadows.glsl`, and `Skinning.glsl`. Planet additions include `PlanetRings.vert/frag.glsl` (tilted annular bands with planet self-shadow).
+Built-in shaders ship as **84 embedded `.glsl` files** under `Core/Rendering/Shaders/` (folders: `Common/`, `Core/`, `Terrain/`, `Planet/`, `Effects/`, `PostProcess/`, `Editor/`, `UI/`). Shared headers include `FrameGlobals.glsl`, `LightingGlobals.glsl`, `PBR.glsl`, `Shadows.glsl`, and `Skinning.glsl`. Planet additions include `PlanetRings.vert/frag.glsl` (tilted annular bands with planet self-shadow).
 
 | Component | Role |
 |-----------|------|
@@ -107,6 +145,16 @@ Built-in shaders ship as **51 embedded `.glsl` files** under `Core/Rendering/Sha
 **ANGLE binary cache:** `ShaderProgram.BinaryCacheDirectory` defaults to `%LOCALAPPDATA%\GameEngine\ShaderCache` in the editor and desktop player (`.glbin` keyed by GPU driver, ANGLE DLL stamp, and preprocessed sources). Xbox builds use their own `LocalCache\Shaders` path.
 
 New rendering code should prefer `ShaderLibrary.GetOrCreate(gl, isES)` over compiling raw strings so variants, UBO binding, hot-reload, and caching stay consistent.
+
+### Shader prewarm (`ShaderPrewarmList` + `ShaderPrewarmScheduler`)
+
+After load (and when quality, deferred vs forward, shader reload generation, or scene content changes), each `ViewRenderResources` instance schedules background compilation of programs that would otherwise link on first use:
+
+1. **`ScenePrewarmFeatures.Scan`** walks the scene once (disabled objects included) for terrain, planets, decals, half-res particles, and active post volumes (TAA/SSAO/SSR).
+2. **`ShaderPrewarmList.Build`** returns a list of `(vert, frag, optional variant)` entries from the active `ProjectQualitySettings` and scene features (motion-vector TAA variants, GTAO, Hi-Z SSR, FSR passes, G-buffer terrain/planet variants, overlay velocity shaders, particle composite, IBL filter, etc.). Unknown scenes use the quality-driven superset.
+3. **`ShaderPrewarmScheduler`** waits **`StartDelayFrames` (3)** after a list rebuild, then calls `ShaderLibrary.PumpPrewarm` for up to **`ShaderPrewarm.DefaultFrameBudgetMs`** per frame (or uses `KHR_parallel_shader_compile` when supported). `GameView`/`PlayerView` call `ViewRenderResources.PumpShaderPrewarm` from `OnOpenGlRender` so prewarm shares the view's GL context. Set `ShaderPrewarmScheduler.Enabled = false` to disable (first-use hitches return).
+
+Program binaries are still read/written through `ShaderProgram.BinaryCacheDirectory` (see ANGLE cache above).
 
 ### Standard Shader (StandardVert + StandardFrag)
 
@@ -238,14 +286,18 @@ Full-screen post-processing composite pass.
 | **FXAA** | Fast approximate anti-aliasing — edge detection and directional blur |
 | **SSAO** | Screen-space ambient occlusion pass before the composite (optional via `PostProcessVolume.SSAOEnabled`) |
 | **SSR** | Screen-space reflections (ray-marched in deferred pipeline) |
-| **TAA** | Temporal anti-aliasing with frame history blend and sharpening |
+| **TAA** | **Legacy:** depth reprojection + neighborhood clamp (`TaaResolve.frag.glsl`). **Motion vectors:** Catmull-Rom history, variance clip, disocclusion reject (`TaaResolveMV.frag.glsl`); see [Temporal anti-aliasing (TAA)](#temporal-anti-aliasing-taa) |
 | **Depth of Field** | 2-pass separable bokeh DoF (`PostProcess/DepthOfField.frag.glsl`) with focus distance, aperture, focal length, and near/far blur |
 | **Bloom** | Multi-level bloom chain (`BloomChain`, `PostProcess/Bloom.frag.glsl`): soft-knee prefilter (`BloomThreshold`, `BloomKnee`), 13-tap downsample through `BloomIterations` mips (max 8), additive tent upsample; composited on unit 2. Falls back to the legacy single-pass 9-tap bloom when the chain shader is unavailable |
 | **Auto Exposure** | Average log-luminance of the HDR scene reduced to 1×1 (`PostProcess/Exposure.frag.glsl`), adapted over time (`AutoExposureKey`, `AutoExposureMin/Max`, `AutoExposureSpeedUp/Down`) and applied before tone mapping (unit 3). HDR scenes only |
 | **Fog** | World-position Distance & Height Fog reconstructed from `uDepthTex` with configurable color, density, start/end, and height falloff |
-| **Color Grading** | Color filter + Exposure (pre tone-map), Brightness, Contrast, Saturation, then Lift / Gamma / Gain (post tone-map, offsets around neutral so defaults are a no-op) |
-| **Tone Mapping** | HDR to LDR conversion — Reinhard or ACES filmic methods |
+| **Color Grading** | `GradingMode` **Legacy**: color filter + exposure (pre tone-map), then Brightness, Contrast, Saturation, Lift / Gamma / Gain in display space (offsets around neutral so defaults are a no-op). **Lut**: a 32³ LUT baked on the CPU when settings change (`ColorGradingLut`, unit 4) and indexed by a log2 shaper of exposed linear HDR color: white balance (`Temperature`/`Tint`, CAT02 LMS), log contrast around middle grey, color filter, saturation, `Shadows`/`Midtones`/`Highlights` (with `ShadowsStart/End`, `HighlightsStart/End`), Lift / Gamma / Gain, tone mapper, sRGB encode, Brightness, then an optional `.cube` LUT (`LutPath`, `LutContribution`) in display space. **Auto** (default) = Lut in Linear projects, Legacy in Gamma projects |
+| **Exposure** | `ExposureMode` **Multiplier** (`Exposure` × 2^`ExposureCompensation`, default) or **EV100** (2^`ExposureCompensation` / (1.2 · 2^`ExposureEV100`)); multiplied by auto exposure |
+| **Tone Mapping** | HDR to LDR conversion — None, Reinhard, ACES (Hill's ACESFitted in Linear projects; legacy Narkowicz fit with `x *= 0.6` in Gamma projects), Khronos PBR Neutral, AgX. Linear projects add ±1 LSB triangular dither before the 8-bit output |
 | **Vignette** | Darkened edges — configurable intensity and smoothness |
+| **Motion blur** | Camera movement only: depth reprojection with the previous camera (`CameraMotionHistory`), skipped on cuts and teleports. Moving objects are not blurred |
+| **Sun shafts** | Screen-space light streaks from the main directional light toward the sky, when the sun is on or near the screen |
+| **Sharpen**, **Chromatic aberration**, **Film grain** | Part of the same final pass; each is off by default |
 | **Underwater** | Wave distortion, underwater fog, caustic patterns, color absorption (blue channel boosted, red absorbed). Planet Game View enables this only while `RigidbodyPlayer` is swimming **and** the head/camera is under the water table — surface float and weather fog do not turn it on |
 
 **Local volume blending:** `PostProcessVolume.SampleBlended(...)` evaluates all active global and oriented-box local volumes around the camera position, blending settings smoothly by priority and `BlendDistance`.
@@ -544,19 +596,29 @@ Rendered when `PostProcessVolume.VolumetricFogEnabled` is `true`. Uses a dedicat
 ### Post-Processing Pass (True HDR `RGBA16F` & Single-Pass Tone Mapping)
 1. `SceneFbo` is allocated via `GPUFramebuffer.SetupHdrColorDepth` (`RGBA16F` linear color + depth, `IsHdr = true`). If a driver/ES context lacks float color-buffer renderability, `SetupHdrColorDepth` detects FBO incompleteness and falls back automatically to `RGBA8` (`IsHdr = false`).
 2. When rendering into an HDR `SceneFbo`, `SceneRenderer.HdrOutputActive` sets `uHdrOutput = 1` on `Standard.frag.glsl`, `DeferredLighting.frag.glsl`, `PlanetTerrain.frag.glsl`, and Surface Forward shaders so they output linear HDR radiance without premature Reinhard compression. LDR targets (ReflectionProbe cubemaps, previews, and `RGBA8` fallback) keep `uHdrOutput = 0`.
-3. `PostProcessVolume.SampleBlended(...)` resolves blended global + oriented-box local settings. Optional pre-composite passes run in order via `GameRenderPipeline`: **SSAO** → **SSR** → **Volumetric Fog** → **TAA** → **2-pass separable bokeh Depth of Field** (`DepthOfField.frag.glsl`). On **deferred** paths (desktop and Xbox when GBuffer + DeferredLight link), SSAO/SSR/TAA sit between deferred lighting and the final composite when the volume enables them. On **forward** paths (Xbox fallback), **Volumetric Fog** runs after the forward scene when enabled; DoF runs inside `RunPostProcessAndPresent` before `PostProcess.frag.glsl`. Xbox clamps SSAO samples to **≤16**. When `SceneFbo.IsHdr` is true, VolFog / SSR / DoF scratch FBOs use `SetupHdrColorDepth` so bloom and tone mapping retain highlights; if the scene fell back to LDR, `ApplyPostProcessing` adjusts bloom threshold and tone-map behavior to avoid double tonemapping.
+3. `PostProcessVolume.SampleBlended(...)` resolves blended global + oriented-box local settings. **Deferred** (`GameRenderPipeline.RenderDeferred`): optional **GTAO** (`GtaoPass`) or **SSAO** (+ separable blur) runs **before** `RenderDeferredLighting` when the tier and volume allow AO. After lighting, `RunPostDeferredEffects` runs **SSR** (legacy or **Hi-Z**) → **Volumetric Fog** → **TAA** (`RunTemporalResolve`). **Forward** paths run volumetric fog after the world pass when enabled; motion-vector TAA can run when `taaForward` is on. **Depth of field**, bloom chain, auto exposure, **FSR upscale** (when upscaler = FSR1 and scale &lt; 1), and the final `PostProcess.frag.glsl` composite run in `RunPostProcessAndPresent`. Xbox clamps SSAO samples to **≤16**. When `SceneFbo.IsHdr` is true, effect scratch FBOs use `SetupHdrColorDepth` so bloom and tone mapping retain highlights; if the scene fell back to LDR, `ApplyPostProcessing` adjusts bloom threshold and tone-map behavior to avoid double tonemapping.
+
+#### Temporal anti-aliasing (TAA)
+
+| Piece | Description |
+|-------|-------------|
+| **Halton jitter** | `GameRenderPipeline.ApplyClipJitter` offsets the projection matrix; `TemporalState` stores current/previous view-projection for reprojection. |
+| **Velocity buffer** | Deferred: G-buffer RT3 (`MotionVectors` variant on `GBuffer.frag.glsl`). Cleared to an "unknown motion" sentinel so sky pixels fall back to depth reprojection. Planet terrain uses `GBUFFER_PASS` when planets are in the deferred path. |
+| **Overlay velocity** | Optional (`motionVectorOverlays`): `RenderOverlayVelocity` redraws grass, forest canopy, planet/cloud/water (and reactive atmosphere) into a velocity RT for motion-vector TAA. |
+| **When TAA runs** | `GameRenderPipeline.TemporalAAActive`: volume `TAAEnabled`, tier `AllowTaa`, and `taaMode`. **Legacy** requires deferred and disables on planets. **MotionVectors** respects `taaForward` and `taaPlanets`. |
+| **Resolve** | `RunTemporalResolve` chooses legacy vs MV shader; history ping-pongs in `ViewRenderResources.Temporal`. |
 
 #### Xbox vs Editor — SSAO / SSR / TAA checklist
-1. Confirm deferred: Xbox `LocalState\player.log` → `[Host] Render path: deferred (GBuffer + DeferredLight)` (and `ssao` / `ssr` / `taa` shader lines). Forward path cannot show SSAO/SSR/TAA.
-2. Enable on a `PostProcessVolume`: `SSAOEnabled`, `SSREnabled`, `TAAEnabled` (Inspector or scene). `PlanetPlayerSpawner` with `AttachPostProcess` turns on **light SSAO** on Xbox only; desktop spawn keeps SSAO off — flip the volume for Editor parity tests.
-3. Expectation: planet terrain may still be a **forward overlay** after deferred lighting, so crust AO/reflections can look weaker than Editor; G-Buffer opaques show contact AO more clearly.
-4. Perf: watch `FrameProfile` Shadows / Post in `player.log`. Full console checklist lives in [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md#xbox-vs-editor--postprocess-visual-checklist-ssao--ssr--taa).
-4. Bind `PostProcess.frag.glsl` with scene color and `uDepthTex`, applying: FXAA → Bloom (bloom-chain texture on unit 2, or legacy 9-tap `> uBloomThreshold`) → World-Position Distance & Height Fog → Color filter × Exposure × Auto Exposure (unit 3) + Single-Pass Tone Mapping (Reinhard / ACES) → Display-Space Color Grading (Brightness, Contrast, Saturation, Lift/Gamma/Gain) → Vignette → Underwater. The bloom chain and exposure reduction run in `GameRenderPipeline.RunPostProcessAndPresent` just before this pass. Motion blur is not implemented. ACES uses the Narkowicz fit with `x *= 0.6` pre-exposure inside `ACESFilm()` before the rational polynomial so default exposure does not blow out typical PBR highlights.
+1. Confirm deferred: Xbox `LocalState\player.log` → `[Host] Render path: deferred (GBuffer + DeferredLight)`, `[XboxProbe]` limits, and chosen G-buffer RT formats (and `ssao` / `ssr` / `taa` shader lines). Forward path cannot show SSAO/SSR/TAA.
+2. Enable on a `PostProcessVolume`: `SSAOEnabled`, `SSREnabled`, `TAAEnabled` (Inspector or scene). `PlanetPlayerSpawner` with `AttachPostProcess` turns on **light SSAO** and **TAA** on Xbox; desktop spawn keeps SSAO off. SSR stays volume-gated.
+3. Expectation: while deferred is active, planet crust prefers Linear + `GBUFFER_PASS` (Xbox Auto crust also writes the G-buffer in Gamma). Vegetation, water, and atmosphere stay forward. Hi-Z SSR needs RGBA16F; otherwise legacy SSR. Missing velocity → TAA depth reprojection.
+4. Perf: watch `FrameProfile` Shadows / Post in `player.log`. Internal 3D is 1080p when the panel is larger. Full console checklist lives in [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md#xbox-vs-editor--postprocess-visual-checklist-ssao--ssr--taa).
+4. Bind `PostProcess.frag.glsl` with scene color and `uDepthTex`, applying: FXAA → Bloom (bloom-chain texture on unit 2, or legacy 9-tap `> uBloomThreshold`) → World-Position Distance & Height Fog → Color filter × Exposure × Auto Exposure (unit 3) + Single-Pass Tone Mapping (Reinhard / ACES) → Display-Space Color Grading (Brightness, Contrast, Saturation, Lift/Gamma/Gain) → Vignette → Underwater. The bloom chain and exposure reduction run in `GameRenderPipeline.RunPostProcessAndPresent` just before this pass. Motion blur, sun shafts, sharpen, chromatic aberration and film grain run in this same shader. Tone mappers live in `Common/ToneMapping.glsl` (CPU mirror: `ToneMappingMath`). In Gamma projects ACES is the Narkowicz fit with `x *= 0.6` pre-exposure inside `ACESFilm()`; Linear projects use Hill's `ACESFitted()`. With Lut grading the tone map and grading come from the baked 3D LUT instead (see Color Grading above).
 5. When `SceneFbo.IsHdr` is true and no `PostProcessVolume` (or color grading) is active, `ApplyPostProcessing` automatically applies default single-pass ACES tone mapping (`Exposure = 1.0`) so linear HDR never clips.
 
 ### Rendering Debug Views (`RenderDebugMode`)
 `SceneRenderer.DebugViewMode` (exposed as a compact **Debug View** dropdown in the Scene View toolbar, shared with Game View) supports 10 live diagnostic modes via `uDebugViewMode` in `Standard.frag.glsl` / `DeferredLighting.frag.glsl` and `uToneMapCompare` in `PostProcess.frag.glsl`:
-- `Lit`, `Wireframe` (Desktop `glPolygonMode(FrontAndBack, Line)`; ES/ANGLE falls back to `RenderWireframeGL` without `GL_INVALID_ENUM`), `Albedo`, `Normals`, `Roughness`, `Metallic`, `Depth`, `SSAO`, `CsmCascades` (4-color view-depth tint for CSM split inspection), and `ToneMapCompare` (3-way vertical split in the same frame: Left = None, Middle = Reinhard, Right = ACES).
+- `Lit`, `Wireframe` (Desktop `glPolygonMode(FrontAndBack, Line)`; ES/ANGLE falls back to `RenderWireframeGL` without `GL_INVALID_ENUM`), `Albedo`, `Normals`, `Roughness`, `Metallic`, `Depth`, `SSAO`, `CsmCascades` (4-color view-depth tint for CSM split inspection), and `ToneMapCompare` (5-way vertical split in the same frame, left to right: None, Reinhard, ACES, Neutral, AgX; the legacy grading path is used so all panes share the same exposure and grading).
 
 ### Frustum Culling
 Each mesh has a bounding sphere computed from its vertices. Before drawing, the sphere (transformed to world space) is tested against the 6 frustum planes extracted from the view-projection matrix. Meshes outside the frustum are skipped entirely.
@@ -602,7 +664,20 @@ Each mesh has a bounding sphere computed from its vertices. Before drawing, the 
 | 13   | Local shadow atlas |
 | 14   | Second reflection probe (`uEnvMap2`) |
 
-Deferred lighting: 0-2 G-buffer, 3 depth, 4 SSAO, 5 local shadow atlas, 6 `uEnvMap2`, 7-10 cascades, 11-13 tiled lights, 14 `uEnvMap`. Every sampler is assigned a unit explicitly — ANGLE rejects programs where a 2D and a cube sampler share a unit.
+Deferred lighting: 0-2 G-buffer, 3 depth, 4 SSAO (or GTAO output), 5 local shadow atlas, 6 `uEnvMap2`, 7-10 cascades, 11-13 tiled or **clustered** light buffers (`ClusteredLightSystem` when `clusteredLighting` is on), 14 `uEnvMap`. Every sampler is assigned a unit explicitly — ANGLE rejects programs where a 2D and a cube sampler share a unit.
+
+### Dynamic resolution
+
+`ViewRenderResources.DynamicRes` adjusts the internal render width/height each frame as a factor of `RenderScale` when `dynamicResolution` is enabled. The controller reads the summed GPU pass times from the previous measured frame (`GpuPass.Shadow` through `GpuPass.Ui`, including **Present**) or falls back to CPU frame time when timer queries are unavailable. Min/max scale and target milliseconds come from quality settings (`dynResTargetMs` = 0 derives from VSync/cap). UI, screen-space canvas, and the final present/upscale target stay at the viewport resolution. A single slow frame counts for at most 1.5× the average, and a scale that did not fit is retried only after a pause that doubles each time (240 to 1920 frames), because every change reallocates the render targets.
+
+### Profiling and diagnostics
+
+| System | Where | Notes |
+|--------|--------|------|
+| **`Profiler`** | Game View HUD, **Window → Profiler** | FPS, frame sections (Render, Scripts, Physics), draw/triangles, GPU memory estimate, script spike list, smoothed allocation rate. |
+| **`GpuPassTimers`** | Same panel (GPU section) | `GL_TIME_ELAPSED` rings per `GpuPass` (`Shadow`, `Scene`, `Lighting`, `PlanetGround`, `PlanetTrees`, `PlanetGrass`, `Overlays`, `Atmosphere`, `PlanetWater`, `Post`, `Particles`, `Present`, `Ui`). `Post` covers SSR, volumetric fog and TAA; bloom, DoF and the final effects are in `Present`; AO is in `Lighting`. **Post** in the HUD is **Post + Present** (screen-space chain + tone map/upscale to the framebuffer). Needs desktop GL 3.3+ or GLES with `GL_EXT_disjoint_timer_query` (often missing on ANGLE). Enabled with the profiler in Game View; dynamic resolution also reads timers when on. |
+| **`FrameProfile`** | Xbox `player.log`; editor `%LOCALAPPDATA%\GameEngine\Logs\editor-*.log` while **Playing** with profiler open | `GameView` logs `[FrameProfile]` every ~10 s: FPS, render vs output resolution, average and slowest GPU ms per pass, which post effects run, a processor line (speed of a fixed reference loop relative to the best of the session, thread count), CPU ms per slice (scripts, physics, planet plants/streaming, shadows, scene, post, particles, UI, **other** = editor wait/compositor). Includes slowest-frame breakdown, draw calls, GC pause, and model import count. |
+| **`GlDebug` groups** | RenderDoc / ANGLE captures | Pass labels (`SSR / Volumetric Fog / TAA`, `Particles`, etc.). |
 
 ### Terrain Shader
 | Unit   | Texture Type                |
@@ -629,6 +704,12 @@ Deferred lighting: 0-2 G-buffer, 3 depth, 4 SSAO, 5 local shadow atlas, 6 `uEnvM
 | **Splatmap versioning** | Per-context version counter avoids redundant GPU uploads |
 | **Index tracking** | MeshRenderer/MeshFilter pairing via index for fast component lookup |
 | **UI batching** | CanvasRenderer merges consecutive quads sharing a texture into single draw calls |
+| **Shader prewarm** | `ShaderPrewarmList` + `ShaderPrewarmScheduler` compile likely programs after load within a per-frame budget |
+| **Dynamic resolution** | Lowers render scale when GPU frame time exceeds the tier budget (timer-sum driven) |
+| **Clustered lights** | Single 3D grid upload replaces per-tile light lists for many point/spot lights |
+| **Vegetation buffer orphaning** | `PlanetGpuGrass`, `PlanetGpuTrees`, and `PlanetScatterRenderer` call `glBufferData(null)` before stream uploads to avoid CPU stalls waiting on the GPU. Compiled out on Xbox UWP |
+| **Planet culling** | `PlanetVisibility`: planet terrain and water patches are tested against the frustum and the planet's horizon, and terrain is drawn nearest first |
+| **Upload staging** | `UploadStaging` reuses one vertex array per thread instead of a large-object array per mesh |
 
 ---
 
@@ -697,12 +778,14 @@ Planet atmosphere rendering is now an isolated path and does not depend on `Skyb
 - **Planet shadows:** renderable planet leaf meshes are drawn in the shadow depth pass (`RenderPlanetLeafShadows`) unless `SkipPlanetLeafShadows` is set (Scene View during Play; Xbox UWP also skips leaf redraw on far CSM cascades). Crust-band `GeneratedCaveMesh` draws in the shadow pass only when `CameraBelowCrust`
 - **Atmosphere/cloud proxy:** when no dedicated atmosphere shell mesh exists, the renderer does **not** fall back to drawing all terrain leaves as a cloud shell (removed — that duplicated a full planet draw)
 - **Planet water pass:** `PlanetWaterFrag` — atmosphere-driven reflection, per-body tint arrays (slot **6** = lava), shore biome blend, mask discard. **Always prefers** `QuadNode.GeneratedWaterMesh` patches (same LOD grid as terrain, shoreline on the visible edge). The uniform `PlanetWater` orbit shell is a **far-orbit silhouette only** (no chunk patches, camera farther than ~1.6× radius, not inside crust) — it is not a fallback that floods grassland. Rendered **after** planet atmosphere and clouds so haze does not cover the surface. Double-sided, alpha blend, `DepthFunc.Lequal`, **depth write off**, reduced wave amplitude when near the crust. Standalone `PlayerView` compiles the same planet terrain / atmosphere / cloud / water shaders and calls `RefreshLodAroundCamera` plus these passes (the old player only drew heightmap terrain + planar water).
+- **Sky and haze:** `PlanetAtmosphere.frag.glsl` integrates single scattering along the view ray with an analytic air mass toward the sun, so there is no inner loop or lookup texture. It works from the ground to orbit, by day, twilight and night. `PlanetAtmosphere.SampleCount` sets the steps, limited to 4 / 6 / 8 / 12 at Low / Medium / High / Ultra and Custom.
+- **Cloud noise:** `CloudNoiseTexture` holds the cloud noise lattice as a tiling 64³ texture (unit 0).
 - **Atmosphere pass extras:** `PlanetAtmosphere.frag.glsl` can render compiled **aurora** curtain ribbons on the nightside polar cap (from `Aurora` biome nodes)
 - **Rings pass:** `SceneRenderer.RenderPlanetRings` draws `PlanetRings.vert/frag.glsl` immediately after atmosphere (alpha blend, depth write off) using ring radii/tilt/color from graph compile → `PlanetAtmosphere` ring properties (`EnableRings`, `RingInnerRadiusMul`, etc.)
 - **Cloud pass:** `PlanetCloudsFrag` is rendered as a dedicated planet pass
 - **Prop lighting fill:** when the camera is inside a planet atmosphere shell, Standard and deferred shaders set `uHasPlanetFill` / `uPlanetCenter` so placed props get the same radial sky-fill Lambert term as terrain (fixes props and campfires reading nearly black beside the ground)
 - **Planet point lights:** terrain pass binds up to four nearest enabled point lights (`BindNearestPointLights`) for campfires and local lamps on the crust
-- **Deferred + planet draw order:** opaque props and streamed landmarks go through `RenderGBufferPass`. Planet terrain/vegetation forward overlays run inside `RenderForwardOverlays` **before** transparents (`drawWorldBeforeTransparency` → `RenderPlanetSurface`), then atmosphere/clouds/water via `RenderWorldEffects`. There is no second full opaque pass that would overwrite deferred color or stomp scene depth (which would break glass/wall ordering).
+- **Deferred + planet draw order:** opaque props and streamed landmarks go through `RenderGBufferPass`. Planet crust that resolves deferred (`GBUFFER_PASS`, Linear Auto on desktop; Xbox Auto crust also writes the G-buffer) is drawn with the G-buffer. Vegetation stays a forward overlay inside `RenderForwardOverlays` **before** transparents (`drawWorldBeforeTransparency` → `RenderPlanetSurface`), then atmosphere/clouds/water via `RenderWorldEffects`. There is no second full opaque pass that would overwrite deferred color or stomp scene depth (which would break glass/wall ordering).
 - **Automatic Static-Mesh GPU Instancing (`SceneRenderer`):** When `SceneRenderer.EnableAutoInstancing` is enabled (default `true`), repeated opaque static props (non-skinned, non-terrain, non-tree, non-water, no custom `.shader`) sharing the same `(Mesh, Material, Color, DoubleSided, InvertFrontFace)` with count `>= SceneRenderer.AutoInstancingMinBatchSize` (default `4`) are automatically batched into a single `GPUMesh.DrawInstancedMatrices` call (`Standard.vert.glsl` `uInstanced = 2`, full per-instance `mat4` across locations `5–8`) across `RenderGPU` and `RenderGBufferPass`. Uses pooled per-frame scratch lists, a per-`ResourceCache` dynamic instance VBO released in `ResourceCache.FlushAll()` / `Dispose()`, and increments `Profiler.CountBatch()`.
 - **2-Tier GPU-instanced planet forests, rocks & grass:** `SceneRenderer.RenderPlanetVegetationAfterTerrain` renders `PlanetWholePlanetForest` (`PlanetForestCanopy.vert/frag.glsl`, 1 static-VBO draw call per planet at all camera altitudes with smooth Tier 1 ↔ Tier 2 crossfade), `PlanetGpuTrees` (`Standard.vert.glsl` `uInstanced = 1` + `GPUMesh.DrawInstanced`, 1 draw call per unique tree mesh/material batch), `PlanetScatterRenderer` (`Standard.vert.glsl` `uInstanced = 1` + `GPUMesh.DrawInstanced` with CPU frustum culling and lifted Xbox cap of 512 / desktop 1024), and `PlanetGpuGrass` (`PlanetGpuGrass.vert/frag.glsl` with smooth `uAltitudeFade` transition band). All four key their GPU VAOs/VBOs per `ResourceCache` for multi-GL-context safety (`SceneView` vs `GameView`) and release them in `ResourceCache.FlushAll()` / `Dispose()`.
 - **Runtime snow cover:** `PlanetWeatherController.PublishRuntimeWeather` fills `BiomeWeatherRuntime`; `EffectiveSnowCover` drives terrain `uSnowCoverage` in `ResolveWeatherOverlays` and per-pass `uSnow` on GPU grass, forest canopy, scatter, and instanced trees (`max(local cache, EffectiveSnowCover)`). Restart the editor after shader edits so `PlanetGpuGrass.frag` / `PlanetForestCanopy.frag` reload — flakes can show while `uSnow` stays 0 if the weather controller is disabled or vegetation systems are not in `ActiveSystems`.
@@ -720,7 +803,7 @@ Planet atmosphere rendering is now an isolated path and does not depend on `Skyb
 - **GL state restoration:** Fullscreen post/effect passes (`ApplyPostProcessing`, `RenderDepthOfField`, `RenderDepthTextureToFramebufferDepth`, `RenderSSAO`, `RenderSSAOBlur`, `RenderSSR`, `RenderTemporalAA`, `RenderVolumetricFog`) and planet shell passes (`RenderPlanetClouds`, `RenderPlanetAtmosphere`, `RenderPlanetRings`) now restore `EnableCap.CullFace`; `RenderPlanetTerrain` and `RenderPlanetWater` restore `DepthFunction.Less`.
 - **Custom-shader shadows:** `RenderForwardOverlays` passes `CascadedShadow` into `customCtx`, and `DrawWithCustomShader` binds `uShadowMapC1..C3` alongside `uShadowMap` in its single-shadow-map fallback to match `BindShadowMapsToShader`.
 - **LOD & tiled light efficiency:** `GameRenderPipeline.UpdateLod` skips disabled GameObject subtrees (`!go.Enabled`) in `WalkTerrain`, `WalkTree`, and `WalkMeshLod`. `TiledLightTextureSystem.BuildAndUpload` reuses grow-only CPU scratch buffers and short-circuits when `localOut.Count == 0` (clearing tile metadata once when dirty).
-- **Resilient optional shader init:** `ViewRenderResources.CompileBuiltinShaders` compiles optional post/effect shaders (`DepthOfField`, `VolFog`, `Ssao`, `SsaoBlur`, `Ssr`, `TaaResolve`) with `throwOnInitialError: false` so a single optional shader failure degrades gracefully instead of aborting viewport init. On **Xbox UWP**, when deferred compile is attempted and GBuffer + DeferredLight link, the deferred post stack (SSAO, SSR, TAA, VolFog, DepthCopy) is also compiled soft-fail; if core deferred link fails, that post stack is skipped and forward + DoF/VolFog remains. `GameView.OnOpenGlInit` logs initialization exceptions via `Log.Error` in addition to `Debug.WriteLine`.
+- **Resilient optional shader init:** `ViewRenderResources.CompileBuiltinShaders` compiles optional post/effect shaders (`DepthOfField`, `VolFog`, `Ssao`, `SsaoBlur`, `Ssr`, `TaaResolve`, `TaaResolveMV`, GTAO/Hi-Z/FSR/overlay-velocity variants) with `throwOnInitialError: false` so a single optional shader failure degrades gracefully instead of aborting viewport init. On **Xbox UWP**, when deferred compile is attempted and GBuffer + DeferredLight link, the deferred post stack (SSAO/GTAO, SSR, TAA, VolFog, DepthCopy) is also compiled soft-fail; if core deferred link fails, that post stack is skipped and forward + DoF/VolFog remains. Xbox boot also logs a Phase-0 `[XboxProbe]` of GL limits and dummy G-buffer/HDR completeness. `GameView.OnOpenGlInit` logs initialization exceptions via `Log.Error` in addition to `Debug.WriteLine`.
 - **HDR scene FBO diagnostics:** `GPUFramebuffer.SetupHdrColorDepth` logs when RGBA16F is ready or when it falls back to RGBA8 (watch `player.log` on Xbox to confirm HDR bloom/grading).
 - **Per-GL-context `ReflectionProbe` cubemaps:** `ReflectionProbe` stores cubemap textures and capture state (`ProbeGpuState`) per `GL` context via `ConditionalWeakTable<GL, ProbeGpuState>` so `SceneView`, `GameView`, and `PlayerView` each capture and sample their own valid cubemap handle instead of sharing a single handle across OpenGL contexts. `ReflectionProbe.GetBestForPosition(worldCam, gl)` also scores probes using world-space transforms (`SceneGraphUtil.AccumulateWorld`).
 

@@ -2,7 +2,7 @@
 
 ## What Is It?
 
-A full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalonia 12** for the cross-platform UI framework, and **Silk.NET OpenGL** for GPU-accelerated rendering. The architecture follows a component-based design similar to Unity, with a scene graph, inspector, hierarchy panel, play mode, runtime scripting, physics (**triggers**, **`TriggerVolume`** presets, tag/layer filtering), audio, animation, post-processing, and an extensible plugin system. The editor can offload heavy CPU work via **`EditorJobs`** / **`EditorJobScheduler`** (see [Scripting and Extensibility](06_Scripting_And_Extensibility.md)).
+**Engine 1.0.1 Orrery** is a full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalonia 12** for the cross-platform UI framework, and **Silk.NET OpenGL** for GPU-accelerated rendering. The architecture follows a component-based design similar to Unity, with a scene graph, inspector, hierarchy panel, play mode, runtime scripting, physics (**triggers**, **`TriggerVolume`** presets, tag/layer filtering), audio, animation, post-processing, and an extensible plugin system. The editor can offload heavy CPU work via **`EditorJobs`** / **`EditorJobScheduler`** (see [Scripting and Extensibility](06_Scripting_And_Extensibility.md)).
 
 ---
 
@@ -12,7 +12,7 @@ A full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalon
 |-------------------|-----------------------------------------------|-----------|--------------------------------------------|
 | Runtime           | .NET                                          | 9.0       | Core runtime and language features         |
 | UI Framework      | Avalonia                                      | 12.1.1    | Cross-platform desktop UI (Windows/macOS/Linux) |
-| Rendering         | Silk.NET OpenGL / OpenGL ES 3.0 (ANGLE)      | 2.23.0    | Modular GLSL, UBO globals, Surface shaders, deferred GBuffer |
+| Rendering         | Silk.NET OpenGL / OpenGL ES 3.0 (ANGLE)      | 2.23.0    | Modular GLSL, UBO globals, Surface shaders, deferred GBuffer, Linear or Gamma color space, Desktop/Android/Xbox quality tiers (`rendering.json`), shader prewarm |
 | 3D Import         | AssimpNet                                     | 4.1.0     | FBX, OBJ, glTF 2 / GLB, DAE model loading |
 | Image Loading     | SkiaSharp                                     | 4.151.1 (desktop); 3.119.2 Android | PNG, JPG, BMP texture decoding |
 | Scripting         | Roslyn (Microsoft.CodeAnalysis.CSharp)        | 5.9.0     | Runtime C# compilation and hot-reload      |
@@ -87,6 +87,8 @@ Game-Engine/
 │   │   │   ├── PlanetFaunaTableBehavior.cs # Biome-graph fauna spawn + herd locomotion
 │   │   │   ├── PlanetAmbientAudio.cs    # Graph-driven ambient loops (biome / day-night / underwater)
 │   │   │   ├── VegetationClearZone.cs # Clear grass/trees around props and buildings
+│   │   │   ├── Asteroid.cs      # Rock mesh, base texture, ore layers, mining API
+│   │   │   ├── AsteroidField.cs # Runtime cluster of asteroids
 │   │   │   ├── Tree.cs          # Procedural/imported trees with wind
 │   │   │   ├── TreeLOD.cs       # Tree level-of-detail management
 │   │   │   ├── VegetationPainter.cs # GPU-instanced vegetation
@@ -122,13 +124,15 @@ Game-Engine/
 │   │   ├── SceneRenderer.cs     # Main rendering pipeline
 │   │   ├── GameRenderPipeline.cs # Shared Play/player deferred + planet stack
 │   │   ├── ViewRenderResources.cs # GPU programs used by GameView and PlayerView
+│   │   ├── PostEffectsStatus.cs # Which post effects run, and what stops the others
+│   │   ├── CameraPostEffects.cs # Camera history (motion blur) and sun position (sun shafts)
 │   │   ├── ShaderGraph/         # Visual shader graph system
 │   │   │   ├── ShaderGraph.cs   # Node graph → GLSL compilation
 │   │   │   └── ShaderNode.cs    # Node types (Output, Texture, Math, Noise, etc.)
 │   │   ├── UI/                  # Runtime UI rendering
 │   │   │   ├── CanvasRenderer.cs # Batched quad renderer for UI canvases
 │   │   │   └── UIEventSystem.cs # Pointer, keyboard, and gamepad UI dispatch
-│   │   ├── Shaders/             # 51 modular .glsl sources (embedded + dev hot-reload)
+│   │   ├── Shaders/             # 84 modular .glsl sources (embedded + dev hot-reload)
 │   │   └── GPU/                 # OpenGL wrappers
 │   │       ├── GLContext.cs     # OpenGL context (ANGLE detection)
 │   │       ├── ResourceCache.cs # Mesh/texture GPU caching
@@ -166,6 +170,7 @@ Game-Engine/
 │   │   ├── CubeSphereMath.cs    # Cube<->sphere mapping utilities
 │   │   ├── DensityGenerator.cs  # Crust-band voxel fill + interior bounds
 │   │   ├── FaceQuadtree.cs      # Per-face quadtree LOD manager
+│   │   ├── PlanetVisibility.cs  # Horizon culling and nearest-first draw order
 │   │   ├── PlanetChunkManager.cs# Async chunk generation/apply scheduler
 │   │   ├── PlanetConfig.cs      # Planet generation/runtime budgets config
 │   │   ├── PlanetSurfaceCubemap.cs # Height + splat + dig deltas
@@ -398,7 +403,7 @@ The scene is a forest of `GameObject` trees. `SceneService.Root` holds the top-l
 | `Profiler` | Frame timing statistics, FPS tracking, per-system performance metrics |
 | `AudioMixer` | Hierarchical audio group mixing with volume, effects, and routing |
 | `NavMesh` | Static navigation mesh baking, A* pathfinding, and spatial queries |
-| `GameRenderPipeline` | Shared world draw for editor Play (`GameView`) and standalone `PlayerFrameRenderer` (4-cascade CSM, deferred G-buffer, SSAO, SSR, volumetric fog, TAA, 2-pass bokeh DoF, post-process, planet stack, forward fallback on `#if XBOX_UWP`) |
+| `GameRenderPipeline` | Shared world draw for editor Play (`GameView`) and standalone `PlayerFrameRenderer` (CSM, deferred G-buffer + clustered lights, SSAO/GTAO, Hi-Z SSR, volumetric fog, legacy or motion-vector TAA, FSR upscale, dynamic resolution, 2-pass bokeh DoF, post-process, planet stack). Xbox UWP uses the same deferred stack when GBuffer + DeferredLight link; forward is the fallback |
 
 ---
 

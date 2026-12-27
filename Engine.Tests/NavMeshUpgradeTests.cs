@@ -62,6 +62,30 @@ public sealed class NavMeshUpgradeTests : IDisposable
     static bool Covered(float x, float y, float z)
         => NavMesh.SamplePosition(V(x, y, z), out _, 0.05f);
 
+    // ───────────────────────────────────────────── play-enter bake
+
+    [Fact]
+    public void PlayBake_IsSkipped_WhenSceneHasNoAgent()
+    {
+        Floor("Ground", 0f, 0f, 0f, 10f, 10f);
+        int builds = NavMesh.AdjacencyBuildCount;
+        NavMesh.EnsureBakedForPlay();
+        Assert.False(NavMesh.IsBaked);
+        Assert.Equal(builds, NavMesh.AdjacencyBuildCount);
+    }
+
+    [Fact]
+    public void PlayBake_Runs_WhenSceneHasAnInactiveAgent()
+    {
+        Floor("Ground", 0f, 0f, 0f, 10f, 10f);
+        var go = new GameObject("Agent");
+        go.Transform.Position = new Vector3(0f, 0f, 0f);
+        go.AddBehavior(new NavMeshAgent { Enabled = false });
+        SceneService.Add(go);
+        NavMesh.EnsureBakedForPlay();
+        Assert.True(NavMesh.IsBaked);
+    }
+
     // ───────────────────────────────────────────── welding / adjacency
 
     [Fact]

@@ -137,7 +137,7 @@ namespace Game_Engine.Core.Component.UI
             var go = gameObject;
             while (go != null)
             {
-                foreach (var b in go.Behaviors)
+                foreach (var b in go.Behaviors.Each())
                     if (b is Canvas c && c.Enabled) return c;
                 go = go.Parent;
             }

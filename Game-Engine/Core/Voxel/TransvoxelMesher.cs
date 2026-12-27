@@ -211,23 +211,13 @@ public static class TransvoxelMesher
         var data = new TransvoxelMeshData();
         int size = chunk.Size;
 
-        // [z, y, x, edge] — must include X. A 2D (z,y) cache is overwritten by the
-        // last X in the row, then -Y reuse pulls those verts and rips horizontal fans
-        // across the whole leaf (the shredded rectangle on the facing cube face).
-        var reuseCache = new int[size + 1, size + 1, size + 1, 4];
-        for (int z = 0; z < size + 1; z++)
-            for (int y = 0; y < size + 1; y++)
-                for (int x = 0; x < size + 1; x++)
-                    for (int r = 0; r < 4; r++)
-                        reuseCache[z, y, x, r] = -1;
-
         for (int z = 0; z < size; z++)
         {
             for (int y = 0; y < size; y++)
             {
                 for (int x = 0; x < size; x++)
                 {
-                    ProcessRegularCell(chunk, x, y, z, data, reuseCache);
+                    ProcessRegularCell(chunk, x, y, z, data);
                 }
             }
         }
@@ -239,7 +229,7 @@ public static class TransvoxelMesher
     }
 
     static void ProcessRegularCell(VoxelChunk chunk, int x, int y, int z,
-        TransvoxelMeshData data, int[,,,] reuseCache)
+        TransvoxelMeshData data)
     {
         Span<float> cornerDensity = stackalloc float[8];
         Span<byte> cornerMat = stackalloc byte[8];
@@ -275,11 +265,8 @@ public static class TransvoxelMesher
             int cornerA = (vd >> 4) & 0x0F;
             int cornerB = vd & 0x0F;
 
-            int reuseDir = (vd >> 12) & 0x0F;
-            int reuseIdx = (vd >> 8) & 0x0F;
 
-            // Skip transvoxel vertex reuse on spherical chunks: the Lengyel reuse
-            // cache still fans triangles across a leaf even with an XYZ key.
+            // No Lengyel vertex reuse: on spherical chunks it fans triangles across a leaf.
 
             float dA = cornerDensity[cornerA];
             float dB = cornerDensity[cornerB];
@@ -311,7 +298,6 @@ public static class TransvoxelMesher
             data.BlendWeights.Add(new SN.Vector4(1f, 0f, 0f, 0f));
 
             localToGlobal[i] = globalIdx;
-            StoreReuseVertex(reuseDir, reuseIdx, x, y, z, globalIdx, reuseCache, chunk.Size);
         }
 
         for (int t = 0; t < triCount; t++)
@@ -323,35 +309,6 @@ public static class TransvoxelMesher
             data.Indices.Add(localToGlobal[i1]);
             data.Indices.Add(localToGlobal[i2]);
         }
-    }
-
-    static int TryReuseVertex(int reuseDir, int reuseIdx, int x, int y, int z,
-        int[,,,] cache, int size)
-    {
-        if (reuseDir == 0) return -1;
-
-        int dx = (reuseDir & 1) != 0 ? -1 : 0;
-        int dy = (reuseDir & 2) != 0 ? -1 : 0;
-        int dz = (reuseDir & 4) != 0 ? -1 : 0;
-
-        int nx = x + dx;
-        int ny = y + dy;
-        int nz = z + dz;
-
-        if (nx < 0 || ny < 0 || nz < 0) return -1;
-        if (nx > size || ny > size || nz > size) return -1;
-        if (reuseIdx >= 4) return -1;
-
-        return cache[nz, ny, nx, reuseIdx];
-    }
-
-    static void StoreReuseVertex(int reuseDir, int reuseIdx, int x, int y, int z,
-        int globalIdx, int[,,,] cache, int size)
-    {
-        if (reuseIdx >= 4) return;
-        if ((uint)x > (uint)size || (uint)y > (uint)size || (uint)z > (uint)size)
-            return;
-        cache[z, y, x, reuseIdx] = globalIdx;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

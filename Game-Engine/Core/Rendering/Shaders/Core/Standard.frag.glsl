@@ -4,6 +4,7 @@ in vec3 vWorldPos;
 in vec3 vWorldNormal;
 in vec2 vUV;
 in vec4 vShadowCoord;
+in vec4 vWorldTangent;
 
 // Material
 uniform vec4  uBaseColor;       // RGBA tint
@@ -51,6 +52,7 @@ uniform float     uEmissiveIntensity;
 // Global UBOs + Shadow (cascaded shadow maps) + Cook-Torrance PBR
 #include "Common/FrameGlobals.glsl"
 #include "Common/LightingGlobals.glsl"
+#include "Common/ColorSpace.glsl"
 #define SHADOW_CASCADES
 #include "Common/Shadows.glsl"
 #include "Common/NormalMapping.glsl"
@@ -65,7 +67,9 @@ uniform int  uFwdLightCount;
 uniform vec4 uFwdLightPosRange[MAX_FWD_LIGHTS];  // xyz = position, w = range
 uniform vec4 uFwdLightColor[MAX_FWD_LIGHTS];     // rgb = chromaticity, a = intensity
 uniform vec4 uFwdLightDirType[MAX_FWD_LIGHTS];   // xyz = spot direction (from light), w = 1 spot / 0 point
-uniform vec4 uFwdLightCone[MAX_FWD_LIGHTS];      // x = cos inner, y = cos outer, z = shadow slot (-1 = none)
+uniform vec4 uFwdLightCone[MAX_FWD_LIGHTS];      // x = cos inner, y = cos outer, z = shadow slot (-1 = none), w = falloff mode
+// uFwdLightMode = 2: clustered lists (ClusteredLightSystem, unit 15)
+#include "Common/ClusteredLights.glsl"
 
 // Environment / ReflectionProbe IBL (unit 12)
 uniform samplerCube uEnvMap;
@@ -77,6 +81,7 @@ uniform float       uEnvMaxMip;
 // Lighting (per-pass / planet overrides)
 uniform int   uHasPlanetFill;
 uniform vec3  uPlanetCenter;
+uniform float uPlanetFillRadius;   // > 0: fill only inside this shell (per pixel); 0: everywhere
 uniform float uShadowBias;
 uniform vec3  uSunDir;          // direction FROM sun (for slope bias)
 uniform int   uNoReceiveShadows; // MeshRenderer.ReceiveShadows == false (default 0 = receive)
@@ -105,14 +110,15 @@ void main()
     // Save geometric normal for shadow bias (unaffected by normal map)
     vec3 geoN = N;
 
-    // Normal mapping (screen-space derivative TBN)
+    // Normal mapping (vertex tangent TBN; screen-space derivative TBN when the mesh has no tangents)
     if (uHasNormalMap == 1)
     {
         vec3 tnm = texture(uNormalMap, vUV).rgb;
         vec2 nxy = (tnm.xy * 2.0 - 1.0) * uNormalStrength;
         float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
         vec3 mapN = normalize(vec3(nxy, nz));
-        mat3 TBN = CotangentFrame(N, vWorldPos, vUV);
+        float faceSign = (uDoubleSided != 0 && !gl_FrontFacing) ? -1.0 : 1.0;
+        mat3 TBN = TangentFrame(N, vec4(vWorldTangent.xyz, vWorldTangent.w * faceSign), vWorldPos, vUV);
         N = normalize(TBN * mapN);
 
         // Prevent the normal map from flipping the surface away from the
@@ -136,8 +142,12 @@ void main()
         maskA = albedoA * texture(uOpacityTex, vUV).r;
     }
 
-    float luma = dot(albedo.rgb, vec3(0.299, 0.587, 0.114));
-    float mx = max(albedo.r, max(albedo.g, albedo.b));
+    bool linearCs = uLinearColorSpace;
+    if (linearCs) g_ShadowMinVisibility = 0.0;
+    // uLumaClip is authored against sRGB values.
+    vec3 clipRgb = linearCs ? LinearToSrgb(albedo.rgb) : albedo.rgb;
+    float luma = dot(clipRgb, vec3(0.299, 0.587, 0.114));
+    float mx = max(clipRgb.r, max(clipRgb.g, clipRgb.b));
     bool darkBackdrop = (uLumaClip > 0.0) && (luma < uLumaClip) && (mx < 0.23);
 
     // Alpha test + RGB-only sheet heuristic (many FBX leaf textures have no alpha, only dark backing RGB)
@@ -167,7 +177,7 @@ void main()
 
     float specMask = 1.0;
     if (uHasSpecularTex == 1)
-        specMask = texture(uSpecularTex, vUV).r;
+        specMask = clamp(texture(uSpecularTex, vUV).r, 0.0, 1.0);
 
     // Primary light direction (uLightDir is FROM the light; negate for TOWARD the light)
     vec3 L;
@@ -178,12 +188,7 @@ void main()
         float dist = length(toLight);
         L = toLight / max(dist, 0.0001);
         if (uLightRange > 0.0)
-        {
-            // Match deferred local lights: smooth quadratic falloff to range.
-            float t = dist / uLightRange;
-            atten = clamp(1.0 - t * t, 0.0, 1.0);
-            atten *= atten;
-        }
+            atten = LocalLightAttenuation(dist, uLightRange, uLocalLightFalloff);
     }
     else
     {
@@ -210,19 +215,21 @@ void main()
         float wet = clamp(uWetness, 0.0, 1.0);
         float snow = clamp(uSnow, 0.0, 1.0);
         float sunI = max(0.02, uSunIntensity) * mix(1.0, 0.55, clouds);
-        float amb = max(0.02, uAmbient) * mix(1.0, 0.72, clouds);
+        float amb = (linearCs ? uAmbient : max(0.02, uAmbient)) * mix(1.0, 0.72, clouds);
         litAlbedo *= mix(1.0, 0.82, wet);
         litAlbedo = mix(litAlbedo, litAlbedo * vec3(0.86, 0.92, 0.96), wet * 0.35);
         float snowMix = snow * mix(0.55, 0.92, card);
         vec3 snowColor = vec3(0.93, 0.96, 0.99);
+        if (linearCs) snowColor = SrgbToLinear(snowColor);
         litAlbedo = mix(litAlbedo, snowColor, snowMix);
         float aoLit = mix(0.62, 1.0, aoFactor);
-        float ambShadow = mix(0.42, 1.0, shadow);
+        // Gamma keeps the legacy shadow lift; Linear relaxes it (darker values already read brighter after encode).
+        float ambShadow = mix(linearCs ? 0.15 : 0.42, 1.0, shadow);
         float night = clamp(uSunIntensity, 0.0, 1.0);
         float wrapDiff = mix(diffuse, diffuse * 0.35 + 0.08, 1.0 - night);
 
         vec3 F0 = mix(vec3(0.04), litAlbedo, metallic);
-        vec3 direct = litAlbedo * (uDiffuseK * wrapDiff * sunI * mix(0.40, 1.0, shadow)) * lightCol;
+        vec3 direct = litAlbedo * (uDiffuseK * wrapDiff * sunI * mix(linearCs ? 0.13 : 0.40, 1.0, shadow)) * lightCol;
         if (wet > 0.01)
         {
             vec3 specOnly = EvaluateCookTorrance(N, V, L, vec3(0.0), metallic, mix(roughness, 0.15, wet), F0, lightCol * uDiffuseK * sunI * atten);
@@ -239,7 +246,33 @@ void main()
         // * PI: engine lights are authored for Lambert-scale brightness.
         vec3 Lo = EvaluateCookTorrance(N, V, L, litAlbedo, metallic, roughness, F0, radiance) * shadow * PI;
 
-        if (uFwdLightMode != 0)
+        if (uFwdLightMode == 2)
+        {
+            // Clustered lights (unit 15): same lists as deferred, so transparents see every light.
+            float viewDepth = max(-(uView * vec4(vWorldPos, 1.0)).z, 0.0);
+            ivec2 cl = ClusterLookup(gl_FragCoord.xy, viewDepth);
+            int maxPer = int(uClusterDims.w);
+            for (int k = 0; k < cl.y && k < maxPer; k++)
+            {
+                vec4 r0, r1, r2, r3;
+                ClusterLightData(ClusterLightIndex(cl.x + k), r0, r1, r2, r3);
+                // The primary point light is already shaded above.
+                if (uLightIsPoint != 0 && dot(r0.xyz - uLightPos, r0.xyz - uLightPos) < 1e-6) continue;
+                vec3 toP = r0.xyz - vWorldPos;
+                float pDist = length(toP);
+                float pRange = max(r0.w, 0.001);
+                if (pDist >= pRange) continue;
+                vec3 pL = toP / max(pDist, 0.0001);
+                float pAtten = LocalLightAttenuation(pDist, pRange, int(r3.w + 0.5));
+                if (r2.w > 0.5)
+                    pAtten *= smoothstep(r3.y, max(r3.x, r3.y + 0.0001), dot(-pL, normalize(r2.xyz)));
+                if (pAtten <= 0.0001) continue;
+                if (r3.z > -0.5 && uNoReceiveShadows == 0)
+                    pAtten *= SampleLocalShadow(int(floor(r3.z + 0.5)), vWorldPos, geoN, r0.xyz);
+                Lo += EvaluateCookTorrance(N, V, pL, litAlbedo, metallic, roughness, F0, r1.rgb * max(r1.a, 0.0) * pAtten) * PI;
+            }
+        }
+        else if (uFwdLightMode != 0)
         {
             for (int i = 0; i < MAX_FWD_LIGHTS; ++i)
             {
@@ -251,12 +284,9 @@ void main()
                 if (pDist >= pRange) continue;
 
                 vec3 pL = toP / max(pDist, 0.0001);
-                float pt = pDist / pRange;
-                float pAtten = clamp(1.0 - pt * pt, 0.0, 1.0);
-                pAtten *= pAtten;
-
                 vec4 dirType = uFwdLightDirType[i];
                 vec4 cone = uFwdLightCone[i];
+                float pAtten = LocalLightAttenuation(pDist, pRange, int(cone.w + 0.5));
                 if (dirType.w > 0.5)
                 {
                     float cosTheta = dot(-pL, normalize(dirType.xyz));
@@ -284,9 +314,7 @@ void main()
             if (pDist < pRange)
             {
                 vec3 pL = toP / max(pDist, 0.0001);
-                float pt = pDist / pRange;
-                float pAtten = clamp(1.0 - pt * pt, 0.0, 1.0);
-                pAtten *= pAtten;
+                float pAtten = LocalLightAttenuation(pDist, pRange, uLocalLightFalloff);
                 // rgb = chromaticity, a = Intensity (same as deferred local lights)
                 vec3 pRad = uPointColor[i].rgb * max(uPointColor[i].a, 0.0) * pAtten;
                 Lo += EvaluateCookTorrance(N, V, pL, litAlbedo, metallic, roughness, F0, pRad) * PI;
@@ -299,35 +327,39 @@ void main()
         vec3 Fenv = FresnelSchlickRoughness(NdotV, F0, roughness);
         vec3 prefiltered;
         float envI = uEnvIntensity;
+        // Gamma keeps the legacy brightness floors; Linear lights with the authored values.
         if (uHasEnvMap != 0)
         {
             prefiltered = SampleReflectionProbes(R, vWorldPos, roughness, envI);
-            envI = max(envI, 0.35);
+            if (!linearCs) envI = max(envI, 0.35);
         }
         else
         {
-            prefiltered = ProceduralSkyIBL(R, roughness, max(uAmbient, 0.12));
+            prefiltered = linearCs ? ProceduralSkyIBL(R, roughness, uAmbient, 0.0)
+                                   : ProceduralSkyIBL(R, roughness, max(uAmbient, 0.12));
             envI = 0.45;
         }
         vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, NdotV, envI) * specMask;
 
         vec3 ambientTerm;
         vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
-        if (uHasPlanetFill == 1)
+        float irrFloor = linearCs ? 0.0 : 0.05;
+        if (uHasPlanetFill == 1
+            && (uPlanetFillRadius <= 0.0 || length(vWorldPos - uPlanetCenter) < uPlanetFillRadius))
         {
             vec3 radial = normalize(vWorldPos - uPlanetCenter);
             float sky = clamp(dot(N, radial), 0.0, 1.0);
             float aoLift = mix(0.7, 1.0, clamp(aoFactor, 0.0, 1.0));
-            float amb = max(uAmbient, 0.12);
-            vec3 irr = DiffuseIrradianceApprox(radial, amb) * (0.90 + 0.55 * sky);
+            float amb = linearCs ? uAmbient : max(uAmbient, 0.12);
+            vec3 irr = DiffuseIrradianceApprox(radial, amb, irrFloor) * (0.90 + 0.55 * sky);
             ambientTerm = kD * litAlbedo * irr * aoLift;
             color = ambientTerm + Lo + envSpec * aoLift;
         }
         else
         {
             float ambShadow = mix(0.72, 1.0, shadow);
-            float amb = max(uAmbient, 0.18);
-            vec3 irr = DiffuseIrradianceApprox(N, amb);
+            float amb = linearCs ? uAmbient : max(uAmbient, 0.18);
+            vec3 irr = AmbientIrradiance(N, amb, irrFloor);
             ambientTerm = kD * litAlbedo * irr * ambShadow;
             color = (ambientTerm + envSpec) * aoFactor + Lo;
         }
@@ -344,7 +376,7 @@ void main()
     // Debug view overrides (2..8)
     if (uDebugViewMode == 2)
     {
-        FragColor = vec4(albedo.rgb, alpha);
+        FragColor = vec4(linearCs ? LinearToSrgb(albedo.rgb) : albedo.rgb, alpha);
         return;
     }
     else if (uDebugViewMode == 3)

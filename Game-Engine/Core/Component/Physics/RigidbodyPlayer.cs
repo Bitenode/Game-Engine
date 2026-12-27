@@ -1228,13 +1228,28 @@ namespace Game_Engine.Core.Component
                     inDepression = DetectDigDepression(planet, up, crustR, capsuleRadius);
                     depressionChecked = true;
                 }
-                // Open hillside: stay on the stand. The lateral shove was the hop.
-                if (!inDepression)
-                    break;
-
                 var seed = MathF.Abs(up.Y) < 0.95f ? SN.Vector3.UnitY : SN.Vector3.UnitX;
                 var t0 = SN.Vector3.Normalize(SN.Vector3.Cross(seed, up));
                 var t1 = SN.Vector3.Cross(up, t0);
+
+                // Smooth hills stay on the stand. Steep mountain faces still need the
+                // capsule cleared, or the body sinks into the uphill slope.
+                bool steepFace = false;
+                if (!inDepression)
+                {
+                    float probeAng = MathF.Max(rBody, 1.1f) / MathF.Max(crustR, 1f);
+                    float steepRise = MathF.Max(maxStep * 2.2f, rBody * 1.6f);
+                    for (int si = 0; si < 4 && !steepFace; si++)
+                    {
+                        float a = si * (MathF.PI * 0.5f);
+                        var tangent = t0 * MathF.Cos(a) + t1 * MathF.Sin(a);
+                        var sampleDir = SN.Vector3.Normalize(up + tangent * probeAng);
+                        if (planet.SampleStandWorldRadius(sampleDir) - crustR > steepRise)
+                            steepFace = true;
+                    }
+                }
+                if (!inDepression && !steepFace)
+                    break;
 
                 var push = SN.Vector3.Zero;
                 float pushMag = 0f;
@@ -1276,7 +1291,7 @@ namespace Game_Engine.Core.Component
                     pushMag = MathF.Max(pushMag, over);
                 }
 
-                bool needVolume = inDepression;
+                bool needVolume = inDepression || steepFace;
 
                 if (needVolume)
                 {

@@ -1,4 +1,4 @@
-# Game Engine - Planet System
+# Engine 1.0.1 Orrery — Planet System
 
 ## Overview
 
@@ -44,6 +44,11 @@ Core goals:
 | `RigidbodyPlayer` | FixedUpdate planet motor + SurfaceMode latch |
 | `PlanetPlayerSpawner` | Play-mode spawner on the crust |
 | `Camera` | Supports custom `WorldUp` so horizon follows local surface normal |
+| `PlanetVegetationSystem` | Streaming spawn/despawn for grass patches, near-ring trees, bushes, scatter tokens, underwater props; drives GPU batch registration |
+| `PlanetGpuGrass` | Instanced grass blades (`PlanetGpuGrass.vert/frag.glsl`), batched by texture + blades-per-patch |
+| `PlanetGpuTrees` | Near-ring imported tree meshes instanced via `Standard.vert` (`uInstanced = 1`) |
+| `PlanetWholePlanetForest` | Far-field stylized canopy impostors (`PlanetForestCanopy.vert/frag.glsl`), one draw per planet |
+| `PlanetScatterRenderer` | GPU-instanced scatter rocks/debris from scatter-layer recipes (same instancing layout as near trees) |
 
 ---
 
@@ -55,7 +60,7 @@ Core goals:
 
 | Property | Default | Description |
 |----------|---------|-------------|
-| `Radius` | `1000` | Base planet radius |
+| `Radius` | `1000` | Base planet radius. Worlds can use 10× (10000); layout noise is capped at the 1000 reference so continents and ranges stay planet-scale |
 | `SeaLevelFraction` | `0.55` | Fraction of terrain min/max range used when no graph ocean body overrides sea level (see **Planet water**) |
 | `MaxLodDepth` | `6` | Max quadtree depth |
 | `ChunkSize` | `32` | Mesh chunk resolution |
@@ -219,7 +224,7 @@ When applied, planet runtime state is rebuilt so generated chunks immediately re
 Water output notes:
 - **Output.Water** port accepts `WaterBody`, `WaterPath`, `Shore`, `WaterMerge`, or legacy `River` nodes (compiled up to 8 bodies / 8 paths).
 - `WaterBody` kinds: `Ocean`, `Lake`, `Pond` at independent `FillFraction` levels (0–1 of terrain min–max radius). Oceans skip continent land and mid-altitude columns; lakes/ponds fill the local hole, not global sea level. Volcano calderas can emit `PlanetWaterKind.Lava`.
-- `WaterPath` / `River` carve channel depth into the heightfield and contribute sand banks via `SandBiome` (e.g. Beach). `MinAltitude` / `MaxAltitude` (normalized) keep highland streams above sea. `FlowToOcean` blends a fraction of the remaining hole by river mask — it does not snap highland channels to ocean fill.
+- `WaterPath` / `River` carve channel depth into the heightfield and contribute sand banks via `SandBiome` (e.g. Beach). `MinAltitude` / `MaxAltitude` (normalized) keep highland streams above sea. Carved highland and mountain paths follow downhill so streams and waterfall feeders run downhill. `FlowToOcean` blends a fraction of the remaining hole by river mask — it does not snap highland channels to ocean fill.
 - `Shore` overrides shore biome/width on upstream bodies; `WaterMerge` combines branches.
 - Layer `SpawnWater` still marks ocean biomes for masks when no graph bodies are present.
 - Compiled `WaterBodies` / `WaterPaths` are stored on `PlanetConfig` and persisted in `.planet` JSON via `PlanetAssetIO`.
@@ -243,7 +248,7 @@ The Biome Graph palette (`BiomeNodeRegistry`) provides **68 addable node types**
 | Math & Shaping | `Blend`, `Math`, `Remap`, `Curve`, `Clamp`, `Invert`, `Smoothstep` | Compiled into `CompiledScalarGraph` for per-node masks and height shaping |
 | Noise & Masks | `Noise`, `CellularNoise` (3D Voronoi/Worley), `DomainWarp`, `Mask`, `HeightBand`, `SlopeCurvature` | Compiled into `CompiledScalarGraph` (`GeologyCellular` + `SimplexNoise`) |
 | Landforms & Geology | `Continent`, `MountainRange`, `Canyon`, `Plateau`, `Terrace`, `Archipelago`, `SandDunes`, `Glacier`, `TectonicPlates`, `Crater`, `Volcano`, `Cliff`, `Erosion`, `Cave`, `CaveBiome`, `SnowDrift` | `Continents`, `MountainRanges` (also feeds rain shadow), `Canyons`, `Plateaus`, `Terraces`, `Archipelagos` (raises ocean land), `SandDunes`, `Glaciers`, `TectonicPlates`, `Craters`, `Volcanoes`, `Cliffs`, `CaveBiomes` (depth-band cave modulation in `CrustCaveSampler` & `PlanetDensitySampler`), `SnowDrifts` |
-| Water & Hydrology | `WaterBody`, `WaterPath`, `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring`, `Geyser`, `LavaRiver`, `CoralReef` | `WaterBodies`, `WaterPaths` (`MinAltitude`/`MaxAltitude` band), `IceSheets`, `Wetlands`, `WaterfallSprings` (white water draped over the drawn rock wherever a highland stream turns steep, with mist where it lands; needs a `WaterPath` with `MinAltitude` ≥ 0.18), `Geysers` (mineral bowls + travertine rims + steam plumes), `LavaRivers` (`PlanetWaterKind.Lava` + charred banks + vegetation clearing), `CoralReefs` (shallow coastal shelves + tropical tint + coral/fish boost) |
+| Water & Hydrology | `WaterBody`, `WaterPath`, `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring`, `Geyser`, `LavaRiver`, `CoralReef` | `WaterBodies`, `WaterPaths` (`MinAltitude`/`MaxAltitude` band; highland streams follow downhill), `IceSheets`, `Wetlands`, `WaterfallSprings` (traces drop under gravity after the lip, keep longer tails, and do not start a second fall on an active path; river water ends only after the face finishes dropping; needs a `WaterPath` with `MinAltitude` ≥ 0.18), `Geysers` (mineral bowls + travertine rims + steam plumes), `LavaRivers` (`PlanetWaterKind.Lava` + charred banks + vegetation clearing; mesh/carve exemptions keep lava rivers in the mesh on water paths), `CoralReefs` (shallow coastal shelves + tropical tint + coral/fish boost) |
 | Climate | `Temperature`, `Moisture`, `Climate`, `RainShadow`, `Season`, `LatitudeBand`, `Ecotone` | `ClimateNodes`, `RainShadows`, `Seasons`, `LatitudeBands`, `Ecotones` (edge noise & blend sharpness overrides in `BiomeMap.GetBiomes`) |
 | Life & Ecosystems | `FloraLayer`, `ScatterLayer`, `FaunaLayer`, `UnderwaterLife`, `ResourceVein`, `LandmarkPOI`, `Clearing`, `AmbientSoundscape` | `FloraLayers`, `ScatterLayers`, `FaunaLayers`, `UnderwaterLife`, `ResourceVeins`, `LandmarkPois` (deterministic pad flattening + `.prefab`/`.fbx` streaming), `Clearings` (tree suppression with optional `KeepGrass`), `AmbientSoundscapes` (`PlanetAmbientAudio` biome/day/night/underwater crossfader) |
 | Atmosphere & Physics | `Atmosphere`, `WeatherProfile`, `CloudLayer`, `PlanetaryRings`, `Aurora`, `PlanetPhysics` | `AtmosphereNodes`, `WeatherProfiles`, `CloudLayers`, `PlanetaryRings` (`PlanetRings.vert/frag.glsl` annular bands + planet shadow), `Auroras` (polar nightside curtain ribbons in `PlanetAtmosphere.frag.glsl`), `PlanetPhysics` (`SampleSurfaceGravity` / `SampleAirDragMultiplier` / `SampleJumpHeightScale` read by `Rigidbody`, `CharacterController`, `ParticleEmitter`) |
@@ -261,7 +266,7 @@ The Biome Graph palette (`BiomeNodeRegistry`) provides **68 addable node types**
 
 Runtime companions (optional on the planet GameObject; some auto-added on compile):
 - `PlanetLifeStreaming` — face/UV cell keys + fauna/underwater/vein/**landmark POI** recipe bind. Streams deterministic prefab/FBX landmarks with smoothed terrain pads. Fauna keeps one animal of each species per cell and drops animals that leave the camera cell ring.
-- `PlanetScatterRenderer` — stores scatter recipes and renders planet scatter rocks via GPU instancing (`GPUMesh.DrawInstanced` + `Standard.vert.glsl` `uInstanced = 1`, 48-byte `(posScale, upYaw, tint)` instance buffer keyed per `ResourceCache` with CPU frustum culling and `XBOX_UWP` 64-instance chunked draws). Eliminates per-rock `GameObject` overhead for model-based rocks and lifts the old 96-rock Xbox cap to `512` (`1024` default on desktop).
+- `PlanetScatterRenderer` — scatter-layer recipes + GPU-instanced model rocks ([GPU scatter rocks](#gpu-scatter-rocks-planetscatterrenderer)); prefab scatters still use GameObjects.
 - `PlanetFloraSpawner` — unique imported-mesh cap for trees
 - `PlanetAmbientAudio` — **auto-added** when `AmbientSoundscape` nodes compile; crossfades biome/day/night/underwater loops
 
@@ -323,25 +328,62 @@ Near the camera, `PlanetLifeStreaming.UpdateLandmarkPois`:
 
 `FloraLayer` nodes expose **Grass Min Scale** and **Grass Max Scale** (0 = keep biome preset). Compile writes `GrassMinScale` / `GrassMaxScale` onto target biome layers; `PlanetVegetationSystem` and GPU grass use them for clump height variation.
 
+### GPU vegetation draw path
+
+`SceneRenderer.RenderPlanetVegetationAfterTerrain` runs **after** planet terrain (and optional terrain G-buffer) and draws, in order: GameObject trees (dedicated vegetation pass only) → **whole-planet forest canopy** → **near-ring 3D trees** → **scatter rocks** → **grass patches**. All four keep **separate VAO/VBO state per `ResourceCache`** (Scene View vs Game View) and release GPU memory in `ResourceCache.FlushAll()` / `Dispose()`.
+
+`PlanetVegetationSystem.TickStreaming` (and saved-placement warmup) decides *what* exists near the camera; the GPU layers only *draw* registered instances. Streaming uses fixed face/UV cell keys (see [Streaming stability](#streaming-stability-lod-safe-keys)), not quadtree leaf IDs.
+
 ### GPU grass (`PlanetGpuGrass`)
 
-Planet grass is drawn as GPU instances (one cross-card mesh, batched by texture + blades-per-patch):
+Planet grass is drawn as GPU instances (built-in cross-card mesh, batched by albedo texture + `GrassBladesPerPatch`):
 
-- **Fixed slots** — each patch owns a slot in its batch; add/remove/re-seat rewrites only that slot (sparse GPU upload when ≤32 slots change, otherwise one range upload)
-- **Single-card LOD** — distant patches can draw only the first quad of the cross card (`singleCard`) to cut overdraw
-- **Macro altitude transition** — `ShouldDrawGpuGrass` extends to `r + 550 m` with a smooth `uAltitudeFade` ramp from `550 m` down to `300 m` so swooping down in Scene View blends cleanly from terrain splat into grass
-- **Clear zones** — patches inside a `VegetationClearZone` are not submitted
-- **Pause / Scene View streaming** — `PlanetVegetationSystem.TickStreaming`, `DropCarpetOutsideBands`, and `CameraTooHighForCarpet` advance via an internal monotonic `_streamTick` counter + elapsed wall time instead of `Time.frameCount`, so Scene View continues streaming smoothly while Game View is paused
+| Topic | Behavior |
+|-------|----------|
+| **Shaders** | `PlanetGpuGrass.vert/frag.glsl` — wind sway, alpha cutout, snow mix (`uSnow`), altitude fade |
+| **Slots** | Each streamed patch owns a fixed slot in its batch; sparse CPU↔GPU upload when ≤32 slots change per batch, otherwise one contiguous range |
+| **Stream upload** | Before each `BufferSubData`, non-growing buffers call `glBufferData(..., null, StreamDraw)` so the driver need not wait for last frame's draw (same pattern on trees/scatter). Compiled out on Xbox UWP |
+| **LOD** | Distant patches may draw a single quad of the cross (`singleCard`) to cut overdraw |
+| **Altitude blend** | `ShouldDrawGpuGrass` extends to `r + 550 m` with `uAltitudeFade` from 550 m down to 300 m so orbit/scene zoom blends into terrain splat |
+| **Clear zones** | Patches inside `VegetationClearZone` are not submitted |
+| **Pause / Scene View** | Streaming ticks use monotonic `_streamTick` + wall time, not `Time.frameCount`, so vegetation keeps updating in Scene View while Game View is paused |
 
-### 2-Tier GPU-Instanced Whole-Planet Forest (`PlanetWholePlanetForest` & `PlanetGpuTrees`)
+Grass registration comes from `PlanetVegetationSystem` (procedural carpet + profile items + saved `.planet` placements). Default texture/model fallbacks: `Simple Grass_01.psd` and `Meadow_Grass_01_Var4.FBX`.
 
-Planet trees use a 2-tier GPU-instanced pipeline compatible with Desktop OpenGL 3.3 Core and OpenGL ES 3.0 (ANGLE / Android / Xbox UWP), with per-`ResourceCache` GPU resources so Scene View and Game View never share VAO/VBO state:
+### GPU near-ring trees (`PlanetGpuTrees`)
 
-- **Tier 2 — Whole-planet canopy layer (`PlanetWholePlanetForest`):** once `PlanetTerrain.HasBakedStandSurface` is true, a background worker samples `PlanetSurfaceCubemap` (`Height`, `HeightDelta`, `Splat0`, `Splat1`), sea level, slope, and `BiomeDefinition.TreeDensity` / scale across all 6 cube faces to scatter up to **48,000** instances (16,000 on `XBOX_UWP`) at **48 bytes/instance** (`loc 5` pos+scale, `loc 6` up+yaw, `loc 7` biome tint + fade seed). Uses a built-in 22-triangle stylized 2-tier canopy + trunk mesh rendered in **1 draw call** (chunked on `XBOX_UWP`) via `PlanetForestCanopy.vert/frag.glsl` at every camera altitude with horizon culling, wind sway, HDR/Reinhard output, and smooth near-ring crossfade (`uCrossfadeRange`, disabled in orbit so 100% of the planet has canopies).
-- **Tier 1 — Near-ring 3D trees (`PlanetGpuTrees`):** when `PlanetVegetationSystem.UseGpuInstancedTrees` is enabled (default `true`), near-ring trees (up to 480–640 desktop / 48 console out to ~240 m) are batched by `(Owner, Mesh, Material, DoubleSided)` and drawn via `GPUMesh.DrawInstanced` using `Standard.vert.glsl` (`uInstanced = 1`) with O(1) swap-remove slots. In Play Mode, a lightweight pool of up to **20** invisible trunk-collider `GameObject`s (`MeshCollider` + `TreeTrunk`) follows the closest trees around the player so collision and tree chopping continue working seamlessly.
-- **Dig & tree-fell sync:** `PlanetVegetationSystem.NotifySurfaceEdit(...)` and `RememberFelledDir(...)` call `PlanetWholePlanetForest.RemoveInCone(...)`, zeroing affected instance scales in-place and updating each GL context's static VBO via `BufferSubData`.
+When `PlanetVegetationSystem.UseGpuInstancedTrees` is true (default), imported tree meshes within the near ring (~**240 m**, up to **480–640** instances desktop / **48** on `XBOX_UWP`) are instanced instead of spawning a `GameObject` per tree:
+
+- **Batching** — `(PlanetVegetationSystem owner, Mesh, Material, DoubleSided)`; packed **48 bytes/instance** (`posScale`, `upYaw`, `tint`) at attributes **5–7**, `Standard.vert` `uInstanced = 1`
+- **Slots** — O(1) swap-remove; visible instances are frustum-culled on CPU, then uploaded each frame
+- **Templates** — spawn waits until `GetOrLoadTreeTemplate` has a visual (`ImportedTreeTemplate.Source` hierarchy kept live so pine needle UVs are not lost in JSON bake); see [Imported models & template cache](#imported-models--template-cache)
+- **Play collision** — up to **20** invisible trunk `MeshCollider` + `TreeTrunk` proxies follow the closest instances for chop/collision without one GO per tree
+- **Dig / fell** — `NotifySurfaceEdit` / `RememberFelledDir` remove instances in a cone (whole-planet layer uses the same cone API)
+
+### Whole-planet forest canopy (`PlanetWholePlanetForest`)
+
+**Tier 2** fills the horizon when `PlanetTerrain.HasBakedStandSurface` is true:
+
+- Background job samples height + splat cubemaps and biome tree density on all six faces; up to **48,000** instances ( **16,000** on `XBOX_UWP`), **48 bytes/instance**, built-in 22-triangle canopy mesh
+- **One draw call** per planet via `PlanetForestCanopy.vert/frag.glsl` (chunked draws on `XBOX_UWP`), with wind, snow, and smooth crossfade against near-ring 3D trees (`uCrossfadeRange`; crossfade off in orbit)
+- Static instance VBO per `ResourceCache`; cone removals patch scales in-place with `BufferSubData`
 
 Built-in vegetation profiles: `Default`, `Universal`, `Forest`, `Grassland`, `Desert`, `Alpine`, `Tundra`, `Volcanic`, `Ocean` (with `TreeItems` / `BushItems` / `RockItems` stubs).
+
+### GPU scatter rocks (`PlanetScatterRenderer`)
+
+Scatter-layer recipes compiled from **ScatterLayer** nodes populate `PlanetScatterRenderer` on graph apply. Model-based rocks avoid per-rock `GameObject` cost:
+
+| Topic | Behavior |
+|-------|----------|
+| **Spawn path** | `PlanetVegetationSystem.TrySpawnGpuInstancedScatterRock` → `TryAddGpuInstance` (token + part index for swap-remove) |
+| **Fallback** | Prefab/non-FBX scatters still use `RegisterScatterRock` with a scene `GameObject` |
+| **Instancing** | Same packed layout as near trees (**12 floats** / 48 bytes): `PosScale`, `UpYaw`, `Tint`; `Standard.vert` `uInstanced = 1` |
+| **Limits** | `MaxInstances` default **1024** desktop; **`512`** cap on `XBOX_UWP`; CPU frustum culling before upload |
+| **Draw** | `GPUMesh.DrawInstanced`; Xbox draws chunk instances in groups of **64** |
+| **GPU keys** | `ScatterGpu` + per-batch VBO dictionaries keyed by `ResourceCache` |
+
+Non-model debris remains on the vegetation system's GameObject scatter list; only FBX/model scatter items hit the GPU path.
 
 ---
 
@@ -358,7 +400,7 @@ Key limits from `PlanetConfig`:
 - Internal `MaxConcurrentJobs` - async mesh worker limit
 
 High-level update sequence:
-1. Update all face quadtrees (prefetch children before committing a split)
+1. Update all face quadtrees (prefetch children before committing a split; the three extra leaves are reserved when prefetch starts, nearest patches first)
 2. Enforce leaf budget (merges far leaves first)
 3. Apply completed meshes (bounded)
 4. Sort leaves by camera distance
@@ -448,6 +490,7 @@ When `PlanetConfig.Continents` is non-empty:
 - `SampleContinentLand` builds a 0–1 land mask from continent frequency / threshold / strength.
 - Ocean floor sits ~**10 m** below radius; a **narrow coastal band** (`Smooth01(0.50, 0.57, land)`) lifts land instead of a 200 m ramp that LOD would flatten into two triangles.
 - Extra range noise (~42 m) applies only on land (`land > 0.42`).
+- **Mountain ranges** are lifted (`PlanetConfig.MountainHeightBoost` 3.5×, scaled with radius) so peaks read as mountains. Collision, density, and biome altitude use `MaxSurfaceRelief` so tall peaks are not clipped. A 10× planet grows those heights with its continents.
 
 Other compiled features:
 - **Volcanoes** — stratovolcano cones on **inland** land only. Candidate centers are filtered with `TryNearestInlandVolcanoFeature`: center land ≥ **0.72**, caldera ring samples must stay above the coastal shelf (land ≥ **0.58**). Cones fade before the cliff band (`VolcanoColumnFade` on land **0.50–0.68**). **Cliffs never carve through a volcano column** (`insideVolcanoCone` skips cliff drop/lip).
@@ -460,7 +503,7 @@ Biome amplitude is compressed in `SampleHeight` so Ocean(5) next to Mountains(85
 ### Climate atlas + surface cubemap
 
 On graph apply, `PlanetCubemapBaker.Bake` produces:
-- `PlanetSurfaceCubemap` at default **512²** per face (clamped 256–1024): height, dig deltas, splat weights
+- `PlanetSurfaceCubemap` height, dig deltas, and splat weights. Desktop bake is **1024²** per face through radius **1500**, and **2048²** above that. **Xbox** stays **256²**. (`DefaultResolution` 512 is the baker fallback when a caller omits resolution; `BakeResolutionForRadius` is what scene load uses.)
 - Companion `PlanetClimateAtlas` at **256²**: temperature, moisture, height, top-two biomes, optional flow-river mask
 
 `SampleSurfaceRadius` / shell meshing read the **surface cubemap**. Climate atlas remains for moisture/temp helpers and flow rivers.
@@ -509,7 +552,7 @@ Planet water is a **two-tier** system: a low-resolution **orbit shell** for dist
 
 | Mesh | Source | When used |
 |------|--------|-----------|
-| **Orbit shell** | `PlanetWater` — uniform cube-sphere at `GetOceanFillRadius`, 56 subdivisions per face | Far-orbit silhouette only; also reused as the atmosphere proxy mesh |
+| **Orbit shell** | `PlanetWater` — uniform cube-sphere at `GetOceanFillRadius`, 56 subdivisions per face | Far-orbit silhouette only |
 | **Chunk patches** | `PlanetMeshGenerator.GenerateWaterPatch` — same UV grid as the terrain leaf | **Always preferred** whenever a renderable leaf has `GeneratedWaterMesh` |
 
 Chunk water rules:
@@ -532,7 +575,7 @@ Draw order (Game View deferred path **and** standalone `PlayerView`, after plane
 
 Water pass state: double-sided (`CullFace` off), `DepthFunc.Lequal`, **depth write off**, alpha blend.
 
-`RenderPlanetWater` draws **every** renderable leaf water mesh. It does **not** skip far-hemisphere patches, coarse parents, or frustum-sphere tests that used to leave grassland “oceans” from the orbit shell. The uniform `PlanetWater` GameObject is drawn only when:
+`RenderPlanetWater` draws the renderable leaf water meshes that are inside the frustum and not behind the planet's horizon (`PlanetVisibility`). A culled patch still counts as present, so culling never brings in the orbit shell. The uniform `PlanetWater` GameObject is drawn only when:
 - the camera is **not** inside crust density,
 - the camera is **not** near-surface,
 - **no** chunk patches were drawn, and
@@ -688,7 +731,7 @@ Additional runtime state:
 
 For planet traversal:
 - Controllers such as `RigidbodyPlayer` set `Camera.WorldUp` each frame
-- Atmosphere/cloud rendering requires a `WaterGO` shell mesh when no dedicated atmosphere proxy exists; terrain leaves are **not** drawn as a fallback cloud shell (that was a second full-planet pass)
+- Atmosphere and clouds draw on their own sphere mesh and need no `WaterGO`; terrain leaves are **not** drawn as a fallback cloud shell (that was a second full-planet pass)
 - First-person / third-person planet cameras set `UseLookOverride` + `LookEye` so Game View is not stuck at a nested local offset (which sat inside the water sphere)
 - View matrix uses this vector in `CreateLookAt(...)`
 - `Camera.GetViewMatrix()` includes forward/up collinearity safeguards for stability
@@ -708,7 +751,7 @@ For planet traversal:
 
 Recommended setup:
 1. Add `PlanetTerrain` to a root GameObject
-2. Add `PlanetPlayerSpawner` to the planet (or any scene object) **or** manually add a player with `RigidbodyPlayer` + `Rigidbody` + `CapsuleCollider`. Spawn stands on `SampleCollisionRadius` (same radius the motor snaps to) — not an isosurface / density ray that can hit a pit. `EnsureSunLight` **enables** an existing directional light (and turns on shadows) instead of ignoring it or spawning a second sun. With **`AttachPostProcess`** (default **on**), spawn also adds a global `PostProcessVolume` on the player camera with lighter bloom (fewer iterations), ACES color grading, vignette, and FXAA; **SSAO is off on desktop** and **light SSAO (12 samples) on Xbox UWP** for deferred validation — enable `SSREnabled` / `TAAEnabled` on the volume yourself; set **`AttachPostProcess: false`** in the scene to skip. Fog stays off so `PlanetWeatherController` can drive it when present
+2. Add `PlanetPlayerSpawner` to the planet (or any scene object) **or** manually add a player with `RigidbodyPlayer` + `Rigidbody` + `CapsuleCollider`. Spawn stands on `SampleCollisionRadius` (same radius the motor snaps to) — not an isosurface / density ray that can hit a pit. `EnsureSunLight` **enables** an existing directional light (and turns on shadows) instead of ignoring it or spawning a second sun. With **`AttachPostProcess`** (default **on**), spawn also adds a global `PostProcessVolume` on the player camera with lighter bloom (fewer iterations), ACES color grading, vignette, and FXAA; **SSAO is off on desktop** and **light SSAO (12 samples) on Xbox UWP** for deferred validation — for SSR, TAA or volumetric fog put your own `PostProcessVolume` on the camera (the spawner then leaves it alone) or turn on **Default effects** in Quality Settings (bloom, AO, TAA); set **`AttachPostProcess: false`** in the scene to skip. Fog stays off so `PlanetWeatherController` can drive it when present
 3. Ensure there is a `Camera` for the player/controller
 4. Author and compile a biome graph, then assign/verify `BiomeGraphPath`
 5. On land biomes, enable `CavesEnabled` in the Biome Graph layer properties (ocean/beach default off)
@@ -719,11 +762,13 @@ Recommended setup:
 
 **Editor (Scene View)** runs the real quadtree LOD on its own schedule (`PlanetTerrain.UpdateSceneViewLod` / `RefreshLodAroundCamera` when not playing):
 
-- Authored `MaxLodDepth` is kept; active-chunk / leaf / apply budgets are raised for editor orbit
+- While Play is stopped, every cube face stays split to at least LOD depth 2 (96 leaves) so the whole planet is meshed and visible in Scene View before Play. Extra leaf budget still refines toward the Scene camera. Play mode turns this off and streams around the play camera again.
+- Authored `MaxLodDepth` is kept; active-chunk / leaf / apply budgets are raised for editor orbit, and never below the depth-2 cover plus room to refine near the camera
 - When the fly camera is **inside** the planet, interior chunk budgets apply (higher `VolumetricMaxCellSize`, more leaves, faster mesh apply)
 - Parent-hold LOD still applies while orbiting or underground
 - Transition mask changes trigger immediate remesh in editor (stitch preview while orbiting)
-- **Planet warmup:** while `SurfaceBakePending`, chunk jobs are in flight, or no leaf has `GeneratedMesh` yet, Scene View keeps requesting GL frames (`SceneNeedsPlanetWarmupFrames`) so the planet shell appears instead of staying at `Obj:0` until Game View / Play
+- **Planet warmup:** while `SurfaceBakePending`, chunk jobs are in flight, any leaf still has no `GeneratedMesh`, or the editor cover is below depth 2 and the leaf budget still has room, Scene View keeps requesting GL frames (`SceneNeedsPlanetWarmupFrames`) so the whole planet shell appears instead of stopping after the first patch
+- **Editor mesh apply:** `Time.frameCount` does not advance while Play is stopped. `PlanetChunkManager.Update` still runs on each Scene View refresh so finished terrain meshes are applied. Play keeps the one-update-per-frame guard.
 
 **Play mode (Game View only for LOD split/merge):**
 
@@ -759,7 +804,7 @@ Play-mode **PlanetTool** (Standard Assets, attached by `PlanetPlayerSpawner` whe
 Planet visuals support a dedicated atmosphere workflow via `PlanetAtmosphere`.
 
 - Add `PlanetAtmosphere` beside `PlanetTerrain` on the planet root object
-- Atmosphere settings are persisted and editable in Inspector
+- Atmosphere settings are persisted and editable in Inspector. `SampleCount` (default 8) sets the scattering steps, limited by the quality tier (4 / 6 / 8 / 12)
 - Terrain and planet-water shading consume atmosphere uniforms per planet
 - Clouds are rendered in a dedicated volumetric spherical-shell pass (`PlanetClouds*` shaders) using analytic ray-sphere intersection across `[PlanetRadius + CloudBaseHeight, PlanetRadius + CloudTopHeight]`, Beer-Lambert transmittance, sun-direction self-shadowing, Henyey-Greenstein forward scattering (silver lining), and smooth day/night terminator lighting.
   - Works seamlessly from ground view (interior sky dome), flying through the cloud layer, and orbit view (exterior front-face shell clipped against the solid planet sphere) without requiring a water mesh.
@@ -881,29 +926,63 @@ Planet grass spawned through `VegetationPainter.BuildOnPlanetPatch(...)` and bio
 - if external texture decode fails, a generated cutout fallback blade texture is used
 - `MaxVegetationSpawnsPerUpdate` is capped during play (**8** trees / **8** grass batches per tick by default via `ApplyChunkBudgets`) to keep frame time stable
 - **Play spawn caps:** ~**24** trees and ~**32** grass batches near camera; activation distance ~**220 m** for procedural spawn
-- **Deferred FBX import:** imported tree templates load on a background thread; spawn waits until the template is ready instead of blocking the main thread (~1 s+ spikes)
+- **Deferred FBX import:** tree templates load on a background worker (`TemplateLoaderLoop`); spawn waits until the template is ready instead of blocking the main thread — see [Imported models & template cache](#imported-models--template-cache)
 - **Play refresh budget:** `RefreshVegetation` spends ~**4 ms**/frame in play; prefers cheaper tree LOD meshes when available
 - **Default fallbacks** when a profile item has no texture/model: `Assets/Standard Assets/Planet Vegetation/Simple Grass_01.psd` and `Meadow_Grass_01_Var4.FBX`
 - **Grass scale/height**: planet batches clamp `GrassHeight` to roughly **2.0–4.5 m** (via `GrassBaseHeight` and per-item min/max scale) so imported tufts read at landscape scale instead of lawn scale
 - **Multi-type grass per leaf**: when `BatchGrassPerLeaf` is on, up to **4** weighted grass items from the profile can spawn as separate patches in the same leaf (offset patch directions), improving variety without extra draw-call churn per blade
 
-### Streaming Stability (LOD-Safe Keys)
+### Streaming stability (LOD-safe keys)
 
-Vegetation streaming keys are **not** tied to quadtree leaf IDs (which change on every LOD split/merge). Instead, each plant group is keyed by a fixed **18×18 UV grid per cube face** (`face:iu:iv`). That keeps grass and trees in place when the planet refines or coarsens around the camera.
+Vegetation streaming keys are **not** tied to quadtree leaf IDs (which change on every LOD split/merge). Each plant group uses a fixed **18×18 UV grid per cube face** (`face:iu:iv`) so grass and trees stay put when the planet refines or coarsens around the camera.
 
-Near-camera culling uses **hysteresis**: despawn distance is ~**1.45×** the spawn distance so instances do not flicker in/out at the stream boundary. Leave `CullVegetationWhenLeafNotActive = false` unless you explicitly want leaf-key-based culling (it will fight LOD).
+| Mechanism | Purpose |
+|-----------|---------|
+| **Hysteresis** | Despawn distance ~**1.45×** spawn distance — reduces flicker at the stream ring |
+| **Per-tick budgets** | `MaxVegetationSpawnsPerUpdate`, `MaxAssetSpawnsPerUpdate`, play caps (~**8** grass batches / **8** trees per tick by default) keep spikes bounded |
+| **Warmup** | One-shot higher budget after scene load so carpet + saved placements appear quickly |
+| **`RefreshReadyTreeModels`** | Rebuilt only when `s_treeTemplateVersion` changes — avoids resolving every model path every frame |
+| **Deferred import** | `SceneService.DeferPlanetVegetationImport` + async `.planet` hydration so scene replace does not block on vegetation |
 
-### Imported Tree / Grass FBX Pipeline
+Leave `CullVegetationWhenLeafNotActive = false` unless you explicitly want leaf-key culling (it fights LOD).
 
-Imported biome and asset vegetation goes through a bake step before spawn:
+**Separate streaming:** `PlanetLifeStreaming` uses its own face/UV cells for fauna, landmarks, veins, and underwater life — not the vegetation carpet keys above.
 
-1. **`LooksLikeImportedGrassModel`** — classifies grass by **filename** (`grass`, `meadow`, `fern`, …) and **excludes** trees (`pine`, `tree`, `oak`, …). Folder names like `new trees and grass` must not treat pines as grass.
-2. **`ReorientImportedTreeMeshesToYUp`** — for non-grass FBX, measures AABB and applies a single 90° rotation so the tallest axis is local **+Y** (Z-up → Rx(-90°), X-up → Rz(+90°)). Planet spawn assumes +Y is the trunk.
-3. **`TransformUtil.AlignLocalUp`** — after import bake, tree spawn rotation uses the same surface-alignment path as the player capsule on planets (stable on slopes, parent-space aware).
-4. **Spawn order** — align rotation to surface normal first, then **`SinkTreeRootsToSurface`** along trunk-up and radial so feet seat into the rendered crust.
-5. **Template cache** — imported tree templates are cached by absolute model path + suffix (`|hier_v25_filename`). Bump the suffix when import/orientation logic changes so old wrongly-baked meshes are not reused.
+### Imported models & template cache
 
-Use **`ImportedTreeMeshEulerCorrection`** only for one-off asset fixes (e.g. trunk authored along `-Y`); most Unity/Megascans Z-up trees should need `(0,0,0)` after the stand-up step.
+Imported trees/grass/scatter FBX assets go through a shared import path before GPU or GameObject spawn.
+
+#### Import bake (trees & grass)
+
+1. **`LooksLikeImportedGrassModel`** — classifies grass by **filename** (`grass`, `meadow`, `fern`, …) and **excludes** trees (`pine`, `tree`, `oak`, …).
+2. **`ReorientImportedTreeMeshesToYUp`** — for non-grass FBX, stand the tallest axis on local **+Y** (Z-up → Rx(-90°), X-up → Rz(+90°)).
+3. **Tree template build** (`GetOrLoadTreeTemplate`) — `ModelImporter.ImportModel`, strip billboard meshes, pick best LOD stem, fix SpeedTree materials, keep **live hierarchy** in `ImportedTreeTemplate.Source` (JSON mesh DTOs drop UVs and break alpha-tested needles).
+4. **Spawn orientation** — `TransformUtil.AlignLocalUp` on surface normal, then **`SinkTreeRootsToSurface`** along trunk-up and radial.
+
+Use **`ImportedTreeMeshEulerCorrection`** only for one-off asset fixes; most Z-up FBX should be `(0,0,0)` after stand-up.
+
+#### Tree template cache (`PlanetVegetationSystem`)
+
+| Piece | Behavior |
+|-------|----------|
+| **Cache key** | `Path.GetFullPath(model)` + `TreeTemplateCacheKeySuffix` (a version tag, `hier_v30_pine002` today) + an optional `zupy` tag for grass-oriented imports. **Bump the suffix** when import/orientation/spawn logic changes so stale baked trees are not reused. |
+| **Storage** | Up to **128** entries in `s_treeTemplateCache`; oldest evicted when full |
+| **Background load** | `RequestTreeTemplateLoad` enqueues paths; `TemplateLoaderLoop` on a thread-pool worker calls `GetOrLoadTreeTemplate` one file at a time (no main-thread Assimp parse). |
+| **Ready gate** | `TryGetReadyTreeTemplate` / `_readyTreeScratch` — carpet spawn picks only models whose template finished loading (`_deferSpawnForTemplate` waits instead of synchronous import). |
+| **Heavy reject** | `IsExcessivelyHeavySourceModel` skips files over **~1.8 MB** and the stock `Tree/Tree.obj` / `Tree/Tree.fbx` before queueing. There is no triangle limit |
+| **Failed imports** | Models that import with **no drawable triangles** are recorded in `s_failedTreeTemplates` keyed by file **last-write time**; they are **not** re-queued until the FBX changes (log: `cannot be used: nothing left to draw after import`). |
+| **Play prefetch** | `QueueProfileTemplateLoads` / `QueuePlacementTemplateLoads` enqueue a bounded set of profile/placement models at startup (console limits to **6** paths per queue pass). |
+| **Reset** | Scene/planet teardown clears cache, pending queue, failed table, and bumps `s_treeTemplateVersion`. |
+
+Synchronous `TryForceLoadProfileTreesOnMainThread` (up to **3** models) exists as a last resort when nothing is ready yet — prefer letting the background loader finish.
+
+#### Fauna rigs (related, not vegetation GPU)
+
+`PlanetFaunaTableBehavior` uses a **separate** `ImportLoop` worker queue: one species rig at a time, prototype copied per animal (no JSON round-trip). See [Fauna runtime](#fauna-runtime-planetfaunatablebehavior).
+
+#### Small asset cache (`VegetationInstance`)
+
+Per-path mesh/material entries for one-off bushes and props use `GetOrLoadModelCached` (main-thread import on first use, then dictionary cache) — distinct from the tree template pipeline above.
 
 ### Planet Precipitation Notes
 

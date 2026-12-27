@@ -141,11 +141,7 @@ public sealed class PlanetDensitySampler
             sphereDir);
 
     /// <summary>Resolution the height bake will have. Texels worked out ahead of it use the same grid.</summary>
-#if XBOX_UWP
-    const int BakeResolution = PlanetSurfaceCubemap.MinResolution;
-#else
-    const int BakeResolution = PlanetSurfaceCubemap.DefaultResolution;
-#endif
+    int BakeResolution => PlanetSurfaceCubemap.BakeResolutionForRadius(_config.Radius);
 
     const int TexelCacheBits = 14;
     [ThreadStatic] static PlanetDensitySampler? t_texelOwner;
@@ -219,8 +215,11 @@ public sealed class PlanetDensitySampler
         return cube != null ? cube.SampleAuthoredHeight(sphereDir, live) : live;
     }
 
-    float SampleCarvedHeight(SN.Vector3 sphereDir)
-        => CarveHeight(sphereDir, SampleAuthoredHeight(sphereDir));
+    float SampleCarvedHeight(SN.Vector3 sphereDir, float vertexSpacing = 0f)
+    {
+        float carved = CarveHeight(sphereDir, SampleAuthoredHeight(sphereDir));
+        return carved + PlanetSurfaceUtility.SampleMicroRelief(_config, sphereDir, vertexSpacing, carved);
+    }
 
     /// <summary>
     /// River / lava / pool carve applied to <paramref name="height"/> along <paramref name="sphereDir"/>.
@@ -247,7 +246,8 @@ public sealed class PlanetDensitySampler
             _biomeMap,
             _riverPrimary,
             _riverMeander,
-            atlas);
+            atlas,
+            SampleAuthoredHeight);
         memo.Set(this, tag, sphereDir, height, carved);
         return carved;
     }
@@ -448,31 +448,47 @@ public sealed class PlanetDensitySampler
     /// </summary>
     public float SampleEditedSurfaceRadius(SN.Vector3 sphereDir, float vertexSpacing = 0f)
     {
-        _ = vertexSpacing;
         float lenSq = sphereDir.LengthSquared();
         if (lenSq < 1e-12f)
             return _config.Radius;
         var dir = sphereDir / MathF.Sqrt(lenSq);
-        return MathF.Max(_config.Radius * 0.5f, _config.Radius + SampleCarvedHeight(dir));
+        return MathF.Max(_config.Radius * 0.5f, _config.Radius + SampleCarvedHeight(dir, vertexSpacing));
     }
 
     /// <summary>
-    /// Visible shell radius (cubemap + digs, no live river carve). Matches meshing.
+    /// Crust radius before river carve. Slope tests use this so a channel check cannot
+    /// carve the same column again.
     /// </summary>
-    public float SampleMeshSurfaceRadius(SN.Vector3 sphereDir)
+    public float SampleUncarvedSurfaceRadius(SN.Vector3 sphereDir, float vertexSpacing = 0f)
     {
         float lenSq = sphereDir.LengthSquared();
         if (lenSq < 1e-12f)
             return _config.Radius;
         var dir = sphereDir / MathF.Sqrt(lenSq);
-        return MathF.Max(_config.Radius * 0.5f, _config.Radius + SampleAuthoredHeight(dir));
+        float height = SampleAuthoredHeight(dir);
+        height += PlanetSurfaceUtility.SampleMicroRelief(_config, dir, vertexSpacing, height);
+        return MathF.Max(_config.Radius * 0.5f, _config.Radius + height);
+    }
+
+    /// <summary>
+    /// Visible shell radius (cubemap + digs + river carve). Matches meshing.
+    /// </summary>
+    public float SampleMeshSurfaceRadius(SN.Vector3 sphereDir, float vertexSpacing = 0f)
+    {
+        float lenSq = sphereDir.LengthSquared();
+        if (lenSq < 1e-12f)
+            return _config.Radius;
+        var dir = sphereDir / MathF.Sqrt(lenSq);
+        // Same carve as the water bed, so a stream sits in its channel instead of under the shell.
+        float height = SampleCarvedHeight(dir, vertexSpacing);
+        return MathF.Max(_config.Radius * 0.5f, _config.Radius + height);
     }
 
     /// <summary>
     /// Surface radius without dig deltas (base cubemap + water carve only).
     /// Used so land digs below sea level do not spawn ocean water in the pit.
     /// </summary>
-    public float SampleUndugSurfaceRadius(SN.Vector3 sphereDir)
+    public float SampleUndugSurfaceRadius(SN.Vector3 sphereDir, float vertexSpacing = 0f)
     {
         float lenSq = sphereDir.LengthSquared();
         if (lenSq < 1e-12f)
@@ -484,6 +500,7 @@ public sealed class PlanetDensitySampler
             : SampleGraphAsBaked(dir);
 
         height = CarveHeight(dir, height);
+        height += PlanetSurfaceUtility.SampleMicroRelief(_config, dir, vertexSpacing, height);
         return MathF.Max(_config.Radius * 0.5f, _config.Radius + height);
     }
 

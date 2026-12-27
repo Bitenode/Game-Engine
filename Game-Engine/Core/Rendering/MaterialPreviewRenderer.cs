@@ -210,6 +210,16 @@ public static class MaterialPreviewRenderer
                            pbr.EmissivePixels != null || pbr.AOPixels != null ||
                            pbr.SpecularPixels != null;
 
+        // Linear color space: shade with decoded sRGB colors, like the renderer.
+        bool linear = ProjectQualitySettings.LinearActive;
+        if (linear)
+        {
+            pbr.Albedo = ProjectQualitySettings.ColorToShader(pbr.Albedo, true);
+            pbr.AlbedoBase = ProjectQualitySettings.ColorToShader(pbr.AlbedoBase, true);
+            pbr.Emission = ProjectQualitySettings.ColorToShader(pbr.Emission, true);
+            pbr.FresnelColor = ProjectQualitySettings.ColorToShader(pbr.FresnelColor, true);
+        }
+
         for (int y = 0; y < h; y++)
         {
             for (int x = 0; x < w; x++)
@@ -240,6 +250,7 @@ public static class MaterialPreviewRenderer
                         if (pbr.AlbedoPixels != null)
                         {
                             var texCol = SampleTextureRGB(pbr.AlbedoPixels, pbr.AlbedoWidth, pbr.AlbedoHeight, tu, tv);
+                            if (linear) texCol = ProjectQualitySettings.ColorToShader(texCol, true);
                             pixelPbr.Albedo = pbr.Albedo * texCol;
                         }
                         if (pbr.NormalPixels != null)
@@ -265,6 +276,7 @@ public static class MaterialPreviewRenderer
                         if (pbr.EmissivePixels != null)
                         {
                             var texEmit = SampleTextureRGB(pbr.EmissivePixels, pbr.EmissiveWidth, pbr.EmissiveHeight, tu, tv);
+                            if (linear) texEmit = ProjectQualitySettings.ColorToShader(texEmit, true);
                             pixelPbr.Emission = pbr.Emission + texEmit;
                         }
                         if (pbr.AOPixels != null)
@@ -299,11 +311,21 @@ public static class MaterialPreviewRenderer
                 // Tone mapping (Reinhard)
                 color = color / (color + SN.Vector3.One);
 
-                // Gamma correction
-                float gamma = 1f / 2.2f;
-                int rr = Math.Clamp((int)(MathF.Pow(color.X, gamma) * 255), 0, 255);
-                int gg = Math.Clamp((int)(MathF.Pow(color.Y, gamma) * 255), 0, 255);
-                int bb = Math.Clamp((int)(MathF.Pow(color.Z, gamma) * 255), 0, 255);
+                // Gamma correction (exact sRGB curve in Linear color space)
+                int rr, gg, bb;
+                if (linear)
+                {
+                    rr = Math.Clamp((int)(ProjectQualitySettings.LinearToSrgb(color.X) * 255), 0, 255);
+                    gg = Math.Clamp((int)(ProjectQualitySettings.LinearToSrgb(color.Y) * 255), 0, 255);
+                    bb = Math.Clamp((int)(ProjectQualitySettings.LinearToSrgb(color.Z) * 255), 0, 255);
+                }
+                else
+                {
+                    float gamma = 1f / 2.2f;
+                    rr = Math.Clamp((int)(MathF.Pow(color.X, gamma) * 255), 0, 255);
+                    gg = Math.Clamp((int)(MathF.Pow(color.Y, gamma) * 255), 0, 255);
+                    bb = Math.Clamp((int)(MathF.Pow(color.Z, gamma) * 255), 0, 255);
+                }
 
                 int offset = y * stride + x * 4;
                 ptr[offset + 0] = (byte)bb;

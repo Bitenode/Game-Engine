@@ -4,19 +4,24 @@ This is the **Xbox Dev Mode** player: a UWP app that draws through **ANGLE** (Op
 
 ## Getting builds onto the console
 
-1. In the editor: **Build Settings → Xbox → Build** (or Build & Run). That stages `Builds/Xbox/VisualStudio/` with your `Data/`, scenes, and this project.
+1. In the editor: **Build Settings → Xbox**. Set **Package type** to **App** or **Game** (default App), then **Build** (or Build & Run). That stages `Builds/Xbox/VisualStudio/` with your `Data/`, scenes, and this project.
 2. Open the generated `.sln` in Visual Studio 2022, pick **x64**, set the launch profile to **Remote Machine** (your Dev Home IP), sign in a user on the Xbox, then **Deploy** or F5.
-3. Set **App type → Game** (see below). Then launch once and grab `LocalState\player.log` if you need a settled run log.
+3. For a **Game** package, confirm **App type → Game** if Dev Home still lists App after a clean install (see below). Then launch once and grab `LocalState\player.log` if you need a settled run log.
 
 On first boot the title prints `GL_VERSION` and `GL_RENDERER`. You need **OpenGL ES 3** on a real **Direct3D11** device—not WARP, not ES 2. If that check fails, 3D stops there on purpose.
 
 Retail Xbox still needs ID@Xbox and GDKX. This tree is a **Dev Mode UWP** title, not a GDK package.
 
-### Why Dev Home always shows “App” (and how to fix it)
+### App vs Game packages
 
-**The UWP packager does not force App.** `Package.appxmanifest` has no Dev Home “App type” field. `Application Id="App"` is only the UWP application id string. Category / SCID / `MicrosoftGame.config` apply to Store / **GDK**, not this Dev Mode UWP host. Xbox Dev Mode **defaults new UWP packages to App** (~3 GB, shared GPU). Planet titles need **Game** (~5 GB, full GPU).
+Build Settings → **Xbox** → **Package type** chooses the UWP package:
 
-**Set it once per install (exact clicks):**
+- **App** (default) writes the previous App manifest (`internetClient`, `userAccountInformation`).
+- **Game** writes the same UWP identity and `Application Id="App"` entry point. The game resource budget (~5 GB, full GPU) comes from Dev Home **App type → Game**. Planet titles should build as **Game** and set that App type.
+
+`Application Id="App"` is only the UWP application id string. Category / SCID / `MicrosoftGame.config` apply to Store / **GDK**, not this Dev Mode UWP host. Do not add `expandedResources`: it is deprecated and Store certification rejects it on Xbox.
+
+**If Dev Home still shows App after a Game deploy:**
 
 1. Open **Dev Home** on the console.
 2. Under **My games & apps**, highlight this package (do not launch yet).
@@ -33,12 +38,10 @@ Retail Xbox still needs ID@Xbox and GDKX. This tree is a **Dev Mode UWP** title,
 
 **Redeploy warning:** An incremental Deploy/F5 that keeps the same package identity often leaves **Game** alone. A **remove + reinstall**, **publisher/identity change**, or Visual Studio **always reinstall app** can register the package as **App** again unless the Device Portal default above is on. After any clean install, re-open **View details** and confirm **Game** before blaming rendering.
 
-Do **not** add the deprecated `expandedResources` capability to the manifest — Store rejects it, and Microsoft expects Dev Home / Device Portal for development Game mode.
-
 ### Redeploy + short settled `player.log`
 
 1. Deploy from VS (**Remote Machine**, **x64**, prefer **Release** for timing).
-2. Confirm **App type = Game**, then launch from Dev Home / F5.
+2. For Game packages, confirm **App type = Game**, then launch from Dev Home / F5.
 3. Wait until gameplay is up and `FrameProfile` lines start (first boot after shader/ANGLE changes can stall tens of seconds while `LocalCache\Shaders` fills).
 4. Download the log:
    - **Xbox:** Device Portal → File explorer → `LocalAppData` → `Packages` → `<package family name>` → `LocalState` → `player.log`
@@ -98,10 +101,11 @@ These are the main switches—desktop editor Game View is unchanged unless noted
 
 **Rendering**
 
-- **Deferred (opt-in rollout):** when `ProjectSettings/rendering.json` has `useDeferredRendering: true` (default), the host **attempts** to link GBuffer + DeferredLight on startup (`throwOnInitialError: false`). If both succeed, `GameRenderPipeline.PreferForward` clears and the desktop deferred stack runs (SSAO / SSR / VolFog / TAA when `PostProcessVolume` enables them). Set environment variable **`GAMEENGINE_XBOX_DEFERRED=0`** before launch to force-compile skip and stay forward-only; **`=1`** forces compile attempt. `LocalState\player.log` logs `[Host] Render path:` and per-shader link timing. Incomplete G-Buffer FBO (e.g. RGBA16F normal RT) falls back to RGBA8 RT1, then to forward if still incomplete.
-- **Forward fallback:** if deferred link or G-Buffer setup fails, `PreferForward` stays true—same as before: HDR `SceneFbo`, bloom, fog, grading, vignette, FXAA, DoF, and VolFog on the forward path in `PlayerFrameRenderer`. First launch shader link can still stall inside ANGLE `glLinkProgram` for heavy programs; binary cache under `LocalCache\Shaders` helps later boots.
-- **Shadows (budget):** **2-cascade CSM** at **384×384** per cascade (`MaxShadowDistance` = **120** world units) plus fallback single `ShadowMapGPU` at 384. Far cascade skips planet-leaf redraw (`SkipPlanetLeafShadows` for cascade index > 0) so the Shadows `FrameProfile` slice does not pay full crust cost twice. Host logs `[Host] Shadow budget: …` and `[Shadows] Xbox CSM budget: …`. Clamp still allows ≤512 if you raise `csmResolution`. Desktop stays **4-cascade** (typically 1024 / 160 wu).
-- Planet crust uses the **`TARGET_XBOX`** branch in `PlanetTerrain.frag.glsl` (unrolled ANGLE-friendly triplanar/splat path with desktop-closer wet/puddle weather, interior ambient, and `SampleShadowCascaded` on blended geo normals—not a separate shader asset).
+- **Deferred (default when shaders + G-buffer succeed):** when `ProjectSettings/rendering.json` has `useDeferredRendering: true` (default), the host links GBuffer + DeferredLight on startup (`throwOnInitialError: false`). If both succeed, `GameRenderPipeline.PreferForward` clears and the shared desktop deferred stack runs (SSAO/GTAO, SSR, TAA, VolFog, bloom, DoF, motion blur, sun shafts when quality and the volume allow). Set environment variable **`GAMEENGINE_XBOX_DEFERRED=0`** before launch to skip deferred compile and stay forward; **`=1`** forces the compile attempt. `LocalState\player.log` logs `[XboxProbe]` GPU limits, `[Host] Render path:`, chosen G-buffer RT formats (RGBA16F vs RGBA8), and per-shader link timing. Incomplete G-Buffer FBO falls back to RGBA8 attachments, then to **this frame's** forward path if still incomplete—deferred stays the default once a complete FBO has succeeded.
+- **Forward fallback:** if deferred link fails, play uses the forward path: HDR `SceneFbo`, bloom, fog, grading, vignette, FXAA, DoF, and VolFog in `PlayerFrameRenderer`. First launch shader link can still stall inside ANGLE `glLinkProgram` for heavy programs; binary cache under `LocalCache\Shaders` helps later boots.
+- **Render scale:** internal 3D is off-screen. Series S targets **1080p internal** when the panel is larger, then FSR1 upscales to panel size. `PlayerFrameState.RenderScale` stays **1** so the menu is not letterboxed. Dynamic resolution uses CPU frame time because Xbox GPU timers are unavailable.
+- **Shadows (budget):** **2-cascade CSM** at **384×384** per cascade (`MaxShadowDistance` = **120** world units) plus fallback single `ShadowMapGPU` at 384. Far cascade skips planet-leaf redraw (`SkipPlanetLeafShadows` for cascade index > 0) so the Shadows `FrameProfile` slice does not pay full crust cost twice. Host logs `[Host] Shadow budget: …` and `[Shadows] Xbox CSM budget: …`. Clamp still allows ≤512 if you raise `csmResolution`. Local point/spot shadows use a **≤1024** atlas (one shadowed spot, no cube shadows). If atlas allocate fails, local lights stay unshadowed. Desktop stays **4-cascade** (typically 1024 / 160 wu).
+- Planet crust prefers **Linear + `GBUFFER_PASS`** while deferred is active (Xbox Auto crust writes the G-buffer even in Gamma so SSAO/SSR/TAA see terrain). Vegetation, water, and atmosphere stay forward. Dig atlas stays off. The crust still uses the **`TARGET_XBOX`** branch in `PlanetTerrain.frag.glsl` (unrolled ANGLE-friendly triplanar/splat path).
 - **Planet clouds:** raymarch capped at **12** steps (up to **10** from ground view on Xbox); desktop allows more steps via `CloudStepCount`.
 - **GLES skinning** uses `uBones[48]` (128 matrices exceed `MAX_VERTEX_UNIFORM_VECTORS`); bone indices are clamped in the ES shader path.
 - **No `glBindVertexArray(0)`** on Xbox after mesh/grass/fullscreen setup—ANGLE treats it as illegal and the next draw can AV.
@@ -134,18 +138,18 @@ These are the main switches—desktop editor Game View is unchanged unless noted
 
 ## Xbox vs Editor — PostProcess visual checklist (SSAO / SSR / TAA)
 
-Deferred on Xbox only helps SSAO / SSR / TAA when the volume enables them **and** `player.log` shows a deferred path (`[Host] Render path: deferred (GBuffer + DeferredLight)`). Forward fallback still runs bloom / fog / grading / FXAA / DoF / VolFog.
+Deferred on Xbox runs SSAO / SSR / TAA when the volume and quality tier enable them **and** `player.log` shows a deferred path (`[Host] Render path: deferred (GBuffer + DeferredLight)`). Forward fallback still runs bloom / fog / grading / FXAA / DoF / VolFog. Quality **allows** effects; a `PostProcessVolume` (or spawn defaults) **enables** them.
 
 | Check | Editor / desktop | Xbox UWP |
 |-------|------------------|----------|
-| Render path | Game View deferred | `player.log`: `[Host] Render path: deferred …` (else force/fix with `GAMEENGINE_XBOX_DEFERRED`) |
-| Enable effects | Inspector on `PostProcessVolume`: `SSAOEnabled`, `SSREnabled`, `TAAEnabled` | Same component fields (scene JSON or spawn). `PlanetPlayerSpawner.AttachPostProcess` enables **light SSAO** on Xbox only (`SSAOSamples` 12); SSR/TAA stay off until you flip them |
-| Confirm shaders | Deferred post stack linked | `player.log` shader lines: `ssao` / `ssr` / `taa` after gbuffer + deferred-light (skipped if core link failed) |
-| Sample budget | SSAO samples up to 32 | Runtime clamp **≤16** in `GameRenderPipeline` |
-| Visual expect | Full deferred AO / reflections / temporal AA on opaque G-Buffer | Planet crust often still draws as a **forward overlay** after deferred lighting — contact AO / SSR on terrain may look weaker or missing vs Editor; opaque meshes in the G-Buffer should show SSAO more clearly |
-| Perf | Profiler panel | `FrameProfile` Shadows / Post slices in `player.log` |
+| Render path | Game View deferred | `player.log`: `[Host] Render path: deferred …` and `[XboxProbe]` lines (else force/fix with `GAMEENGINE_XBOX_DEFERRED`) |
+| Enable effects | Inspector on `PostProcessVolume`: `SSAOEnabled`, `SSREnabled`, `TAAEnabled` | Same component fields. `PlanetPlayerSpawner.AttachPostProcess` enables **light SSAO** (`SSAOSamples` 12) and **TAA** on Xbox; SSR stays off until you flip it |
+| Confirm shaders | Deferred post stack linked | `player.log` shader lines: `ssao` / `ssr` / `taa` after gbuffer + deferred-light (skipped if core link failed). Hi-Z SSR runs only when RGBA16F targets complete; otherwise legacy SSR. Missing velocity RT → TAA depth fallback |
+| Sample budget | SSAO samples up to 32 | Runtime clamp **≤16** in `GameRenderPipeline`; GTAO uses the low-end slice/step table |
+| Visual expect | Full deferred AO / reflections / temporal AA on opaque G-Buffer | Planet crust writes the G-buffer while deferred is active, so contact AO / SSR / TAA can land on terrain. Vegetation, water, and atmosphere stay forward overlays |
+| Perf | Profiler panel | `FrameProfile` Shadows / Post slices in `player.log`. Internal 3D is 1080p when the panel is larger |
 
-**Quick enable without code:** set `SSAOEnabled` / `SSREnabled` / `TAAEnabled` on the player camera’s `PostProcessVolume` in the scene (or toggle after spawn). Prefer SSAO first; SSR ray steps and TAA history cost more on Dev Mode App GPU.
+**Quick enable without code:** set `SSAOEnabled` / `SSREnabled` / `TAAEnabled` on the player camera’s `PostProcessVolume` in the scene (or toggle after spawn). Prefer SSAO first; SSR ray steps and TAA history cost more on Dev Mode App GPU. Game packages should still set Dev Home **App type → Game**.
 
 ## Audio, input, textures
 

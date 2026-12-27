@@ -10,6 +10,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Game_Engine.Core;
 using Game_Engine.Core.Component;
+using Game_Engine.Core.Planet;
 using Game_Engine.Core.Input;
 using Game_Engine.Core.Networking;
 using Game_Engine.Core.Physics;
@@ -19,6 +20,7 @@ using Silk.NET.OpenGL;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using SN = System.Numerics;
@@ -118,6 +120,7 @@ namespace Game_Engine.Views
         const double MAX_RENDER_DT_SEC = 0.10;
         const double RENDER_GAP_LOD_PAUSE_SEC = 0.25;
         const int PLAYMODE_MAX_PLANET_LOD_DEPTH = 5;
+        const int PLAYMODE_LARGE_PLANET_LOD_DEPTH = PlanetConfig.MaxLodDepthCap;
         double _lodAccumSec;
         double _planetLodAccumSec;
         SN.Vector3 _lastLodCamPos = new(float.NaN);
@@ -138,6 +141,11 @@ namespace Game_Engine.Views
         // Avalonia's OpenGlControlBase compositing is expensive if frames queue.
         // We only request a new render after OnOpenGlRender has completed the previous one.
         private volatile bool _renderInFlight;
+        // A free-running timer drifts against the display and misses refreshes, so a finished render queues the next update.
+        const double RENDER_STALL_MS = 100.0;
+        bool _paceByRender;
+        bool _tickQueued;
+        long _lastRenderStamp;
         TopLevel? _playKeyHost;
         TopLevel? _playPointerHost;
 
@@ -147,23 +155,12 @@ namespace Game_Engine.Views
 
             _updateTimer.Tick += (_, __) =>
             {
-                Game_Engine.Core.Diagnostics.MainThreadWatch.Enter("game update");
-                try
-                {
-                    TickUpdate();
-                }
-                finally
-                {
-                    Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
-                }
-                // Game logic runs every 16ms regardless, but we only request
-                // a render if the previous one has completed. This prevents
-                // Avalonia's expensive compositing from queueing up.
-                if (!_renderInFlight)
-                {
-                    _renderInFlight = true;
-                    RequestNextFrameRendering();
-                }
+                // With VSync each finished render starts the next update; the timer only covers
+                // the first frame and a view that is not being drawn (hidden tab, minimized).
+                if (_paceByRender && (_renderInFlight || _tickQueued)
+                    && Stopwatch.GetElapsedTime(_lastRenderStamp).TotalMilliseconds < RENDER_STALL_MS)
+                    return;
+                RunFrameTick();
             };
             ApplyQualityFramePacing();
             ProjectQualitySettings.Changed += () => Dispatcher.UIThread.Post(ApplyQualityFramePacing);
@@ -270,25 +267,25 @@ namespace Game_Engine.Views
         {
             if (!go.Enabled) return;
             if (go.HideInHierarchy) return;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
                 if (b is TreeLOD tl && tl.Enabled) { tl.UpdateLOD(cam); break; }
-            foreach (var c in go.Children) WalkTreeLOD(c, cam);
+            foreach (var c in go.Children.Each()) WalkTreeLOD(c, cam);
         }
 
         static void WalkMeshLodGroup(GameObject go, SN.Vector3 cam)
         {
             if (!go.Enabled) return;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
                 if (b is MeshLodGroup mg && mg.Enabled) mg.UpdateLOD(cam);
-            foreach (var c in go.Children) WalkMeshLodGroup(c, cam);
+            foreach (var c in go.Children.Each()) WalkMeshLodGroup(c, cam);
         }
 
         static void WalkTerrainLOD(GameObject go, SN.Vector3 cam)
         {
             if (!go.Enabled) return;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
                 if (b is Terrain t && t.Enabled) { t.UpdateLOD(cam); break; }
-            foreach (var c in go.Children) WalkTerrainLOD(c, cam);
+            foreach (var c in go.Children.Each()) WalkTerrainLOD(c, cam);
         }
 
         static void CollectPlanetProfilerStats(out int planetCount, out int chunkCount, out int activeJobs, out int pendingJobs)
@@ -322,8 +319,44 @@ namespace Game_Engine.Views
         void ApplyQualityFramePacing()
         {
             var q = ProjectQualitySettings.Current;
+            _paceByRender = q.VSync && (q.TargetFrameRate <= 0 || q.TargetFrameRate >= 60);
             _updateTimer.Interval = TimeSpan.FromMilliseconds(
                 ProjectQualitySettings.FrameIntervalMs(q.VSync, q.TargetFrameRate, minIntervalMs: 4.0));
+        }
+
+        /// <summary>One game update, then a render request unless the previous render is still pending.</summary>
+        void RunFrameTick()
+        {
+            Game_Engine.Core.Diagnostics.MainThreadWatch.Enter("game update");
+            try
+            {
+                TickUpdate();
+            }
+            finally
+            {
+                FrameProfile.Enter(FrameProfile.Part.Other);
+                Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
+            }
+            // Avalonia's compositing is expensive if renders queue up.
+            if (!_renderInFlight)
+            {
+                _renderInFlight = true;
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>Queue the next update behind pending input, so a slow scene cannot starve the editor.</summary>
+        void QueueNextTick()
+        {
+            _lastRenderStamp = Stopwatch.GetTimestamp();
+            if (!_paceByRender || _tickQueued || State != GamePanel.GameState.Playing) return;
+            _tickQueued = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _tickQueued = false;
+                if (State == GamePanel.GameState.Playing && _updateTimer.IsEnabled)
+                    RunFrameTick();
+            }, DispatcherPriority.Input);
         }
 
         // Section timing for HUD diagnostics
@@ -357,6 +390,9 @@ namespace Game_Engine.Views
 
             // Flush any GL errors accumulated by the other view's rendering.
             while (g.GetError() != GLEnum.NoError) { }
+
+            // Programs the scene needs later compile in the background after load (time-budgeted per frame).
+            bool prewarmPending = res.PumpShaderPrewarm(GameRenderPipeline.UseDeferred(res));
 
             // Full GPU cache flush requested (e.g. after loading a new scene).
             if (res.Cache.FlushRequested)
@@ -415,23 +451,32 @@ namespace Game_Engine.Views
                 _msFrameLast = _frameWatch.Elapsed.TotalMilliseconds;
                 Ema(ref _msFrameEma, _msFrameLast, 0.18);
                 _renderInFlight = false;
+                // Nothing else redraws a stopped view; keep the prewarm going at idle priority.
+                if (prewarmPending)
+                    DispatcherTimer.RunOnce(RequestNextFrameRendering, TimeSpan.FromMilliseconds(16), DispatcherPriority.Background);
                 return;
             }
 
             Profiler.Begin("Render");
+            BeginFrameBreakdown();
 
             // Quality render scale: the world renders at W×H off-screen; the present pass resamples to outW×outH.
             int outW = W, outH = H;
-            float qualityScale = ProjectQualitySettings.Current.RenderScale;
-            W = ProjectQualitySettings.ScaledDimension(outW, qualityScale);
-            H = ProjectQualitySettings.ScaledDimension(outH, qualityScale);
-            bool renderScaled = W != outW || H != outH;
-
             var gpuTimers = res.GpuTimers;
             if (gpuTimers != null)
             {
-                gpuTimers.Enabled = Profiler.Enabled;
+                gpuTimers.Enabled = Profiler.Enabled || ProjectQualitySettings.Current.DynamicResolution;
                 gpuTimers.BeginFrame();
+            }
+            float qualityScale = ProjectQualitySettings.Current.RenderScale
+                * GameRenderPipeline.UpdateDynamicResolution(res, _msFrameEma);
+            W = ProjectQualitySettings.ScaledDimension(outW, qualityScale);
+            H = ProjectQualitySettings.ScaledDimension(outH, qualityScale);
+            bool renderScaled = W != outW || H != outH;
+            if (res.SceneW > 0 && (res.SceneW != W || res.SceneH != H))
+            {
+                _taaResetHistory = true;
+                GameRenderPipeline.InvalidateTemporalHistories(res);
             }
 
             // --- SCENE SETUP ---
@@ -467,8 +512,8 @@ namespace Game_Engine.Views
             if (light?.gameObject != null)
             {
                 // Match deferred dir/local packing: radiance = color * Intensity.
-                DiffuseK = Math.Max(light.Intensity, 0.001f);
-                lightColorNorm = new SN.Vector3(light.Color.R / 255f, light.Color.G / 255f, light.Color.B / 255f);
+                DiffuseK = Math.Max(light.GetShaderIntensity(), 0.001f);
+                lightColorNorm = light.GetFilteredColor01();
                 var m = TransformUtil.WorldFromTransform(light.gameObject.Transform);
                 if (light.Type == LightType.Directional)
                 {
@@ -540,8 +585,8 @@ namespace Game_Engine.Views
 
                 var p = planet.gameObject.Transform.Position;
                 var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
-                float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.Radius;
-                float atmoR = groundR + Math.Max(1f, atmo.AtmosphereHeight);
+                float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.EffectiveWorldRadius;
+                float atmoR = groundR + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
                 if ((camPos - center).LengthSquared() <= atmoR * atmoR)
                 {
                     skyTex = null;
@@ -565,10 +610,14 @@ namespace Game_Engine.Views
             g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
 
             // --- SKY ---
-            Sky.RenderGPU(g, res.Sky, res.FsQuad, res.Cache, view, proj,
-                skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
+            // The deferred path draws its own sky into the scene target and the present pass covers this framebuffer.
+            bool skyInSceneOnly = res.PostProcess != null && GameRenderPipeline.UseDeferred(res);
+            if (!skyInSceneOnly)
+                Sky.RenderGPU(g, res.Sky, res.FsQuad, res.Cache, view, proj,
+                    skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
 
             _tSetup = sec.Elapsed.TotalMilliseconds; sec.Restart();
+            FrameProfile.Enter(FrameProfile.Part.Shadows);
 
             // --- SHADOW MAP PASS (4-cascade CSM on desktop, single map fallback for point/Xbox) ---
             SN.Matrix4x4 shadowVP = SN.Matrix4x4.Identity;
@@ -623,6 +672,7 @@ namespace Game_Engine.Views
                 skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, fallbackPlanetSunDir, planetSkyUp);
 
             _tShadow = sec.Elapsed.TotalMilliseconds; sec.Restart();
+            FrameProfile.Enter(FrameProfile.Part.SceneLod);
 
             // --- UNDERWATER DETECTION ---
             // Surface swim stays dry. Planet post only once the head is under
@@ -646,7 +696,7 @@ namespace Game_Engine.Views
             var underwater = _underwaterFxLatch ? _underwaterFxCached : null;
 
             // --- POST-PROCESSING setup (global + local volume blending) ---
-            var postSettings = PostProcessVolume.SampleBlended(camPos);
+            var postSettings = ProjectQualitySettings.Current.ResolvePost(camPos);
             bool usePostFX = (postSettings != null || underwater != null || SceneRenderer.DebugViewMode == RenderDebugMode.ToneMapCompare) && res.PostProcess != null;
             double planetLodMs = 0.0;
 
@@ -707,6 +757,7 @@ namespace Game_Engine.Views
                 planetLodMs = lodSw.Elapsed.TotalMilliseconds;
             }
 
+            FrameProfile.Enter(FrameProfile.Part.PlanetLod);
             if (shouldUpdatePlanetLod)
             {
                 _planetLodAccumSec = 0.0;
@@ -715,12 +766,20 @@ namespace Game_Engine.Views
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
                     if (planet?.Config != null)
-                        planet.Config.MaxLodDepth = Math.Clamp(planet.Config.MaxLodDepth, 4, PLAYMODE_MAX_PLANET_LOD_DEPTH);
+                    {
+                        int depthCap = PlanetConfig.LodDepthForWorldRadius(
+                            planet.Config.EffectiveWorldRadius, planet.Config.ChunkSize);
+                        depthCap = Math.Max(PLAYMODE_MAX_PLANET_LOD_DEPTH, depthCap);
+                        depthCap = Math.Min(depthCap, PLAYMODE_LARGE_PLANET_LOD_DEPTH);
+                        planet.Config.MaxLodDepth = Math.Clamp(planet.Config.MaxLodDepth, 4, depthCap);
+                    }
                     planet?.RefreshLodAroundCamera(planetLodCamPos, allowPlanetLodChanges);
                 }
             }
 
+            FrameProfile.Enter(FrameProfile.Part.PlantStreaming);
             PlanetVegetationSystem.TickAllStreaming(planetLodCamPos, (float)dt);
+            FrameProfile.Enter(FrameProfile.Part.Scene);
             double streamingMs = (Stopwatch.GetTimestamp() - streamingT0) * 1000.0 / Stopwatch.Frequency;
 
             var sunSD = fallbackPlanetSunDir;
@@ -729,7 +788,9 @@ namespace Game_Engine.Views
             // then runs SSR / Volumetric Fog / TAA / DepthOfField / PostProcess cleanly).
             bool onPlanet = PlanetTerrain.ActivePlanets.Count > 0;
             bool useDeferred = GameRenderPipeline.UseDeferred(res);
-            bool useTaa = postSettings?.TAAEnabled == true && useDeferred && !onPlanet;
+            bool deferredForTaa = useDeferred && (res.GBufferFbo == null || res.GBufferFbo.GBufferComplete);
+            bool useTaa = GameRenderPipeline.TemporalAAActive(postSettings, deferredForTaa, onPlanet)
+                && (deferredForTaa || res.PostProcess != null);
             if (cam != null && cam.InvalidateTemporalHistory)
             {
                 _taaResetHistory = true;
@@ -748,17 +809,10 @@ namespace Game_Engine.Views
                 _taaLook = camLook;
                 _hasTaaLook = true;
             }
-            if (useTaa)
-            {
-                _taaFrameCounter++;
-                int fi = (_taaFrameCounter % 16) + 1;
-                float jx = (TaaHalton(fi, 2) - 0.5f) * 2f / Math.Max(1, W);
-                float jy = (TaaHalton(fi, 3) - 0.5f) * 2f / Math.Max(1, H);
-                proj.M13 += jx;
-                proj.M23 += jy;
-            }
-            SN.Matrix4x4.Invert(view * proj, out var invVpCurr);
-            SN.Matrix4x4 prevVp = _taaResetHistory ? (view * proj) : _prevViewProj;
+            var projNoJitter = proj;
+            GameRenderPipeline.PrepareTemporalAA(useTaa, ref _taaFrameCounter, _taaResetHistory,
+                in _prevViewProj, in view, ref proj, W, H,
+                out var viewProjNoJitter, out var invVpCurr, out var prevVp, res.EnsureTemporal());
 
             GPUTexture? finalSceneTex = null;
             GPUTexture? sceneDepthTex = null;
@@ -768,8 +822,12 @@ namespace Game_Engine.Views
             gpuTimers?.Begin(GpuPass.Scene);
             if (!useDeferred)
             {
-                _taaResetHistory = true;
-                bool offscreen = (usePostFX || renderScaled) && res.PostProcess != null;
+                if (!useTaa) _taaResetHistory = true;
+                int msaaSamples = ProjectQualitySettings.Current.MsaaSamples;
+                // Linear color space needs the post pass for the sRGB encode; TAA and MSAA need an off-screen scene.
+                bool offscreen = (usePostFX || renderScaled || ProjectQualitySettings.LinearActive || useTaa || msaaSamples > 1)
+                    && res.PostProcess != null;
+                bool msaa = false;
                 if (offscreen)
                 {
                     if (res.SceneFbo == null) res.SceneFbo = new GPUFramebuffer(g);
@@ -778,7 +836,7 @@ namespace Game_Engine.Views
                         res.SceneFbo.SetupHdrColorDepth(W, H);
                         res.SceneW = W; res.SceneH = H;
                     }
-                    res.SceneFbo.Bind();
+                    msaa = GameRenderPipeline.BindForwardSceneTarget(g, res, res.SceneFbo, msaaSamples);
                     g.ClearColor(0.12f, 0.12f, 0.15f, 1f);
                     g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
                     Sky.RenderGPU(g, res.Sky, res.FsQuad, res.Cache, view, proj,
@@ -793,7 +851,8 @@ namespace Game_Engine.Views
                     GameRenderPipeline.RenderForwardWorld(g, res,
                         view, proj, camPos, L, DiffuseK, Ambient,
                         lightIsPoint, lightPosW, lightRange,
-                        shadowFBO, shadowVP, sunSD, lightColorNorm, _light, _sky, fallbackPlanetSunDir, activeCsm);
+                        shadowFBO, shadowVP, sunSD, lightColorNorm, _light, _sky, fallbackPlanetSunDir, activeCsm,
+                        sceneTarget: offscreen ? res.SceneFbo : null);
                 }
                 finally
                 {
@@ -812,9 +871,18 @@ namespace Game_Engine.Views
                     }
                 }
 
+                if (msaa) res.ForwardMsaa!.Resolve(res.SceneFbo!);
                 finalSceneTex = offscreen ? res.SceneFbo?.ColorTexture : null;
                 sceneDepthTex = offscreen ? res.SceneFbo?.DepthTexture : null;
-                _prevViewProj = view * proj;
+                if (useTaa && offscreen)
+                {
+                    gpuTimers?.Begin(GpuPass.Post);
+                    var fwdVelocity = GameRenderPipeline.RenderForwardVelocity(g, res, in view, in proj, camPos, Ambient, res.SceneFbo);
+                    GameRenderPipeline.RunTemporalResolve(g, res, W, H, postSettings, true, in invVpCurr, in prevVp,
+                        sceneDepthTex, res.SceneFbo?.IsHdr == true, ref _taaResetHistory, ref finalSceneTex,
+                        res.SceneFbo?.ColorTexture, allowVelocity: false, velocityOverride: fwdVelocity);
+                }
+                _prevViewProj = viewProjNoJitter;
             }
             else
             {
@@ -829,6 +897,13 @@ namespace Game_Engine.Views
                 postSettings, fallbackPlanetSunDir, planetSkyUp, activeCsm);
             planetRenderSw.Stop();
             planetRenderMs = planetRenderSw.Elapsed.TotalMilliseconds;
+            if (finalSceneTex == null && skyInSceneOnly)
+            {
+                g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
+                g.Viewport(0, 0, (uint)outW, (uint)outH);
+                Sky.RenderGPU(g, res.Sky, res.FsQuad, res.Cache, view, proj,
+                    skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
+            }
             sceneDepthTex = res.SceneFbo?.DepthTexture ?? res.GBufferFbo?.DepthTexture;
 
             // WORLD-SPACE UI CANVASES (rendered in 3D space before post-processing)
@@ -844,37 +919,50 @@ namespace Game_Engine.Views
 
             // Shared SSR -> Volumetric Fog -> TAA chain
             postFxT0 = Stopwatch.GetTimestamp();
+            FrameProfile.Enter(FrameProfile.Part.Post);
             gpuTimers?.Begin(GpuPass.Post);
             GameRenderPipeline.RunPostDeferredEffects(g, res, W, H,
                 in view, in proj, camPos, sunSD, lightColorNorm,
                 shadowFBO, in shadowVP, postSettings,
-                useTaa, in invVpCurr, in prevVp, ref _taaResetHistory, ref finalSceneTex);
+                useTaa, in invVpCurr, in prevVp, ref _taaResetHistory, ref finalSceneTex, activeCsm);
 
-            _prevViewProj = view * proj;
+            _prevViewProj = viewProjNoJitter;
 
             } // end deferred branch
 
             long postFxT1 = useDeferred ? 0 : Stopwatch.GetTimestamp();
-            gpuTimers?.Begin(GpuPass.Post);
+            FrameProfile.Enter(FrameProfile.Part.Particles);
+
+            // PARTICLES — composited into the scene color before post so they are tone mapped / encoded
+            // with the frame. World emitters depth-test against the scene; weather stays a full overlay.
+            bool particlesDone = false;
+            if (finalSceneTex != null)
+            {
+                gpuTimers?.Begin(GpuPass.Particles);
+                particlesDone = GameRenderPipeline.RenderParticlesIntoScene(g, res, res.SceneFbo,
+                    finalSceneTex, sceneDepthTex, in view, in projNoJitter, W, H);
+            }
+
+            gpuTimers?.Begin(GpuPass.Present);
+            FrameProfile.Enter(FrameProfile.Part.Post);
             // DEPTH OF FIELD + POST-PROCESSING → Avalonia framebuffer
             if (finalSceneTex != null)
             {
                 bool hdrInput = res.SceneFbo?.IsHdr == true;
                 GameRenderPipeline.RunPostProcessAndPresent(g, res, (uint)fb, W, H,
-                    in view, in proj, camPos, finalSceneTex, sceneDepthTex,
+                    in view, in projNoJitter, camPos, finalSceneTex, sceneDepthTex,
                     usePostFX ? postSettings : null, usePostFX ? underwater : null,
                     usePostFX ? (float)Core.Time.time : 0f, hdrInput: hdrInput,
                     presentW: outW, presentH: outH);
             }
 
-            // PARTICLES — restore the output viewport (SSAO/shadow may leave a half-width viewport).
-            // World emitters depth-test against the scene; weather rain/snow stay a full-viewport overlay.
-            gpuTimers?.Begin(GpuPass.Particles);
-            if (res.Particle != null && res.Cache != null)
+            // Fallback: no offscreen scene (forward, Gamma, no post) — draw over the presented frame.
+            if (!particlesDone && res.Particle != null && res.Cache != null)
             {
+                gpuTimers?.Begin(GpuPass.Particles);
                 bool presented = finalSceneTex != null;
                 var depthFbo = presented ? (res.SceneFbo ?? res.GBufferFbo) : null;
-                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, proj, fb, outW, outH, depthFbo);
+                SceneRenderer.RenderPlayViewParticles(g, res.Particle, res.Cache, view, projNoJitter, fb, outW, outH, depthFbo);
             }
             double postFxMs = (Stopwatch.GetTimestamp() - (useDeferred ? postFxT0 : postFxT1)) * 1000.0 / Stopwatch.Frequency;
 
@@ -883,6 +971,7 @@ namespace Game_Engine.Views
             // CANVAS UI OVERLAY — draw screen-space UI canvases on top of everything (native resolution)
             long uiT0 = Stopwatch.GetTimestamp();
             gpuTimers?.Begin(GpuPass.Ui);
+            FrameProfile.Enter(FrameProfile.Part.Ui);
             if (res.Canvas != null && res.Cache != null)
             {
                 g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
@@ -902,6 +991,7 @@ namespace Game_Engine.Views
             }
 
             Profiler.End(); // end "Render"
+            FrameProfile.Enter(FrameProfile.Part.Finish);
 
             if (res.Cache != null && ++_gpuCacheMaintainCounter >= 120)
             {
@@ -935,6 +1025,7 @@ namespace Game_Engine.Views
             Ema(ref _msFrameEma, _msFrameLast, 0.18);
 
             Profiler.EndFrame();
+            EndFrameBreakdown(gpuTimers, W, H, outW, outH);
 
                 // Signal the update timer that this render is done — it can request the next one.
                 _renderInFlight = false;
@@ -943,10 +1034,60 @@ namespace Game_Engine.Views
             {
                 SceneRenderer.EndViewRender();
                 _renderInFlight = false;
+                QueueNextTick();
                 Game_Engine.Core.Diagnostics.MainThreadWatch.Leave();
             }
         }
         #endregion
+
+        #region Frame breakdown log
+        const double FRAME_BREAKDOWN_INTERVAL_SEC = 10.0;
+        readonly Stopwatch _breakdownWatch = new();
+
+        /// <summary>
+        /// While playing with the profiler open, logs where the frame time goes every few seconds.
+        /// "other" is everything outside the game itself: editor UI, presenting, and waiting for the display or GPU.
+        /// </summary>
+        void BeginFrameBreakdown()
+        {
+            if (State != GamePanel.GameState.Playing || !Profiler.Enabled)
+            {
+                _breakdownWatch.Reset();
+                return;
+            }
+            if (!_breakdownWatch.IsRunning)
+            {
+                _breakdownWatch.Restart();
+                FrameProfile.StartWindow();
+            }
+            FrameProfile.Enter(FrameProfile.Part.Sky);
+        }
+
+        void EndFrameBreakdown(GpuPassTimers? gpu, int w, int h, int outW, int outH)
+        {
+            if (!_breakdownWatch.IsRunning) return;
+            FrameProfile.EndFrame();
+            if (_breakdownWatch.Elapsed.TotalSeconds < FRAME_BREAKDOWN_INTERVAL_SEC) return;
+            _breakdownWatch.Restart();
+
+            Log.Info($"[FrameProfile] {_fpsDisplay:F0} FPS, rendering {w}x{h} for {outW}x{outH}; {DescribeGpu(gpu)}");
+            Log.Info("[FrameProfile]   " + PostEffectsStatus.Describe());
+            foreach (var line in FrameProfile.TakeReport())
+                Log.Info("[FrameProfile]   " + line);
+        }
+        #endregion
+
+        // Average and slowest GPU time of every pass since the last report.
+        static string DescribeGpu(GpuPassTimers? gpu)
+        {
+            if (gpu is not { IsWorking: true }) return "GPU timers unavailable";
+            var text = new System.Text.StringBuilder("GPU ms, average (slowest):");
+            // GpuPass.Count is the array size, not a pass; asking for it threw and took the editor down.
+            for (var pass = GpuPass.Shadow; pass < GpuPass.Count; pass++)
+                text.Append(CultureInfo.InvariantCulture, $" {pass} {gpu.GetAverageMs(pass):F1} ({gpu.GetMaxMs(pass):F1})");
+            gpu.ResetWindow();
+            return text.ToString();
+        }
 
         #region 2D HUD overlay (after GL render)
         public override void Render(DrawingContext ctx)
@@ -960,8 +1101,16 @@ namespace Game_Engine.Views
             DrawFpsHud(ctx);
         }
 
-        void DrawFpsHud(DrawingContext ctx)
+        TextLayout? _hudLine1, _hudLine2;
+        double _hudWidth;
+        long _hudBuiltAt;
+
+        // The numbers change every frame; laying the text out four times a second is enough to read them.
+        void RefreshHudText()
         {
+            long now = Stopwatch.GetTimestamp();
+            if (_hudLine1 != null && now - _hudBuiltAt < Stopwatch.Frequency / 4) return;
+            _hudBuiltAt = now;
             string line1 = $"FPS:{_fpsDisplay:F0}  GL:{_msFrameEma:F1}ms  Sh:{_tShadow:F0} M:{_tScene:F0}";
             string? line2 = null;
             if (Profiler.SampleScripts && Profiler.LatestTopScriptCount > 0)
@@ -969,16 +1118,26 @@ namespace Game_Engine.Views
                 var top = Profiler.GetLatestTopScript(0);
                 line2 = $"Scripts:{Profiler.LatestScriptsMs:F1}ms  {top.TypeName} {top.Ms:F1}";
             }
-            const double font = 12, padX = 8, padY = 6;
-            int lines = line2 == null ? 1 : 2;
-            double est = Math.Max(line1.Length, line2?.Length ?? 0) * font * 0.62;
-            double lineH = font * 1.4;
-            double w = est + padX * 2, h = lineH * lines + padY * 2;
+            _hudLine1?.Dispose();
+            _hudLine2?.Dispose();
+            _hudLine1 = new TextLayout(line1, HudTypeface, HudFont, HudText);
+            _hudLine2 = line2 == null ? null : new TextLayout(line2, HudTypeface, HudFont, HudText);
+            _hudWidth = Math.Max(line1.Length, line2?.Length ?? 0) * HudFont * 0.62;
+        }
+
+        const double HudFont = 12;
+
+        void DrawFpsHud(DrawingContext ctx)
+        {
+            RefreshHudText();
+            const double padX = 8, padY = 6;
+            int lines = _hudLine2 == null ? 1 : 2;
+            double lineH = HudFont * 1.4;
+            double w = _hudWidth + padX * 2, h = lineH * lines + padY * 2;
             var bg = new Rect(6, 6, Math.Ceiling(w), Math.Ceiling(h));
             ctx.FillRectangle(HudBg, bg);
-            new TextLayout(line1, HudTypeface, font, HudText).Draw(ctx, new Point(bg.X + padX, bg.Y + padY));
-            if (line2 != null)
-                new TextLayout(line2, HudTypeface, font, HudText).Draw(ctx, new Point(bg.X + padX, bg.Y + padY + lineH));
+            _hudLine1!.Draw(ctx, new Point(bg.X + padX, bg.Y + padY));
+            _hudLine2?.Draw(ctx, new Point(bg.X + padX, bg.Y + padY + lineH));
         }
         #endregion
 
@@ -1023,19 +1182,6 @@ namespace Game_Engine.Views
 
         static void Ema(ref double acc, double sample, double a)
         { acc = acc <= 0 ? sample : (1 - a) * acc + a * sample; }
-
-        static float TaaHalton(int index, int b)
-        {
-            float f = 1f, r = 0f;
-            int i = index;
-            while (i > 0)
-            {
-                f /= b;
-                r += f * (i % b);
-                i /= b;
-            }
-            return r;
-        }
 
         static bool CameraInsidePlanetSolid(SN.Vector3 camPos)
         {
@@ -1376,7 +1522,7 @@ namespace Game_Engine.Views
                     }
                     else if (!RuntimeLifecycle.IsPlaying)
                         RuntimeLifecycle.Begin();
-                    NavMesh.EnsureBaked();
+                    NavMesh.EnsureBakedForPlay();
                     PlanetPlayerSpawner.EnsurePlayModeControllers();
                     EnsureAwakeStart();
                     PlanetPlayerSpawner.EnsurePlanetToolsOnPlayers();
@@ -1541,7 +1687,7 @@ namespace Game_Engine.Views
         static GameObject? FindByName(GameObject go, string name)
         {
             if (go.Name == name) return go;
-            foreach (var c in go.Children)
+            foreach (var c in go.Children.Each())
             {
                 var found = FindByName(c, name);
                 if (found != null) return found;
@@ -1565,7 +1711,7 @@ namespace Game_Engine.Views
         {
             string path = string.IsNullOrEmpty(parentPath) ? go.Name : (parentPath + "/" + go.Name);
             int mrIndex = 0;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is MeshRenderer mr)
                 {
@@ -1580,7 +1726,7 @@ namespace Game_Engine.Views
                     mrIndex++;
                 }
             }
-            foreach (var child in go.Children)
+            foreach (var child in go.Children.Each())
                 CacheMaterialTexturesRecursive(child, path, cache);
         }
 
@@ -1594,7 +1740,7 @@ namespace Game_Engine.Views
         {
             string path = string.IsNullOrEmpty(parentPath) ? go.Name : (parentPath + "/" + go.Name);
             int mrIndex = 0;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is MeshRenderer mr)
                 {
@@ -1615,7 +1761,7 @@ namespace Game_Engine.Views
                     mrIndex++;
                 }
             }
-            foreach (var child in go.Children)
+            foreach (var child in go.Children.Each())
                 RestoreMaterialTexturesRecursive(child, path, cache);
         }
 
@@ -1696,7 +1842,9 @@ namespace Game_Engine.Views
             var rawDt = _updateWatch.IsRunning ? _updateWatch.Elapsed.TotalSeconds : 0.0;
             _updateWatch.Restart();
             RuntimeLifecycle.Tick();
+            FrameProfile.Enter(FrameProfile.Part.Physics);
             _fixedStepper.Advance(rawDt);
+            FrameProfile.Enter(FrameProfile.Part.Scripts);
             RuntimeLifecycle.FlushPendingStarts();
 
             var dt = Math.Min(rawDt, Core.Time.maximumDeltaTime);

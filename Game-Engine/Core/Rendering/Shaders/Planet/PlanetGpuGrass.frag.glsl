@@ -7,6 +7,7 @@ in float vHeight;
 
 #include "Common/FrameGlobals.glsl"
 #include "Common/LightingGlobals.glsl"
+#include "Common/LegacyGammaShading.glsl"
 
 uniform sampler2D uAlbedoTex;
 uniform float uSunIntensity;
@@ -57,5 +58,5 @@ void main()
     float spec = pow(max(dot(N, H), 0.0), 22.0) * (wet * 0.20 + snowMask * 0.35) * vHeight;
     lit += uLightColor * sunI * spec;
 
-    FragColor = vec4(lit, 1.0);
+    FragColor = vec4(LegacyGammaToLinear(lit), 1.0);
 }

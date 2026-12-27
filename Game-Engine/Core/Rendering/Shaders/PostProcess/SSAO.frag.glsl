@@ -16,6 +16,8 @@ uniform vec2  uNoiseScale;
 
 out vec4 FragColor;
 
+#include "Common/GBufferNormal.glsl"
+
 #define MAX_SAMPLES 32
 
 float halton(int index, int base)
@@ -72,10 +74,7 @@ void main()
     }
 
     vec3 worldPos = WorldPosFromDepth(depth, vUV);
-    vec3 tnm = texture(gNormalRoughness, vUV).rgb;
-    vec2 nxy = tnm.xy * 2.0 - 1.0;
-    float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
-    vec3 N = normalize(vec3(nxy, nz));
+    vec3 N = DecodeGBufferNormal(texture(gNormalRoughness, vUV).xy);
 
     vec3 fragPos = (uView * vec4(worldPos, 1.0)).xyz;
     vec3 normal  = normalize((uView * vec4(N, 0.0)).xyz);

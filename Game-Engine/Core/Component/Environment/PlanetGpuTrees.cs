@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using Game_Engine.Core;
 using Game_Engine.Core.Rendering;
 using Game_Engine.Core.Rendering.GPU;
+using Game_Engine.Core.Rendering.Temporal;
 using Silk.NET.OpenGL;
 using SN = System.Numerics;
 
@@ -26,9 +27,10 @@ public static class PlanetGpuTrees
     readonly record struct TreeKey(PlanetVegetationSystem Owner, int Token);
     readonly record struct BatchKey(PlanetVegetationSystem Owner, Mesh Mesh, Material? Material, bool DoubleSided);
 
-    sealed class SlotRef
+    // A value in one array per tree: a planet has thousands of trees with several parts each.
+    struct SlotRef
     {
-        public TreeBatch Batch = null!;
+        public TreeBatch Batch;
         public int Slot;
     }
 
@@ -59,7 +61,7 @@ public static class PlanetGpuTrees
     [ThreadStatic] static FrustumPlane[]? s_frustumPlanes;
     [ThreadStatic] static float[]? s_visibleScratch;
 
-    static readonly Dictionary<TreeKey, List<SlotRef>> s_trees = new();
+    static readonly Dictionary<TreeKey, SlotRef[]> s_trees = new();
     static readonly List<TreeBatch> s_batches = new();
     static readonly Dictionary<BatchKey, TreeBatch> s_batchByKey = new();
     static readonly Dictionary<object, TreesGpu> s_gpus = new();
@@ -100,7 +102,12 @@ public static class PlanetGpuTrees
 
         var up = localUp.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(localUp) : SN.Vector3.UnitY;
         var col = tint.LengthSquared() > 1e-6f ? tint : SN.Vector3.One;
-        var refs = new List<SlotRef>(parts.Count);
+        int refCount = 0;
+        for (int p = 0; p < parts.Count; p++)
+            if (parts[p].Mesh != null) refCount++;
+        if (refCount == 0) return;
+        var refs = new SlotRef[refCount];
+        refCount = 0;
 
         for (int p = 0; p < parts.Count; p++)
         {
@@ -112,13 +119,12 @@ public static class PlanetGpuTrees
             if (batch.Packed.Length < need)
                 Array.Resize(ref batch.Packed, Math.Max(need, Math.Max(FloatsPerInstance * 32, batch.Packed.Length * 2)));
 
-            batch.SlotOwners.Add((key, refs.Count));
+            batch.SlotOwners.Add((key, refCount));
             WriteSlot(batch, slot, localPos, up, scale, yawRad, col);
-            refs.Add(new SlotRef { Batch = batch, Slot = slot });
+            refs[refCount++] = new SlotRef { Batch = batch, Slot = slot };
         }
 
-        if (refs.Count > 0)
-            s_trees[key] = refs;
+        s_trees[key] = refs;
     }
 
     /// <summary>Update an existing tree's seat/orientation in-place without reallocating slots.</summary>
@@ -135,7 +141,7 @@ public static class PlanetGpuTrees
             return false;
 
         var up = localUp.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(localUp) : SN.Vector3.UnitY;
-        for (int i = 0; i < refs.Count; i++)
+        for (int i = 0; i < refs.Length; i++)
         {
             var sr = refs[i];
             int o = sr.Slot * FloatsPerInstance;
@@ -151,7 +157,7 @@ public static class PlanetGpuTrees
         var key = new TreeKey(owner, token);
         if (!s_trees.Remove(key, out var refs))
             return;
-        for (int i = 0; i < refs.Count; i++)
+        for (int i = 0; i < refs.Length; i++)
             ReleaseSlot(refs[i].Batch, refs[i].Slot);
     }
 
@@ -209,7 +215,7 @@ public static class PlanetGpuTrees
             Array.Copy(batch.Packed, last * FloatsPerInstance, batch.Packed, slot * FloatsPerInstance, FloatsPerInstance);
             var moved = batch.SlotOwners[last];
             batch.SlotOwners[slot] = moved;
-            if (s_trees.TryGetValue(moved.Tree, out var refs) && moved.PartIndex >= 0 && moved.PartIndex < refs.Count)
+            if (s_trees.TryGetValue(moved.Tree, out var refs) && moved.PartIndex >= 0 && moved.PartIndex < refs.Length)
                 refs[moved.PartIndex].Slot = slot;
         }
         batch.SlotOwners.RemoveAt(last);
@@ -237,7 +243,9 @@ public static class PlanetGpuTrees
         SN.Vector3 lightColor,
         CascadedShadowMap? cascadedShadow,
         bool hdrOutput,
-        int debugViewMode)
+        int debugViewMode,
+        bool motionVectors = false,
+        float prevWindTime = float.NaN)
     {
         if (owner == null || standardShader == null || s_batches.Count == 0)
             return;
@@ -348,8 +356,18 @@ public static class PlanetGpuTrees
         float maxDistSq = maxRenderDistLocal > 0f ? maxRenderDistLocal * maxRenderDistLocal : 0f;
 
         gl.Enable(EnableCap.DepthTest);
-        gl.DepthMask(true);
+        gl.DepthMask(!motionVectors);
         gl.Disable(EnableCap.Blend);
+        if (motionVectors)
+        {
+            standardShader.SetMatrix4("uPrevModel", planetWorld);
+            standardShader.SetFloat("uPrevWindTime", float.IsNaN(prevWindTime)
+                ? TemporalMath.GpuTreeWindTime(MotionVectorStore.Active?.PreviousWindTime ?? WindSystem.Time)
+                : prevWindTime);
+            standardShader.SetInt("uHasAlbedoTex", 0);
+            standardShader.SetInt("uHasOpacityTex", 0);
+            standardShader.SetFloat("uLumaClip", 0f);
+        }
 
         try
         {
@@ -359,6 +377,8 @@ public static class PlanetGpuTrees
                 if (batch.Count <= 0 || !ReferenceEquals(batch.Key.Owner, owner))
                     continue;
 
+                if (!batch.Key.Mesh.TangentsRequested && MeshTangents.VertexTangentsEnabled && MeshTangents.MaterialHasNormalMap(batch.Key.Material))
+                    batch.Key.Mesh.RequestTangents();
                 var gpuMesh = cache.GetMesh(batch.Key.Mesh);
                 if (gpuMesh.IndexCount <= 0)
                     continue;
@@ -382,6 +402,7 @@ public static class PlanetGpuTrees
         {
             standardShader.SetInt("uInstanced", 0);
             standardShader.SetInt("uIsVegetation", 0);
+            if (motionVectors) gl.DepthMask(true);
             if (prevCull) gl.Enable(EnableCap.CullFace); else gl.Disable(EnableCap.CullFace);
             if (prevBlend) gl.Enable(EnableCap.Blend); else gl.Disable(EnableCap.Blend);
         }
@@ -493,6 +514,13 @@ public static class PlanetGpuTrees
                 gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(cap * sizeof(float)), null, BufferUsageARB.DynamicDraw);
                 buf.GpuCapacityFloats = cap;
             }
+#if !XBOX_UWP
+            else
+            {
+                // Fresh storage each upload: writing over last frame's instances makes the driver wait for the GPU.
+                gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(buf.GpuCapacityFloats * sizeof(float)), null, BufferUsageARB.StreamDraw);
+            }
+#endif
             gl.BufferSubData(BufferTargetARB.ArrayBuffer, 0, (nuint)(floats * sizeof(float)), ptr);
         }
     }

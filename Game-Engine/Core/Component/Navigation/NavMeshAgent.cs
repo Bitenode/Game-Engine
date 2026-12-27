@@ -428,6 +428,11 @@ namespace Game_Engine.Core.Component
         internal static void RegisterAgent(NavMeshAgent a)
         {
             if (!_agents.Contains(a)) _agents.Add(a);
+            if (_playBakeDeferred && RuntimeLifecycle.IsPlaying && _data == null)
+            {
+                _playBakeDeferred = false;
+                BakeFromScene();
+            }
         }
 
         internal static void UnregisterAgent(NavMeshAgent a) => _agents.Remove(a);
@@ -485,10 +490,47 @@ namespace Game_Engine.Core.Component
             }
         }
 
-        /// <summary>Bake if no mesh exists yet (Play enter).</summary>
+        /// <summary>Bake if no mesh exists yet.</summary>
         public static void EnsureBaked()
         {
             if (_data == null) BakeFromScene();
+        }
+
+        private static bool _playBakeDeferred;
+
+        /// <summary>
+        /// Play enter: bakes only when the scene contains a NavMeshAgent. Baking a large scene that never uses
+        /// navigation can block the main thread for minutes. If an agent is enabled later in the session, it bakes then.
+        /// </summary>
+        internal static void EnsureBakedForPlay()
+        {
+            _playBakeDeferred = false;
+            if (_data != null) return;
+            if (!SceneHasAgent())
+            {
+                _playBakeDeferred = true;
+                Log.Info("[NavMesh] No NavMeshAgent in the scene; skipping the automatic bake on Play. Call NavMesh.Bake() to bake from a script.");
+                return;
+            }
+            BakeFromScene();
+        }
+
+        static bool SceneHasAgent()
+        {
+            foreach (var a in _agents)
+                if (a != null) return true;
+            foreach (var root in SceneService.Root)
+                if (HasAgent(root)) return true;
+            return false;
+        }
+
+        static bool HasAgent(GameObject go)
+        {
+            foreach (var b in go.Behaviors)
+                if (b is NavMeshAgent) return true;
+            foreach (var child in go.Children)
+                if (HasAgent(child)) return true;
+            return false;
         }
 
         /// <summary>

@@ -41,7 +41,7 @@ Github Engine/
 
 - **Asset packing** — a build includes **only files referenced by the scenes in the build list** (plus material textures and common model sidecars), not the entire project `Assets/` folder. A Main Menu–only build therefore stays small; unused GB of models/textures are left out. Windows, macOS and Linux builds copy them as loose files to `Data/Assets` (a rebuild skips unchanged files and removes ones no longer used), so the player reads them in place and starts immediately. Android and Xbox GDK pack them into `Data/Assets.dll`, which the player unpacks once into a cache (progress shows in the window title).
 - **Dedicated server** — Build Settings **Player Settings → Dedicated Server / Headless** writes `RunDedicatedServer.bat` / `.sh` next to the published player. Those scripts launch `Engine.Player --dedicated` (existing dedicated CLI).
-- **Android** — OpenAL playback needs a native OpenAL library (`libopenal.so`). If the device cannot open an OpenAL device, the player logs an error instead of failing silently. Clip decode on Android is 16-bit PCM WAV; other formats log an error. Build Settings runs `dotnet publish` on `Engine.Player.Android` with `-f net9.0-android35.0`. The Android host currently pins **Avalonia 11.3.11** (desktop/editor use **Avalonia 12** on .NET 9); **Avalonia.Android 12.x requires .NET 10** (`net10.0-android36.0`) — upgrade the Android TFM and packages after installing the .NET 10 SDK. Game `Data` is zipped and passed as **`Data.zip`** in the APK **assets**; the player extracts it on first launch (see `Engine.Player.Android` and player `Program.cs` for asset loading). Install the [.NET Android workload](https://learn.microsoft.com/dotnet/mobile/get-started) (`dotnet workload install android`). Release APK signing: set keystore properties as in [Avalonia Android deployment](https://docs.avaloniaui.net/docs/deployment/android).
+- **Android** — OpenAL playback needs a native OpenAL library (`libopenal.so`). If the device cannot open an OpenAL device, the player logs an error instead of failing silently. Clip decode on Android is 16-bit PCM WAV; other formats log an error. **Android Textures** (with Cook Assets on) is Auto, ETC2, ASTC + ETC2, or Uncompressed: Auto cooks ETC2/EAC KTX2 sidecars and adds ASTC when `astcenc` is installed. Build Settings runs `dotnet publish` on `Engine.Player.Android` with `-f net9.0-android35.0`. The Android host currently pins **Avalonia 11.3.11** (desktop/editor use **Avalonia 12** on .NET 9); **Avalonia.Android 12.x requires .NET 10** (`net10.0-android36.0`) — upgrade the Android TFM and packages after installing the .NET 10 SDK. Game `Data` is zipped and passed as **`Data.zip`** in the APK **assets**; the player extracts it on first launch (see `Engine.Player.Android` and player `Program.cs` for asset loading). Install the [.NET Android workload](https://learn.microsoft.com/dotnet/mobile/get-started) (`dotnet workload install android`). Release APK signing: set keystore properties as in [Avalonia Android deployment](https://docs.avaloniaui.net/docs/deployment/android).
 - **Windows MSIX / Microsoft Store** — The `Engine.Player` project includes **`Properties/Package.appxmanifest`** for packaged desktop identity. Publishing with **`net9.0-windows10.0.19041.0`** produces a layout suitable for **MSIX** / Store tooling (Visual Studio “Packaging” or `dotnet publish` with Windows App SDK / Windows packaging projects). The editor build panel should use the same output folder conventions as the CLI (`publish/` under the player project, plus copied `Data/`). Replace placeholder `Assets/` tiles and set a valid package **identity** publisher before Store submission.
 - **Xbox** — See [Xbox platforms (UWP vs GDK)](#xbox-platforms-uwp-vs-gdk) and [UWP Dev Mode packaging](#xbox--visual-studio-packaging-uwp-dev-mode) below.
 
@@ -57,7 +57,7 @@ XSAPI / xbox-live-api is a **GDK native dependency**, never copied into `Assets.
 
 ### Xbox / Visual Studio packaging (UWP Dev Mode)
 
-Desktop Bridge / FullTrust Avalonia MSIX packages **do not run on Xbox** (console shows “we don’t support …”). The **Xbox** platform now stages a real UWP app.
+Desktop Bridge / FullTrust Avalonia MSIX packages **do not run on Xbox** (console shows “we don’t support …”). The **Xbox** platform stages a real UWP package. Build Settings **Package type** chooses **App** (default, same as earlier builds) or **Game**.
 
 | Output under `Builds/Xbox/` | Contents |
 |-----------------------------|----------|
@@ -71,17 +71,26 @@ Desktop Bridge / FullTrust Avalonia MSIX packages **do not run on Xbox** (consol
 2. Copy `Engine.Player.XboxUwp` into `VisualStudio/`, write identity into `Package.appxmanifest` (**no** `runFullTrust`, EntryPoint = `Engine.Player.XboxUwp.App`).
 3. MSBuild **x64** produces a signed `.msix` for sideload/deploy.
 
-**Deploy to console:** Open in Visual Studio → platform **x64** → Target device **Remote Machine** → Authentication **Universal** → sign in a user on the Xbox → Deploy / F5.
+**Deploy to console:** Open in Visual Studio → platform **x64** → Target device **Remote Machine** → Authentication **Universal** → sign in a user on the Xbox → Deploy / F5. The staged solution marks the UWP project for Deploy. If Visual Studio still says the project needs to be deployed, open **Build → Configuration Manager** and check **Deploy** for **x64**.
 
-**App type (App vs Game) — not a packaging bug:** `XboxVisualStudioPackager` writes a normal UWP `Package.appxmanifest` (`EntryPoint = Engine.Player.XboxUwp.App`, no `runFullTrust`). `Application Id="App"` is the UWP app id string only. Dev Mode **defaults new packages to App**. There is no Category / SCID / `MicrosoftGame.config` knob on this UWP path that flips Dev Home “App type” (those belong to Store / **Xbox GDK**). Set **Game** after deploy:
+**Package type (App vs Game):** Build Settings → **Xbox** → **Package type**. The choice is saved as `xboxPackageKind` in `ProjectSettings/build.json` (default **App**). `XboxVisualStudioPackager` writes a UWP `Package.appxmanifest` (`EntryPoint = Engine.Player.XboxUwp.App`, no `runFullTrust`). `Application Id="App"` is the UWP app id string on both package types. **Xbox GDK** stays a `MicrosoftGame.config` game host; this App / Game switch is for the UWP **Xbox** platform.
+
+| Package type | Manifest |
+|--------------|----------|
+| **App** (default) | UWP capabilities: `internetClient`, `userAccountInformation`. |
+| **Game** | Same identity, entry point, and capabilities. The game resource budget comes from Dev Home **App type → Game**. `MicrosoftGame.config` / SCID are not written on this path. |
+
+After a **Game** deploy, confirm Dev Home **App type** if a clean install still lists **App**:
 
 1. Dev Home → **My games & apps** → highlight package → **View** → **View details** → **App type** → **Game**.
 2. (Recommended once) Device Portal → Settings → **Treat UWP apps as games by default**, reboot, then redeploy so new installs start as Game.
-3. **Redeploy:** same-identity incremental Deploy usually keeps Game; remove+reinstall / identity change / always-reinstall can reset to **App** — re-check View details. Do not add deprecated `expandedResources` to the manifest.
+3. **Redeploy:** same-identity incremental Deploy usually keeps Game; remove+reinstall / identity change / always-reinstall can reset App type — re-check View details.
+
+Do not add `expandedResources`. It is deprecated, and Xbox Store certification rejects it. Dev Mode App type is set in Dev Home. This Xbox path is a Dev Mode UWP title, not a Store / GDKX package.
 
 Full click path + log grab: [`Engine.Player.XboxUwp/README.md`](../../Engine.Player.XboxUwp/README.md).
 
-**3D on console:** the host creates an ANGLE ES 3 context on a `SwapChainPanel`. Ship **release** ANGLE (`libEGL.dll` / `libGLESv2.dll` from `vcpkg install angle:x64-uwp-rel` with a release overlay triplet—see the Xbox UWP README) plus release `z.dll` and the MSVC UWP CRT DLLs in `native/x64`. With App type **Game** you get full GPU / ~5 GB. The first screen prints `GL_VERSION` and `GL_RENDERER`. 3D play continues only when that string is OpenGL ES 3.0 on a hardware Direct3D11 renderer.
+**3D on console:** the host creates an ANGLE ES 3 context on a `SwapChainPanel`. Ship **release** ANGLE (`libEGL.dll` / `libGLESv2.dll` from `vcpkg install angle:x64-uwp-rel` with a release overlay triplet—see the Xbox UWP README) plus release `z.dll` and the MSVC UWP CRT DLLs in `native/x64`. Dev Home App type **Game** gets full GPU / ~5 GB. The first screen prints `GL_VERSION` and `GL_RENDERER`. 3D play continues only when that string is OpenGL ES 3.0 on a hardware Direct3D11 renderer.
 
 Assets are staged loose under `Data/Assets` (not a zip) by `Core/Editor/XboxContentStager.cs`. Build-time `.dds` sidecars are BC1/BC3 only and are made for material textures. Audio is WAV/MP3 via AudioGraph. Pads use `Windows.Gaming.Input`. Ogg is decoded with NVorbis to a temporary WAV before AudioGraph plays it.
 
@@ -102,7 +111,7 @@ Template: [`Engine.Player.Gdk/`](../../Engine.Player.Gdk/README.md). Editor stag
 
 **Prerequisites:** [Microsoft GDK](https://aka.ms/gdk) (`winget install Microsoft.Gaming.GDK`; `GameDK` / `GameDKCoreLatest`), Visual Studio C++ **x64** (Scarlett console still needs GDKX under a partner account), Partner Center **SCID**, **Title Id**, and **Sandbox**.
 
-Build Settings → **Xbox** or **Xbox GDK** shows an **Xbox Game Config** panel (`MicrosoftGame.config` fields: Identity Name, Display Name, Publisher Display, Description, Title Id, Store Id, MSA App Id, Device Family, logos). **Xbox GDK** also shows SCID / Sandbox. Empty SCID or Title Id fails a GDK build. Missing GDK fails with an install message (no fallback that packs XSAPI into assets). Output goes to `Builds/XboxGdk/`. Package with GDK **MakePkg** / **wdapp**, not MakeAppx.
+Build Settings → **Xbox** or **Xbox GDK** shows an **Xbox Game Config** panel (`MicrosoftGame.config` fields: Identity Name, Display Name, Publisher Display, Description, Title Id, Store Id, MSA App Id, Device Family, logos). **Xbox** also shows **Package type** (App / Game) and **Remote Machine**. **Xbox GDK** also shows SCID / Sandbox. Empty SCID or Title Id fails a GDK build. Missing GDK fails with an install message (no fallback that packs XSAPI into assets). Output goes to `Builds/XboxGdk/`. Package with GDK **MakePkg** / **wdapp**, not MakeAppx.
 
 Retail certification still needs ID@Xbox (or managed partner) credentials; the repo scaffolds and compiles the host when the GDK is installed.
 
@@ -143,7 +152,7 @@ Every issue is written to the Console. With **Fail build on validation errors** 
 **Pre-import meshes and compress textures** (on by default):
 
 - **Meshes:** each model in the build is imported in the editor and written in the mesh cache format to `Data/Cooked/Meshes/*.gemc`, with `Data/Cooked/manifest.json` keyed by project-relative path. The manifest records the source file's SHA-256 hash, size and import flags. The player loads a cooked mesh only when the source in the build still has the same size and flags, otherwise it imports the raw file. A newer manifest version is ignored. All targets.
-- **Textures:** material textures larger than 512 px get a BC-compressed sidecar `.dds` (BC1/BC3, BC5 for normal maps detected by name; no BC7 so feature-level-10 GPUs work). It ships next to the image, and the renderer's existing sidecar lookup uses it. On desktop, a material-only image that has a `.dds` ships **only** the `.dds` (its `.import.json` is renamed to match); the player resolves the missing image to the `.dds` (`AssetPathRemap.AllowCookedTextureFallback`) and decodes it for CPU-side use. Images also used by terrain, UI, sky or scenes directly keep their source. The compressed files are cached in `<project>/Library/Cooked/Textures`. Desktop and GDK; Android keeps the source images, and Xbox UWP compresses during staging as before.
+- **Textures:** material textures larger than 512 px get a BC-compressed sidecar `.dds` (BC1/BC3, BC5 for normal maps detected by name; no BC7 so feature-level-10 GPUs work). It ships next to the image, and the renderer's existing sidecar lookup uses it. On desktop, a material-only image that has a `.dds` ships **only** the `.dds` (its `.import.json` is renamed to match); the player resolves the missing image to the `.dds` (`AssetPathRemap.AllowCookedTextureFallback`) and decodes it for CPU-side use. Images also used by terrain, UI, sky or scenes directly keep their source. The compressed files are cached in `<project>/Library/Cooked/Textures`. Desktop and GDK use BC. Android cooks KTX2 sidecars (ETC2/EAC always; ASTC when `astcenc` is present) unless **Android Textures** is Uncompressed. Xbox UWP compresses during staging as before. The collector also ships `.hdr` and `.cube` files referenced by scenes or scripts.
 - **Navmesh baking** is not part of the build: the runtime has no API to load a baked navmesh.
 
 ### Product metadata, icon, executable name, signing
@@ -352,7 +361,7 @@ All C# player hosts share the same load and draw path:
 | `PlayerBootstrap` | Reads `build.json`, unpacks `Assets.dll` / loose `Data/Assets`, loads `GameScripts.dll`, wires scene serialization (`WireSceneSerialization`), loads the startup scene |
 | `PlayerSimulation` | Fixed-update timestep, behavior lifecycle, deferred scene loads |
 | `PlayerFrameState` | Per-frame camera, viewport, and scene handles for the renderer |
-| `PlayerFrameRenderer` | One entry point used by **PlayerView** (Avalonia) and **Engine.Player.XboxUwp** (`XboxGameLoop`): rebuild caches, `SceneRenderer` forward pass, `CanvasRenderer` overlays |
+| `PlayerFrameRenderer` | One entry point used by **PlayerView** (Avalonia) and **Engine.Player.XboxUwp** (`XboxGameLoop`): rebuild caches, shared `GameRenderPipeline` (deferred when shaders link), `CanvasRenderer` overlays |
 
 Desktop **Engine.Player** calls `PlayerBootstrap` from `Program.cs` / `PlayerRoot`; Xbox UWP calls `Load` on the GL thread after ANGLE init. **`AssetPathRemap`** rewrites absolute asset paths staged under `Data/Assets/_external`.
 
@@ -360,7 +369,7 @@ Desktop **Engine.Player** calls `PlayerBootstrap` from `Program.cs` / `PlayerRoo
 
 **PlayerView** (standalone build) runs the same class of work as **Game View**: render the 3D frame, then overlay UI, then pump input and networking.
 
-- **OpenGL** — Xbox UWP attempts deferred when `useDeferredRendering` is true (forward fallback if link/FBO fails); heightmap terrain; **planet** terrain / atmosphere / clouds / water (`PlanetTerrain*` / `PlanetAtmosphere*` / `PlanetClouds*` / `PlanetWater*` shaders), `PlanetTerrain.RefreshLodAroundCamera`; **2×384 CSM** shadows (`MaxShadowDistance` 120); `PostProcessVolume` bloom/fog/grading/FXAA/**DoF**/**Volumetric Fog**, plus SSAO/SSR/TAA when deferred + volume enables them. See [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md).
+- **OpenGL** — Xbox UWP defaults to the shared deferred pipeline when `useDeferredRendering` is true and GBuffer + DeferredLight link (forward fallback if link fails; incomplete G-buffer falls back per frame). Heightmap terrain; **planet** crust prefers G-buffer while deferred is active; atmosphere / clouds / water stay forward. **2×384 CSM** shadows (`MaxShadowDistance` 120); conservative local shadow atlas; internal 1080p + FSR1 when the panel is larger. `PostProcessVolume` bloom/fog/grading/FXAA/**DoF**/**Volumetric Fog**, plus SSAO/SSR/TAA when deferred + volume enables them. See [Engine.Player.XboxUwp/README.md](../../Engine.Player.XboxUwp/README.md).
 - **Canvas** — **`CanvasRenderer.RenderOverlays`** draws **Screen Space Overlay** canvases on top of the framebuffer
 - **Input** — **`UIEventSystem.ProcessEvents`**, viewport size, **`Input.FeedMousePosition`** on pointer move
 - **Networking** — **`NetworkManager.Update()`** when `IsActive` ([Game loop integration](09_Scene_And_Project_Management.md#game-loop-integration))

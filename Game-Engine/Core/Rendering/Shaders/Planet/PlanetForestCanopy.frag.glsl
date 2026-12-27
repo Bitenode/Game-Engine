@@ -7,6 +7,7 @@ in vec2 vMeta; // x = 0 trunk / 1 canopy, y = vertical crown factor (0..1)
 
 #include "Common/FrameGlobals.glsl"
 #include "Common/LightingGlobals.glsl"
+#include "Common/LegacyGammaShading.glsl"
 
 uniform float uSunIntensity;
 uniform float uWetness;
@@ -63,5 +64,5 @@ void main()
     if (uHdrOutput == 0)
         lit = lit / (lit + vec3(1.0));
 
-    FragColor = vec4(lit, 1.0);
+    FragColor = vec4(LegacyGammaToLinear(lit), 1.0);
 }

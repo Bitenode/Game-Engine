@@ -1,4 +1,4 @@
-# Game Engine — **Engine 1.0 Orrery**
+# Game Engine — **Engine 1.0.1 Orrery**
 
 A full-featured 3D game engine and editor built from the ground up in **C# (.NET 9.0)**, using **Avalonia 12** for the cross-platform UI framework and **Silk.NET OpenGL** for GPU-accelerated rendering. The architecture follows a component-based design inspired by Unity, providing a complete scene graph, visual editor, runtime scripting, physics, audio, animation, post-processing, and more.
 
@@ -22,12 +22,13 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 - **Water Rendering** — Gerstner wave displacement, Fresnel-based transparency, foam, and underwater post-processing effects
 - **Particle System** — Billboard, streak, and flame particle looks with emission shapes (Sphere, Cone, Box), sub-emitters, and presets (Fire, Smoke, Sparks, Rain, Snow, Dust)
 - **Decal Projection** — Runtime decal rendering on surfaces with lifetime, fade-out, and projection modes (Forward, Up, Down)
-- **Post-Processing** — Linear HDR scene color (`RGBA16F` `SceneFbo` with RGBA8 fallback), bloom, SSAO, Fog, Color Grading, Tone Mapping (Reinhard/ACES), Scene View **Debug View** modes (including ToneMap Compare), Vignette, FXAA, TAA, SSR, Depth of Field, and underwater effects
+- **Post-Processing** — Linear HDR scene color (`RGBA16F` `SceneFbo` with RGBA8 fallback), bloom, SSAO, Fog, Color Grading, Tone Mapping (Reinhard/ACES), Scene View **Debug View** modes (including ToneMap Compare), Vignette, FXAA, TAA, SSR, Depth of Field, camera motion blur, sun shafts, sharpen, chromatic aberration, film grain, and underwater effects
 - **Vegetation System** — GPU-instanced grass, rocks, and debris with chunked rendering, distance culling, and terrain-aware placement
 - **Static-Mesh Auto-Instancing** — `SceneRenderer.EnableAutoInstancing` batches repeated opaque props (`AutoInstancingMinBatchSize` 4+) via `GPUMesh.DrawInstancedMatrices` (`Standard` `uInstanced = 2`) in forward, G-buffer, and planet forward passes
 
 ### World Building
 - **Terrain System** — Heightmap terrain with 10 sculpting/painting tools, splatmaps (up to 8 layers), chunking, tunable per-chunk LOD (optional hysteresis), optional **`.terrain.bin`** assets, **`TerrainStreamer`** for camera-centered tile streaming, tree painting, and O(1) heightmap collision
+- **Asteroids** — `Asteroid` rocks with a base texture and multiple ore textures; `AsteroidField` spawns a mixed cluster of small and large rocks; scripts mine with `TryMine`, `TryMineWorld`, or `Mine` and read the ore id and amount from the result
 - **Planet System** — Cube-sphere worlds with height-cubemap crust, crust-band caves, and a **68-node biome graph** (`BiomeNodeRegistry`) compiling `CompiledScalarGraph` runtime masks plus life/scatter/fauna/landmark/clearing/audio tables; hydrology (coral reefs, geysers, lava rivers), aurora + **planetary rings** passes, `PlanetPhysics` zone gravity/drag/jump, async scene-load baking, chunk LOD streaming, GPU grass and **GPU-instanced scatter rocks** (`PlanetScatterRenderer`, 512 Xbox / 1024+ desktop cap), `PlanetAmbientAudio`, expanded fauna/table placement and vegetation streaming, prop/point-lighting on curved surfaces, smoother player stand on LOD seams, play-mode post-process spawn, and vegetation/weather runtime ([docs](Game-Engine/Docs/13_Planet_System.md))
 - **3D Model Import** — FBX, OBJ, DAE (and glTF where Assimp supports it) via AssimpNet with automatic material extraction, skeleton building, loose FBX animation clips, and FBX pivot-aware bone animation import; shipped **StarterCharacter** learning asset with Idle/Walk/Run/Wave
 - **2D Support** — Camera2D with pixel-perfect rendering, SpriteRenderer, Tilemap with sparse storage and per-tile collision
@@ -49,10 +50,10 @@ A full-featured 3D game engine and editor built from the ground up in **C# (.NET
 - **Networking** — Static `NetworkManager` API (server/client, RPCs, UDP transport with keepalive and idle disconnect) plus Inspector components NetworkIdentity, NetworkTransform (interpolated sync), and NetworkAnimator (state sync); Standard Assets include sample menu/server UI (`MainMenuController`, `ServerHostController` / `Main Menu.scene`, `Server.scene`). The game loop invokes `NetworkManager.Update` automatically in Game View and Engine.Player.
 
 ### Tools & Profiling
-- **Profiler** — Real-time FPS, frame time, draw call, triangle/chunk counts, managed allocation/heap/GC gen stats, per-pass render breakdown (`FrameProfile`), and per-script timing (Game View HUD + Profiler panel); Xbox host logs the same pass buckets to `player.log`
-- **Automated tests** — `Engine.Tests` (xUnit, 466 tests) covering serialization and versioned formats, 2D/3D physics, navigation, audio, input and UI, the build pipeline (asset collection, loose staging, texture cooking), and planet probes; `Engine.Player.Tests` runs player code with the `PLAYER` define. GitHub Actions builds, tests, and publishes the Windows player on every push
+- **Profiler** — Real-time FPS, frame time, draw call, triangle/chunk counts, managed allocation/heap/GC gen stats, CPU pass breakdown (`FrameProfile`: scripts, physics, planet slices, post, UI, other), optional GPU timers per pass (shadows, scene, lighting, planet ground/trees/grass/atmosphere/water, post, particles, present, UI), and per-script timing (Game View HUD + Profiler panel); Xbox host and the editor (playing with profiler open) log `[FrameProfile]` lines to `player.log` / `%LOCALAPPDATA%\GameEngine\Logs\editor-*.log`
+- **Automated tests** — `Engine.Tests` (xUnit, 927 tests) covering serialization and versioned formats, 2D/3D physics, navigation, audio, input and UI, the build pipeline (asset collection, loose staging, texture cooking), and planet probes; `Engine.Player.Tests` runs player code with the `PLAYER` define. GitHub Actions builds, tests, and publishes the Windows player on every push
 - **Player file logging** — `FileLogger` async disk log + crash hooks on Editor, desktop, and Android players (Xbox uses `XboxPlayerLog` → `LocalState\player.log`)
-- **Build Settings** — Package games for Windows, macOS, Linux (x64/ARM64), Android, **Xbox Dev Mode** (UWP + ANGLE), and **Xbox GDK** (native XAudio2 / GameInput / XSAPI scaffold); scene- and script-aware asset collection with Xbox loose `Data/Assets` staging
+- **Build Settings** — Package games for Windows, macOS, Linux (x64/ARM64), Android, **Xbox Dev Mode** (UWP + ANGLE; Package type App or Game), and **Xbox GDK** (native XAudio2 / GameInput / XSAPI scaffold); scene- and script-aware asset collection with Xbox loose `Data/Assets` staging
 - **Wind System** — Global wind parameters driving tree and vegetation animation
 
 ---
@@ -118,7 +119,7 @@ Github Engine/
 ├── Engine.Player.Tests/        # xUnit tests built with the PLAYER define
 │
 ├── CHANGELOG.md                # Release notes
-├── LICENSE                     # MIT (Engine 1.0 Orrery)
+├── LICENSE                     # MIT (Engine 1.0.1 Orrery)
 └── README.md                   # This file
 ```
 

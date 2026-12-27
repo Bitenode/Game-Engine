@@ -5,7 +5,7 @@
          IgnorableNamespaces="uap rescap">
   <Identity Name="GameEngine.EnginePlayer"
             Publisher="CN=GameEngine"
-            Version="1.0.0.0" />
+            Version="1.0.1.0" />
   <Properties>
     <DisplayName>Engine Player</DisplayName>
     <PublisherDisplayName>Game Engine</PublisherDisplayName>

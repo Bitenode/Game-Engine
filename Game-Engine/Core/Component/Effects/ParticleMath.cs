@@ -53,6 +53,49 @@ namespace Game_Engine.Core.Component
         }
     }
 
+    /// <summary>Per-emitter feature switch. Auto is on in Linear projects and keeps the legacy look (off) in Gamma.</summary>
+    public enum ParticleFeatureMode { Auto, Off, On }
+
+    public static class ParticleFeature
+    {
+        public static bool Resolve(ParticleFeatureMode mode, bool linearColorSpace)
+            => mode == ParticleFeatureMode.On || (mode == ParticleFeatureMode.Auto && linearColorSpace);
+    }
+
+    /// <summary>Sprite-sheet frame selection over a particle's life (mirrors <c>Effects/Particle.vert.glsl</c>).</summary>
+    public static class ParticleFlipbook
+    {
+        /// <summary>
+        /// Frame shown at normalized age <paramref name="age01"/>, the next frame and the cross-fade weight toward it
+        /// (0 when <paramref name="blend"/> is off or on the last frame). Frames run row-major from frame 0.
+        /// </summary>
+        public static void Evaluate(float age01, int cols, int rows, bool blend, out int frame0, out int frame1, out float weight)
+        {
+            int total = Math.Max(1, cols) * Math.Max(1, rows);
+            float f = Math.Clamp(age01, 0f, 0.9999f) * total;
+            frame0 = Math.Min((int)MathF.Floor(f), total - 1);
+            frame1 = Math.Min(frame0 + 1, total - 1);
+            weight = blend && frame1 != frame0 ? Math.Clamp(f - frame0, 0f, 1f) : 0f;
+        }
+
+        /// <summary>UV offset of <paramref name="frame"/>'s cell (cell size is 1/cols x 1/rows).</summary>
+        public static SN.Vector2 CellOffset(int frame, int cols, int rows)
+        {
+            cols = Math.Max(1, cols);
+            rows = Math.Max(1, rows);
+            int row = frame / cols;
+            return new SN.Vector2((frame - row * cols) / (float)cols, row / (float)rows);
+        }
+    }
+
+    /// <summary>Soft-particle depth fade (mirrors <c>Effects/Particle.frag.glsl</c>).</summary>
+    public static class ParticleSoftFade
+    {
+        /// <summary>Alpha multiplier from the view-depth gap between the scene and the particle, in meters.</summary>
+        public static float Evaluate(float sceneEyeDepth, float particleEyeDepth, float fadeDistance)
+            => fadeDistance <= 0f ? 1f : Math.Clamp((sceneEyeDepth - particleEyeDepth) / fadeDistance, 0f, 1f);
+    }
+
     public static class ParticleSort
     {
         /// <summary>

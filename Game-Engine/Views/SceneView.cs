@@ -21,6 +21,7 @@ using Avalonia.Threading;
 using static Game_Engine.Core.TransformUtil;
 using Game_Engine.Core.Component;
 using Game_Engine.Core.Component.UI;
+using Game_Engine.Core.Planet;
 using Game_Engine.Core.Input;
 using Game_Engine.Views.Inspector;
 using Silk.NET.OpenGL;
@@ -515,7 +516,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     {
         float r = GetMaxActivePlanetRadius();
         if (r <= 1f) return (1.5f, 200f);
-        return (r * 1.06f, r * 12f);
+        float shell = PlanetConfig.SurfaceShellMeters(r);
+        return (r + shell + 12f, MathF.Max(r * 12f, (r + shell) * 6f));
     }
 
     void ClampOrbitDistance()
@@ -1339,12 +1341,22 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             var leaves = cm.GetRenderableLeaves();
             if (leaves == null || leaves.Count == 0)
                 return true;
+            // One finished patch used to end warmup, so the rest of the globe never meshed until Play.
             for (int i = 0; i < leaves.Count; i++)
             {
-                if (leaves[i].GeneratedMesh != null)
-                    return false;
+                if (leaves[i].GeneratedMesh == null)
+                    return true;
             }
-            return true;
+            var config = planet.Config;
+            if (config != null && config.EditorCoverWholePlanet && config.EditorMinLodDepth > 0)
+            {
+                int maxLeaves = config.MaxLeafNodes > 0 ? config.MaxLeafNodes : config.MaxActiveChunks;
+                for (int i = 0; i < leaves.Count; i++)
+                {
+                    if (leaves[i].LodLevel < config.EditorMinLodDepth && (maxLeaves <= 0 || leaves.Count + 3 <= maxLeaves))
+                        return true;
+                }
+            }
         }
         return false;
     }
@@ -1916,7 +1928,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         {
             if (p?.Config == null || !p.IsActiveAndEnabled) continue;
             float r = MathF.Max(1f, p.Config.EffectiveWorldRadius);
-            if ((camPos - p.GetWorldCenter()).Length() > r * 1.12f)
+            if ((camPos - p.GetWorldCenter()).Length() > r + PlanetConfig.SurfaceShellMeters(r))
             {
                 farFromPlanetSurface = true;
                 break;
@@ -1952,8 +1964,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
             var p = planet.gameObject.Transform.Position;
             var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
-            float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.Radius;
-            float atmoR = groundR + Math.Max(1f, atmo.AtmosphereHeight);
+            float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.EffectiveWorldRadius;
+            float atmoR = groundR + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
             if ((camPos - center).LengthSquared() <= atmoR * atmoR)
             {
                 skyTex = null;
@@ -2013,8 +2025,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         if (light is not null)
         {
             // Match deferred: radiance = color * Intensity (color stays chromaticity-only).
-            DiffuseK *= MathF.Max(0.01f, light.Intensity);
-            lightColorNorm = new SN.Vector3(light.Color.R / 255f, light.Color.G / 255f, light.Color.B / 255f);
+            DiffuseK *= MathF.Max(0.01f, light.GetShaderIntensity());
+            lightColorNorm = light.GetFilteredColor01();
             if (light.Type == LightType.Directional && light.gameObject is { } lt)
                 L = -ForwardFrom(lt.Transform);
             else if (light.Type == LightType.Point && light.gameObject is { } go)
@@ -2085,8 +2097,10 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         // --- POST-PROCESSING FBO setup (global + local volume blending) ---
         var postSettings = PostProcessVolume.SampleBlended(camPos);
         bool usePostFX = (postSettings != null || underwater != null || DebugViewMode == RenderDebugMode.ToneMapCompare) && res.PostProcess != null && !ShowWire;
+        // Linear color space always presents through the post pass for the sRGB encode.
+        bool presentViaPost = usePostFX || (ProjectQualitySettings.LinearActive && res.PostProcess != null && !ShowWire);
 
-        if (usePostFX)
+        if (presentViaPost)
         {
             // Create / resize the scene FBO as needed (HDR RGBA16F with RGBA8 fallback)
             if (res.SceneFbo == null) res.SceneFbo = new GPUFramebuffer(g);
@@ -2107,7 +2121,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
         bool prevSceneHdr = SceneRenderer.HdrOutputActive;
         var prevSceneDebug = SceneRenderer.DebugViewMode;
-        SceneRenderer.HdrOutputActive = usePostFX && res.SceneFbo?.IsHdr == true;
+        SceneRenderer.HdrOutputActive = presentViaPost && res.SceneFbo?.IsHdr == true;
         SceneRenderer.DebugViewMode = DebugViewMode;
         try
         {
@@ -2242,8 +2256,11 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             && res.SceneFbo?.ColorTexture != null && postDepthTex != null)
         {
             if (res.VolFogFbo == null) res.VolFogFbo = new GPUFramebuffer(g);
-            if (res.VolFogFbo.Width != pxW || res.VolFogFbo.Height != pxH)
-                res.VolFogFbo.SetupColorDepth(pxW, pxH);
+            if (res.VolFogFbo.Width != pxW || res.VolFogFbo.Height != pxH || res.VolFogFbo.IsHdr != res.SceneFbo.IsHdr)
+            {
+                if (res.SceneFbo.IsHdr) res.VolFogFbo.SetupHdrColorDepth(pxW, pxH);
+                else res.VolFogFbo.SetupColorDepth(pxW, pxH);
+            }
 
             res.VolFogFbo.Bind();
             g.ClearColor(0f, 0f, 0f, 1f);
@@ -2257,14 +2274,14 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 view, proj, camPos,
                 volFogSunDir, lightColorNorm,
                 shadowFBO, shadowVP, postSettings,
-                (float)Core.Time.time);
+                (float)Core.Time.time, activeCsm);
             g.BindVertexArray(0);
 
             postInputTex = res.VolFogFbo.ColorTexture;
         }
 
         // --- DEPTH OF FIELD + POST-PROCESSING BLIT ---
-        if (usePostFX && postInputTex != null)
+        if (presentViaPost && postInputTex != null)
         {
             var prevDbgPost = SceneRenderer.DebugViewMode;
             SceneRenderer.DebugViewMode = DebugViewMode;
@@ -2272,7 +2289,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             {
                 GameRenderPipeline.RunPostProcessAndPresent(g, res, (uint)fb, pxW, pxH,
                     in view, in proj, camPos, postInputTex, postDepthTex,
-                    postSettings, underwater, (float)Core.Time.time,
+                    usePostFX ? postSettings : null, usePostFX ? underwater : null, (float)Core.Time.time,
                     hdrInput: res.SceneFbo?.IsHdr == true);
             }
             finally

@@ -41,9 +41,9 @@ namespace Game_Engine.Core
     /// <summary>Handles creating/opening/closing projects and writing the manifest.</summary>
     public static partial class ProjectService
     {
-        public const string EngineVersion = "1.0.0";
+        public const string EngineVersion = "1.0.1";
         public const string EngineCodename = "Orrery";
-        public const string EngineDisplayName = "Engine 1.0 Orrery";
+        public const string EngineDisplayName = "Engine 1.0.1 Orrery";
 
 
         public static Project? Current { get; private set; }
@@ -136,6 +136,7 @@ namespace Game_Engine.Core
 
             // Write manifest
             WriteManifest(proj);
+            ProjectRenderingSettings.WriteNewProjectDefaults(proj);
 #if !PLAYER
             ProjectTrust.Trust(proj);
 #endif

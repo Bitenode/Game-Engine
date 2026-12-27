@@ -3,6 +3,7 @@
 // Projected decal: reconstruct the scene surface from depth, keep pixels inside the decal box,
 // map the box face to UVs and alpha-blend over the lit scene.
 #include "Common/FrameGlobals.glsl"
+#include "Common/ColorSpace.glsl"
 
 uniform sampler2D uSceneDepth;   // unit 0
 uniform sampler2D uDecalTex;     // unit 1
@@ -55,5 +56,7 @@ void main()
     }
 
     if (color.a <= 0.002) discard;
+    // Decal color and texture are sRGB-authored; the lit scene is linear in the Linear color space.
+    if (uLinearColorSpace) color.rgb = SrgbToLinear(color.rgb);
     FragColor = vec4(color.rgb, clamp(color.a, 0.0, 1.0));
 }

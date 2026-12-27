@@ -20,6 +20,13 @@ public static class XboxVisualStudioPackager
     private const string DevCertPassword = "xboxdev";
     private static readonly Guid UwpProjectGuid = new("B2C3D4E5-F6A7-8901-BCDE-F12345678901");
 
+    /// <summary>Xbox UWP package kind. Default <see cref="App"/> preserves previous builds.</summary>
+    public enum XboxUwpPackageKind
+    {
+        App,
+        Game
+    }
+
     public sealed record Options(
         string XboxOutDir,
         string DataDir,
@@ -33,7 +40,19 @@ public static class XboxVisualStudioPackager
         string? Description = null,
         string? RemoteMachine = null,
         string Configuration = "Release",
-        IProgress<(int Percent, string Message)>? Progress = null);
+        IProgress<(int Percent, string Message)>? Progress = null,
+        string PackageKind = "App");
+
+    /// <summary>
+    /// Parses the persisted Build Settings value. Unknown or empty values stay <see cref="XboxUwpPackageKind.App"/>.
+    /// </summary>
+    public static XboxUwpPackageKind ParsePackageKind(string? value) =>
+        string.Equals(value?.Trim(), "Game", StringComparison.OrdinalIgnoreCase)
+            ? XboxUwpPackageKind.Game
+            : XboxUwpPackageKind.App;
+
+    public static string PackageKindName(XboxUwpPackageKind kind) =>
+        kind == XboxUwpPackageKind.Game ? "Game" : "App";
 
     public sealed record Result(
         string SolutionPath,
@@ -66,11 +85,14 @@ public static class XboxVisualStudioPackager
             : SanitizePackageName(options.IdentityName, options.ProjectRootPath);
         var publisher = FormatPublisher(options.Company);
         var version = PadPackageVersion(options.Version);
+        var packageKind = ParsePackageKind(options.PackageKind);
         var displayName = FirstNonEmpty(options.DisplayName, options.ProductName,
             Path.GetFileName(options.ProjectRootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
         var publisherDisplay = FirstNonEmpty(options.PublisherDisplayName, options.Company, "Game Engine");
         var description = FirstNonEmpty(options.Description,
-            "Xbox Dev Mode UWP host for Game Engine titles");
+            packageKind == XboxUwpPackageKind.Game
+                ? "Xbox Dev Mode UWP game for Game Engine titles"
+                : "Xbox Dev Mode UWP host for Game Engine titles");
 
         var vsDir = Path.Combine(options.XboxOutDir, "VisualStudio");
         Progress(80, "Staging Engine.Player.XboxUwp (UWP, no FullTrust)...");
@@ -102,7 +124,8 @@ public static class XboxVisualStudioPackager
         var solutionPath = Path.Combine(vsDir, $"{packageName}.sln");
         var manifestPath = Path.Combine(vsDir, "Package.appxmanifest");
 
-        WriteUwpAppxManifest(manifestPath, packageName, publisher, version, displayName, publisherDisplay, description);
+        WriteUwpAppxManifest(manifestPath, packageName, publisher, version, displayName, publisherDisplay, description, packageKind);
+        Log.Info($"[Build] Xbox UWP package kind: {PackageKindName(packageKind)}");
         var coreDir = Path.GetFullPath(Path.Combine(template, "..", "Game-Engine", "Core"));
         PatchCsprojCoreDir(csprojPath, coreDir);
         PatchCsprojSigning(csprojPath, DevCertFileName);
@@ -120,7 +143,7 @@ public static class XboxVisualStudioPackager
             .OrderByDescending(File.GetLastWriteTimeUtc)
             .FirstOrDefault();
 
-        WriteXboxReadme(options.XboxOutDir, packageName, solutionPath, msix);
+        WriteXboxReadme(options.XboxOutDir, packageName, solutionPath, msix, packageKind);
         Log.Info($"[Build] Xbox UWP project ready: {solutionPath}");
         if (msix != null)
             Log.Info($"[Build] MSIX created: {msix}");
@@ -128,33 +151,54 @@ public static class XboxVisualStudioPackager
         return new Result(solutionPath, csprojPath, msix, certPath, vsDir);
     }
 
-    private static void WriteXboxReadme(string xboxOutDir, string packageName, string solutionPath, string? msixPath)
+    private static void WriteXboxReadme(
+        string xboxOutDir,
+        string packageName,
+        string solutionPath,
+        string? msixPath,
+        XboxUwpPackageKind packageKind)
     {
+        var kindName = PackageKindName(packageKind);
+        var kindNotes = packageKind == XboxUwpPackageKind.Game
+            ? "This is a real UWP game package (EntryPoint = Engine.Player.XboxUwp.App).\r\n" +
+              "It does NOT use Windows.FullTrustApplication / runFullTrust — Xbox will launch it.\r\n" +
+              "App type is not written into Package.appxmanifest. Do not add expandedResources.\r\n" +
+              "Application Id=\"App\" is only the UWP app id string — not the resource budget.\r\n" +
+              "MicrosoftGame.config is GDK-only and is not written on this UWP path.\r\n\r\n"
+            : "This is a real UWP app package (EntryPoint = Engine.Player.XboxUwp.App).\r\n" +
+              "It does NOT use Windows.FullTrustApplication / runFullTrust — Xbox will launch it.\r\n" +
+              "Build Settings → Package type is App. Leave Dev Home App type on App.\r\n" +
+              "Application Id=\"App\" is only the UWP app id string — not the resource budget.\r\n" +
+              "To ship a Game, set Package type to Game, rebuild, and set Dev Home App type to Game.\r\n\r\n";
+
+        var gameBudgetNotes = packageKind == XboxUwpPackageKind.Game
+            ? "Game resource budget (planet / GPU / ~5 GB):\r\n" +
+              "  Dev Mode reads App type, not a manifest capability. After deploy, open\r\n" +
+              "  Dev Home → My games & apps → View details and set App type to Game.\r\n" +
+              "  Device Portal → Settings → \"Treat UWP apps as games by default\"\r\n" +
+              "  (DefaultUWPContentTypeToGame), then reboot, so new installs start as Game.\r\n" +
+              "  WARNING: remove+reinstall, identity/publisher change, or alwaysReinstallApp can\r\n" +
+              "  reset App type. Re-check View details after a clean install.\r\n\r\n"
+            : "App packages use the smaller Dev Mode App budget. Planet / full GPU titles should\r\n" +
+              "rebuild with Build Settings → Package type → Game and set Dev Home App type to Game.\r\n\r\n";
+
         File.WriteAllText(Path.Combine(xboxOutDir, "README.txt"),
             "Xbox Dev Mode UWP build\r\n" +
             "=======================\r\n\r\n" +
             $"Package identity: {packageName}\r\n" +
+            $"Package type: {kindName}\r\n" +
             $"Solution: {solutionPath}\r\n" +
             (msixPath != null ? $"MSIX: {msixPath}\r\n" : "") +
             "\r\n" +
-            "This is a real UWP app (EntryPoint = Engine.Player.XboxUwp.App).\r\n" +
-            "It does NOT use Windows.FullTrustApplication / runFullTrust — Xbox will launch it.\r\n" +
-            "Package.appxmanifest does NOT choose Dev Home \"App type\" (App vs Game).\r\n" +
-            "Application Id=\"App\" is only the UWP app id string — not the resource budget.\r\n\r\n" +
+            kindNotes +
             "Deploy to console:\r\n" +
             "  1. Open the .sln in Visual Studio 2022\r\n" +
             "  2. Platform x64\r\n" +
             "  3. In the debug toolbar profile dropdown, select \"Remote Machine\"\r\n" +
-            "     (not the old Debug property page — this is a modern single-project MSIX UWP app)\r\n" +
+            "     (not the old Debug property page — this is a modern single-project MSIX UWP package)\r\n" +
             "  4. Sign in a Microsoft account on the Xbox (Dev Home)\r\n" +
             "  5. Deploy / F5\r\n\r\n" +
-            "Set App type to Game (required for planet / GPU / ~5 GB budget):\r\n" +
-            "  Dev Home → My games & apps → highlight this package → View (two squares) →\r\n" +
-            "  View details → App type → Game → B to back. Prefer a console restart after.\r\n" +
-            "  One-time default for NEW deploys: Device Portal → Settings →\r\n" +
-            "  \"Treat UWP apps as games by default\" (DefaultUWPContentTypeToGame), then reboot.\r\n" +
-            "  WARNING: remove+reinstall, identity/publisher change, or alwaysReinstallApp can\r\n" +
-            "  register as App again unless that Device Portal default is on. Re-check App type.\r\n\r\n" +
+            gameBudgetNotes +
             "Set the Xbox IP in Build Settings → Remote Machine (Dev Home shows it).\r\n\r\n" +
             "Short settled log (player.log):\r\n" +
             "  1. Launch once, wait until FrameProfile lines appear (after shader warm-up).\r\n" +
@@ -293,8 +337,8 @@ public static class XboxVisualStudioPackager
         if (string.IsNullOrEmpty(name))
             name = "GameEngine.Game";
 
-        if (!char.IsLetter(name[0]))
-            name = "App." + name;
+        // Partner Center identity names may start with the publisher id digits.
+        // UWP accepts that. Prefixing App. makes the package name miss Partner Center.
 
         if (name.Length < 3)
             name = name.PadRight(3, 'X');
@@ -385,16 +429,38 @@ public static class XboxVisualStudioPackager
         }
     }
 
-    private static void WriteUwpAppxManifest(
+    /// <summary>
+    /// Writes the staged UWP <c>Package.appxmanifest</c>. App and Game packages share the
+    /// same capabilities. Dev Mode App type is set in Dev Home, not with expandedResources.
+    /// </summary>
+    public static void WriteUwpAppxManifest(
         string path,
         string packageName,
         string publisher,
         string version,
         string displayName,
         string publisherDisplay,
-        string description)
+        string description,
+        XboxUwpPackageKind packageKind = XboxUwpPackageKind.App)
     {
+        var isGame = packageKind == XboxUwpPackageKind.Game;
         var phoneId = Guid.NewGuid().ToString();
+        var comment = isGame
+            ? @"  <!--
+    Xbox Game package for this UWP Dev Mode host.
+    Application Id=""App"" is the UWP application identity string only.
+    App type (App vs Game resource budget) is NOT set here.
+    Use Dev Home → View details → App type → Game, or Device Portal
+    ""Treat UWP apps as games by default"". Do not add expandedResources
+    (deprecated; Store rejects it). MicrosoftGame.config is GDK-only.
+  -->"
+            : @"  <!--
+    Xbox App package for this UWP Dev Mode host.
+    Application Id=""App"" is the UWP application identity string only.
+    App type (App vs Game resource budget) is NOT set here.
+    Do not add expandedResources (deprecated; Store rejects it).
+    MicrosoftGame.config is GDK-only.
+  -->";
         var xml =
 $@"<?xml version=""1.0"" encoding=""utf-8""?>
 <Package
@@ -425,11 +491,7 @@ $@"<?xml version=""1.0"" encoding=""utf-8""?>
     <Resource Language=""en-us""/>
   </Resources>
 
-  <!--
-    Application Id=""App"" is the UWP application identity string only.
-    Xbox Dev Mode ""App type"" (App vs Game) is set in Dev Home / Device Portal,
-    not by this manifest. Do not add expandedResources (deprecated).
-  -->
+{comment}
   <Applications>
     <Application Id=""App""
           Executable=""Engine.Player.XboxUwp.exe""
@@ -554,7 +616,7 @@ $@"Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
-Project(""{{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}}"") = ""{packageName}"", ""Engine.Player.XboxUwp.csproj"", ""{{{guid}}}""
+Project(""{{9A19103F-16F7-4668-BE54-9A1E7A4F7556}}"") = ""{packageName}"", ""Engine.Player.XboxUwp.csproj"", ""{{{guid}}}""
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

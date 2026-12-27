@@ -44,7 +44,7 @@ static class EditorGuideContent
             ],
             "Project → Reveal in Explorer opens the project folder; use it when bulk-copying audio, models or textures from outside, then press Refresh in the Project panel.",
             [
-                "There is no \"Save Scene As\" menu item — Ctrl+S only asks for a path when the scene has none. For a variant, use the Project panel: Duplicate the .scene file, then open the copy.",
+                "Project → Save Scene and Ctrl+S write the current scene. They ask for a path only when the scene has never been saved. Project → Save Scene As… and Ctrl+Shift+S always ask for a new path.",
                 "Closing the editor with a dirty scene prompts Save / Don't Save / Cancel; force-killing the process loses unsaved work.",
                 "Editor compiles go to Builds/EditorScripts/EditorScripts_*.dll. Player builds compile your scripts separately into Data/GameScripts.dll — rebuild the player after script changes.",
             ],
@@ -378,7 +378,7 @@ static class EditorGuideContent
         new(false, "Build & ship",
             "Project → Build Settings… (or the top-bar Build button) builds a standalone player: your scripts (Data/GameScripts.dll), the scenes in the list, the assets they need (loose files in Data/Assets on Windows/macOS/Linux; Data/Assets.dll on Android and Xbox GDK) and selected project settings.",
             [
-                "Target: Platform (Windows, Xbox, Xbox GDK, Linux, macOS, Android), Architecture x64 / ARM64, Configuration Debug / Release.",
+                "Target: Platform (Windows, Xbox, Xbox GDK, Linux, macOS, Android), Architecture x64 / ARM64, Configuration Debug / Release. Xbox also has Package type App or Game.",
                 "Scenes In Build: + Add Scene, Remove, ▲ ▼ to reorder. The first scene loads on startup.",
                 "Player Settings: Product Name, Company, Version, \"Deferred shading in Game View (play mode)\", \"Dedicated Server / Headless\" (writes RunDedicatedServer.bat/.sh that start Engine.Player --dedicated).",
                 "Resolution: Width, Height, Launch fullscreen. Output: Output Folder, Compression None / LZ4 / LZMA (Assets.dll packing on Android and Xbox GDK; desktop builds copy loose files and skip unchanged ones on rebuild).",
@@ -392,7 +392,8 @@ static class EditorGuideContent
                 "Pick Platform and Configuration (Release for players, Debug for investigating crashes).",
                 "Click Build and watch the progress steps (compile scripts → publish player → pack assets → copy scenes and settings → manifest).",
                 "Run the player from the output folder; keep the Data/ folder next to the executable.",
-                "Xbox UWP: Open in Visual Studio and deploy to your dev kit (Remote Machine). Xbox GDK needs the Microsoft GDK and the Xbox Game Config IDs.",
+                "Xbox UWP: set Package type to App or Game, then Open in Visual Studio and deploy to your dev kit (Remote Machine). A Game build still needs Dev Home App type set to Game. Do not add expandedResources. Xbox play uses deferred when shaders link. Xbox GDK needs the Microsoft GDK and the Xbox Game Config IDs.",
+                "Android: with Cook Assets on, Android Textures Auto cooks ETC2/EAC KTX2 sidecars and adds ASTC when astcenc is available.",
                 "Dedicated server: tick Dedicated Server / Headless, build, then run RunDedicatedServer.bat (see Networking).",
             ],
             "If a script loads a file by a computed path, the collector may miss it — write the path as a literal string somewhere in a player script or reference it from a scene.",
@@ -797,7 +798,7 @@ static class EditorGuideContent
             "Each image can have a <image>.import.json sidecar (e.g. hero.png.import.json) controlling filter, wrap, mipmaps, anisotropy and sRGB. Builds copy the sidecars and the player uses them.",
             [
                 "Texture Type: Default (Trilinear, Repeat, mipmaps, 16× aniso), Sprite (Point, Clamp, no mipmaps, aniso 1), NormalMap (like Default), UI (Bilinear, Clamp, no mipmaps).",
-                "Filter Point / Bilinear / Trilinear; Wrap Repeat / Clamp / Mirror; Generate mipmaps; Anisotropy 1–16; sRGB (color texture).",
+                "Filter Point / Bilinear / Trilinear; Wrap Repeat / Clamp / Mirror; Generate mipmaps; Anisotropy 1–16; sRGB (color texture); Force compression (block-compress material images of 512 px or less, which normally stay uncompressed).",
                 "Pixel Art preset = Point + Clamp + no mipmaps + aniso 1 (keeps the type).",
                 "Images used by SpriteRenderer/Tilemap without a sidecar are treated as Sprite.",
                 "Applies to materials (including BCn .dds), sprites, tilemaps, UI images and the sky; not to terrain texture arrays.",
@@ -809,7 +810,7 @@ static class EditorGuideContent
             ],
             "Using one image both as a sprite and on a 3D material? Save a sidecar so both uses agree.",
             [
-                "sRGB on makes images darker in the current pipeline — leave it off unless your shader expects it.",
+                "In Linear color space, color textures decode as sRGB even if the sidecar flag is off. In Gamma, leave sRGB off unless a custom shader expects it.",
                 "Sidecars are hidden in the Project panel and move with the image on rename, but Duplicate doesn't copy them.",
             ],
             [
@@ -820,7 +821,8 @@ static class EditorGuideContent
             "Settings → Quality Settings… stores per-project quality presets (ProjectSettings/rendering.json, \"quality\" block) used by the Game View and by built players. The main light's shadow fields shape the cascaded shadow maps within those limits.",
             [
                 "Presets: Low (shadow cap 512, 2 cascades, render scale 0.75), Medium (1024, 4, 1.0 — default), High (2048, 4), Ultra (4096, 4); all with VSync on and no frame cap. Changing a field switches to Custom.",
-                "Fields: Shadows Enabled, Shadow resolution cap (256–4096), Max shadow cascades (1–4), Render scale 0.5–2.0, VSync (\"Pace to display (60 Hz tick)\"), Target frame rate (0 = no cap).",
+                "Fields: Shadows Enabled, Shadow resolution cap (256–4096), Max shadow cascades (1–4), Render scale 0.5–2.0, VSync (\"Pace to display (60 Hz tick)\"), Target frame rate (0 = no cap), Color space (Linear or Gamma), and Desktop / Android / Xbox quality tiers.",
+                "New projects start in Linear (sRGB textures, linear lighting, sRGB present). Existing projects without a colorSpace key stay Gamma. Color space is not part of the Low/Medium/High/Ultra presets.",
                 "Main light (first enabled directional): Cast Shadows, Shadow Resolution (2048, capped by quality — 1024 at Medium), Cascade Count (4, capped by Max cascades), Cascade Split Lambda (0.75; 0 = even splits, 1 = logarithmic).",
                 "MeshRenderer: Cast Shadows and Receive Shadows (both on). Receive Shadows off keeps a mesh unshadowed but it still casts.",
                 "Game View toolbar Shadows and Scene View → View ▾ → Shadows toggle shadows per view; Debug view → CSM Cascades colors each cascade.",
@@ -945,6 +947,8 @@ static class EditorGuideContent
                 "Inspector planet brushes: Dig, Build, Smooth, Flatten with Radius / Strength / Falloff. Releasing the mouse saves the voxel edits (.planetvox sidecar).",
                 "Bake cache: Library/Cache/PlanetBake/ — reused when recipe, seed and radius match.",
                 "PlanetAtmosphere per planet draws sky and clouds (not the Skybox).",
+                "Default Radius is 1000. Worlds can go to 10× (10000); continents stay planet-scale and mountain ranges are taller.",
+                "Highland streams and waterfall feeders run downhill. Waterfalls drop after the lip. Lava rivers stay in the mesh.",
                 "PlanetTool (Play): digs along the Game View ray; [ and ] change radius, - and = change strength, R refreshes the target planet.",
             ],
             [
@@ -961,6 +965,28 @@ static class EditorGuideContent
             ],
             [
                 "Docs: 13 Planet System",
+            ]),
+
+        new(true, "Asteroid fields & mining",
+            "Asteroid is one procedural rock. AsteroidField spawns a mixed cluster of small and large rocks. Ore layers paint onto a base texture. Scripts mine with TryMine, TryMineWorld, or Mine.",
+            [
+                "Add Component → Environment → Asteroid or AsteroidField.",
+                "A new field starts with Count 48, Field Radius 80, Min Radius 0.35, Max Radius 16.",
+                "Set Base Texture, then add Ores (id, texture, amount, coverage). Ore patches shrink as ore is removed.",
+                "Field rocks are spawned at runtime and are not saved with the scene.",
+                "After the rocks are showing, Count / radius / seed / texture / ore edits wait 15 seconds from the last change before remeshing.",
+            ],
+            [
+                "Add an AsteroidField, assign a base texture and at least one ore, then press Play.",
+                "Mine from a script: raycast and call TryMineWorld on the hit Asteroid.",
+                "Read ore id and amount from AsteroidMineResult; subscribe to Mined for every successful removal.",
+            ],
+            "Raise Count for a denser belt. A field already in the scene keeps the Count and radius values it was saved with.",
+            [
+                "Typing a Count value remeshes only after the 15 second wait, so each digit does not rebuild the field.",
+            ],
+            [
+                "Docs: 03 Components Reference → Asteroid; 06 Scripting And Extensibility → Asteroid mining",
             ]),
 
         new(true, "Visual Blueprints",
@@ -1091,7 +1117,7 @@ static class EditorGuideContent
             "Version 1 targets a shippable editor and Windows desktop player with strong planet/terrain/PBR tooling. Know these limits before planning production scope.",
             [
                 "Scene View is forward-rendered, Game View can be deferred — lighting matches in tone, not pixel-for-pixel.",
-                "SSAO, SSR, TAA and volumetric fog are desktop-deferred features; console forward paths do less.",
+                "Xbox UWP uses deferred play when GBuffer and DeferredLight link; forward is the fallback. SSAO, SSR, and TAA need that deferred path (or motion-vector TAA where the tier allows it).",
                 "Audio formats and DSP differ per platform (WAV is universal; OpenAL hosts skip reverb/DSP).",
                 "Networking is UDP prototype quality; the dedicated server is headless and has no admin UI.",
                 "Runtime UI: World Space canvases are not clickable; input-field typing assumes a US keyboard layout.",

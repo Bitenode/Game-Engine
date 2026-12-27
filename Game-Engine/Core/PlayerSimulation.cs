@@ -32,7 +32,7 @@ namespace Game_Engine.Core
             Time.Reset();
             _fixed.Reset();
             CoroutineScheduler.Clear();
-            NavMesh.EnsureBaked();
+            NavMesh.EnsureBakedForPlay();
             RuntimeLifecycle.Begin();
             _updateWatch.Restart();
             Input.Input.ClearAll();

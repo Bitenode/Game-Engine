@@ -245,7 +245,8 @@ public sealed class PlanetAtmosphere : Behavior
             groundR = 1000f;
 
         float alt = MathF.Max(10f, AuroraAltitude);
-        float minClear = MathF.Max(AtmosphereHeight + 40f, groundR * 0.03f);
+        float relief = planet?.Config?.MaxSurfaceRelief() ?? 0f;
+        float minClear = MathF.Max(AtmosphereHeight + relief + 40f, groundR * 0.03f);
         if (alt < minClear) alt = minClear;
 
         // Local offset along +Y (planet pole). Divide out parent uniform scale if present.

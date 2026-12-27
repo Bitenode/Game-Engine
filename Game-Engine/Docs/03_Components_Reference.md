@@ -17,7 +17,7 @@ Components are assigned to categories using the `[ComponentCategory("Name")]` at
 | **Animation** | Animator, IKConstraint | `Core/Component/Animation/` |
 | **Audio** | AudioSource, AudioListener, ReverbZone | `Core/Component/Audio/` |
 | **Effects** | Decal, ParticleEmitter, PostProcessVolume | `Core/Component/Effects/` |
-| **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, PlanetAmbientAudio, VegetationClearZone, LandmarkSolid, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
+| **Environment** | Skybox, Terrain, TerrainStreamer, PlanetTerrain, PlanetAtmosphere, PlanetVegetationSystem, PlanetWeatherController, PlanetLifeStreaming, PlanetFloraSpawner, PlanetScatterRenderer, PlanetFaunaTableBehavior, PlanetVeinDeposit, Asteroid, AsteroidField, PlanetAmbientAudio, VegetationClearZone, LandmarkSolid, Tree, TreeTrunk, TreeLOD, VegetationPainter, Water | `Core/Component/Environment/` |
 | **Gameplay** | PlanetPlayerSpawner, PlanetTool | `Core/Component/Gameplay/` (PlanetTool ships in Standard Assets) |
 | **Navigation** | NavMeshAgent, NavMeshObstacle, OffMeshLink | `Core/Component/Navigation/` |
 | **Networking** | NetworkIdentity, NetworkTransform, NetworkAnimator, NetworkSyncVars | `Core/Component/Networking/` |
@@ -541,7 +541,7 @@ Planet terrain component for cube-sphere worlds with a **height-cubemap shell**,
 
 | Property                | Type    | Default | Description |
 |-------------------------|---------|---------|-------------|
-| `Radius`                | `float` | `1000`  | Base planet radius |
+| `Radius`                | `float` | `1000`  | Base planet radius. Worlds can use 10× (10000); layout noise is capped so continents stay planet-scale |
 | `SeaLevelFraction`      | `float` | `0.55`  | Sea level fraction of terrain min/max range (overridden by graph ocean `FillFraction` when present) |
 | `MaxLodDepth`           | `int`   | `6`     | Maximum quadtree LOD depth |
 | `ChunkSize`             | `int`   | `32`    | Chunk mesh/voxel resolution |
@@ -910,6 +910,11 @@ Post-processing effects applied as a full-screen pass after scene rendering. Sup
 | **Color Grading** | Brightness, Contrast, Saturation, Exposure, `ColorFilter` (RGB multiplier), `Lift` / `Gamma` / `Gain` (shadows / midtones / highlights; neutral = 0 / 1 / 1) |
 | **Tone Mapping** | HDR to LDR conversion (Reinhard or ACES methods) |
 | **Vignette** | Darkened edges around the screen |
+| **Motion Blur** | Camera movement only (`MotionBlurEnabled`, `MotionBlurIntensity` 0.5 = share of the frame the shutter is open). Off by default |
+| **Sun Shafts** | Light streaks from the main directional light (`SunShaftsEnabled`, `SunShaftsIntensity` 0.35). Off by default |
+| **Sharpen** | `SharpenEnabled`, `SharpenAmount` 0.35. Off by default |
+| **Chromatic Aberration** | `ChromaticAberrationEnabled`, `ChromaticAberrationIntensity` 0.25. Off by default |
+| **Film Grain** | `FilmGrainEnabled`, `FilmGrainIntensity` 0.2. Off by default |
 | **FXAA** | Fast approximate anti-aliasing |
 | **Depth of Field** | 2-pass separable bokeh DoF (`DepthOfField.frag.glsl`) with focus distance, aperture, focal length, and near/far blur scales |
 | **Underwater** | Distortion, fog, caustics, and color absorption when camera is below water |
@@ -935,7 +940,7 @@ Post-processing effects applied as a full-screen pass after scene rendering. Sup
 **Features:**
 - **Priority system** — higher-priority volumes override lower ones
 - **Global/Local scope** — global volumes affect the entire scene; oriented-box local volumes blend smoothly around the camera via `PostProcessVolume.SampleBlended(...)`
-- **Editor & Player parity** — Editor `GameView` and desktop `Engine.Player` run the full deferred stack (SSAO + SSR + Volumetric Fog + TAA + DoF + PostProcess) when deferred is enabled. **Xbox UWP** stays on the forward path but still runs **PostProcess**, **DoF**, and **Volumetric Fog** when volumes are active; SSAO/SSR/TAA remain desktop-only until deferred is enabled safely on ANGLE.
+- **Editor & Player parity** — Editor `GameView` and desktop `Engine.Player` run the full deferred stack (SSAO + SSR + Volumetric Fog + TAA + DoF + PostProcess) when deferred is enabled. **Xbox UWP** uses the same deferred stack when GBuffer and DeferredLight link (forward is the fallback). SSAO/SSR/TAA run on Xbox when deferred and the volume enable them.
 - **Underwater integration** — automatically activates underwater effects when the camera is below a Water surface
 
 ---
@@ -1705,7 +1710,7 @@ Play-mode helper that creates or reuses a `RigidbodyPlayer` on `PlanetTerrain` a
 
 **Behavior:**
 - Resolves the nearest/active `PlanetTerrain` and stands the player on `SampleCollisionRadius` (same radius the motor snaps to). Isosurface / density rays can hit a pit or cave mouth and are not used for spawn
-- `EnsurePostProcessVolume` attaches to the player camera child (or player root). Fog is left off so `PlanetWeatherController` can drive it when present
+- `EnsurePostProcessVolume` attaches to the player camera child (or player root), unless the camera already has a `PostProcessVolume`: authored settings are kept. Fog is left off so `PlanetWeatherController` can drive it when present
 - `EnsureSunLight` **enables** an existing directional light and turns on `CastShadows`; it only creates a new Sun if the scene has none
 - Retries spawn for up to **12 seconds** while waiting for renderable leaves (`ActiveChunkCount > 0`); after timeout falls back without the leaf requirement
 - Adds `Rigidbody`, `CapsuleCollider`, and `RigidbodyPlayer` if missing
@@ -2635,7 +2640,7 @@ Profile-backed data source:
 
 ---
 
-## PlanetLifeStreaming / PlanetFloraSpawner / PlanetScatterRenderer / PlanetFaunaTableBehavior / PlanetVeinDeposit
+## PlanetLifeStreaming / PlanetFloraSpawner / PlanetScatterRenderer / PlanetFaunaTableBehavior / PlanetVeinDeposit / Asteroid / AsteroidField
 
 Optional Environment companions on the planet root. Graph compile binds flora/scatter/fauna tables when the components exist. `PlanetAmbientAudio` is **auto-added** when `AmbientSoundscape` nodes compile.
 
@@ -2646,6 +2651,8 @@ Optional Environment companions on the planet root. Graph compile binds flora/sc
 | `PlanetScatterRenderer` | Stores scatter recipes and renders model rocks via GPU instancing (`GPUMesh.DrawInstanced`, `Standard.vert.glsl` `uInstanced = 1`, 48-byte packed instance buffer). `PlanetVegetationSystem` registers spawned rocks on the GPU path (no per-rock `GameObject` when a model is available). Caps: `512` on Xbox UWP / `1024` default on desktop (`MaxInstances` up to `2048` on desktop). Legacy `Instances` / `TryAddInstance` remain for prefab fallbacks; `RemoveNearest` / `RemoveGpuInstance` drop bookkeeping when rocks despawn |
 | `PlanetFaunaTableBehavior` | Play-mode fauna spawner: imports `{Species}_Rig.fbx`, binds Idle/Walk clips, places herds on the stand surface by biome layer density. One animal of each species per streaming cell; animals outside the camera cell ring are removed. `UnderwaterLife.FishDensity` scales aquatic spawns. Locomotion uses `StandRadiusGrid`; capsule casts vs **`LandmarkSolid`** block walks through buildings |
 | `PlanetVeinDeposit` | Marker on a spawned vein. `ResourceId`, `Amount` (default 4), and `TryHarvest`. An empty marker is removed. Harvest does not dig the crust |
+| `Asteroid` | Rock mesh whose `Seed` picks a shape family (potato, shard, slab, chunk, lobes, or broken face) and a surface tint. `BaseTexture` and an `Ores` list. Each ore has `OreId`, `TexturePath`, `Amount`, `MaxAmount`, and `Coverage`. Ore textures are painted onto the base and the patches shrink as ore is removed. `TryMine(oreId, amount)` returns the units taken. `TryMineAt(localPoint, amount)` and `TryMineWorld(worldPoint, amount)` mine the ore under that spot and return `AsteroidMineResult` (`OreId`, `Amount`, `Remaining`, `AsteroidDepleted`). `Mine(amount)` takes the ore with the most units left. `Mined` fires with that result. `DestroyWhenDepleted` removes the rock when every ore is empty |
+| `AsteroidField` | Spawns `Count` (default 48) runtime asteroids inside `FieldRadius` (default 80). Sizes follow a curve from `MinRadius` (default 0.35) to `MaxRadius` (default 16), so most rocks are small and a few are large. Each rock gets its own seed, shape family, tint, craters, and rotation. Shared `BaseTexture` and an ore template. Spawned rocks are not saved with the scene. After the field is showing, inspector edits wait 15 seconds from the last change before the rocks are rebuilt. Remeshing destroys the previous runtime rocks so their colliders leave the physics world. `Respawn` rebuilds immediately |
 | `VegetationClearZone` | Clears GPU grass and streamed trees in a world-space circle around the object (campfires, buildings). `Radius` 0.25–100 m; bumps `Version` when resized |
 | `PlanetAmbientAudio` | Biome/day/night/underwater looping ambient crossfade from `AmbientSoundscape` graph recipes (dual `AudioSource`, 0.25 s polls) |
 

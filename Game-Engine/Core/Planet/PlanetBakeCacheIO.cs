@@ -17,7 +17,7 @@ namespace Game_Engine.Core.Planet;
 /// </summary>
 public static class PlanetBakeCacheIO
 {
-    public const int FormatVersion = 1;
+    public const int FormatVersion = 6;
     static readonly byte[] Magic = [(byte)'G', (byte)'E', (byte)'P', (byte)'B'];
 
     /// <summary>Project-local cache directory, or a per-user fallback when no project is open.</summary>

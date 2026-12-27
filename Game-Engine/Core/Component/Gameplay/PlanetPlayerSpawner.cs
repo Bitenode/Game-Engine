@@ -348,7 +348,7 @@ namespace Game_Engine.Core.Component
                     new SN.Vector3((float)go.Transform.Position.X, (float)go.Transform.Position.Y, (float)go.Transform.Position.Z),
                     out _, out _);
                 if (nearest != null)
-                    far = MathF.Max(far, nearest.Radius * 8f);
+                    far = MathF.Max(far, (nearest.Config?.EffectiveWorldRadius ?? nearest.Radius) * 8f);
 
                 foreach (var cam in go.Behaviors.OfType<Camera>()
                              .Concat(go.Children.SelectMany(c => c.Behaviors.OfType<Camera>())))
@@ -428,7 +428,7 @@ namespace Game_Engine.Core.Component
             capsule.Center = new Vector3(0, 0, 0);
             capsule.Direction = CapsuleCollider.Axis.Y;
 
-            float far = MathF.Max(8000f, planet.Radius * 8f);
+            float far = MathF.Max(8000f, (planet.Config?.EffectiveWorldRadius ?? planet.Radius) * 8f);
             foreach (var cam in player.Behaviors.OfType<Camera>()
                          .Concat(player.Children.SelectMany(c => c.Behaviors.OfType<Camera>())))
             {
@@ -458,8 +458,10 @@ namespace Game_Engine.Core.Component
                        ?? player;
 
             var volume = host.Behaviors.OfType<PostProcessVolume>().FirstOrDefault();
-            if (volume == null)
-                volume = host.AddBehavior<PostProcessVolume>();
+            if (volume != null)
+                return; // authored on the camera: its settings are the project's, not ours to replace
+            volume = host.AddBehavior<PostProcessVolume>();
+            volume.IsEngineDefault = true;
 
             volume.IsGlobal = true;
             volume.Priority = 10;
@@ -477,11 +479,12 @@ namespace Game_Engine.Core.Component
             volume.Saturation = 1.1f;
 
 #if XBOX_UWP
-            // Lighter deferred-validation defaults on console only — desktop spawn stays SSAO off.
+            // Console deferred play: light SSAO + TAA. SSR stays off until a volume enables it.
             volume.SSAOEnabled = true;
             volume.SSAOSamples = 12;
             volume.SSAOIntensity = 0.85f;
             volume.SSAORadius = 0.45f;
+            volume.TAAEnabled = true;
 #else
             volume.SSAOEnabled = false;
             volume.SSAOSamples = 8;
@@ -577,7 +580,8 @@ namespace Game_Engine.Core.Component
                 tangent = SN.Vector3.Normalize(tangent);
             TransformUtil.AlignLocalUp(player.Transform, up, tangent);
 
-            float far = MathF.Max(4000f, planet.Radius * 8f);
+            float worldR = planet.Config?.EffectiveWorldRadius ?? planet.Radius;
+            float far = MathF.Max(4000f, worldR * 8f);
             foreach (var cam in player.Behaviors.OfType<Camera>()
                          .Concat(player.Children.SelectMany(c => c.Behaviors.OfType<Camera>())))
             {

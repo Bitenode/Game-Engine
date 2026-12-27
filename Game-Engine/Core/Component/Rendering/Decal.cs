@@ -48,6 +48,16 @@ namespace Game_Engine.Core.Component
         [Persist] public DecalProjection Projection { get; set; } = DecalProjection.Forward;
         [Persist, Range(0f, 90f)] public float AngleFade { get; set; } = 60f;     // fade at steep angles (degrees)
 
+        // ── G-buffer decals (Project Quality "G-buffer decals", deferred path) ──
+        /// <summary>How far the decal pulls the surface roughness towards <see cref="Roughness"/> (0 = keep the surface's).</summary>
+        [Persist, Range(0f, 1f)] public float RoughnessBlend { get; set; } = 0f;
+        [Persist, Range(0f, 1f)] public float Roughness { get; set; } = 0.6f;
+        /// <summary>Bump from the decal texture's luminance applied to the surface normal (0 = keep the surface normal).</summary>
+        [Persist, Range(0f, 4f)] public float BumpStrength { get; set; } = 0f;
+
+        /// <summary>True when the G-buffer pass has to rewrite normal/roughness for this decal.</summary>
+        public bool ModifiesNormalOrRoughness => RoughnessBlend > 0.001f || BumpStrength > 0.001f;
+
         // ── Lifetime ──
         [Persist] public float Lifetime { get; set; } = 0f;       // 0 = infinite
         [Persist] public float FadeOutTime { get; set; } = 1f;    // fade out over last N seconds

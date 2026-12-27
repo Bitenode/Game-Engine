@@ -13,9 +13,13 @@ in vec4 vBlendWt;
 // Global UBOs + 4-cascade CSM shadows (units 7..10)
 #include "Common/FrameGlobals.glsl"
 #include "Common/LightingGlobals.glsl"
+#include "Common/LegacyGammaShading.glsl"
+#ifndef GBUFFER_PASS
 #define SHADOW_CASCADES
+#endif
 #include "Common/Shadows.glsl"
 #include "Common/PBR.glsl"
+#include "Common/GBufferNormal.glsl"
 
 uniform vec3 uPlanetCenter;
 uniform int uAtmoEnabled;
@@ -42,6 +46,7 @@ uniform vec3 uAtmoSkyTint;
 //   unit 3     : uPlanetSplat1   (sampler2D, 3x2 cubemap atlas layers 4-7)
 //   unit 4     : uPlanetDigAtlas (sampler2D, 3x2 dig height delta atlas, non-Xbox)
 //   unit 7..10 : uShadowMap, uShadowMapC1..C3 (sampler2D, 4-cascade CSM)
+// GBUFFER_PASS variant: units 0..4 only; writes the GBuffer.frag MRT layout and is lit by DeferredLighting.
 uniform sampler2DArray uBiomeTexArray;
 uniform sampler2DArray uUnderTexArray;
 uniform float uBiomeHasUnder[8];
@@ -68,7 +73,15 @@ uniform float uWeatherEnabled;
 uniform float uCloudiness;
 uniform int   uHdrOutput;
 
+#ifdef GBUFFER_PASS
+layout(location = 0) out vec4 gAlbedoMetallic;
+layout(location = 1) out vec4 gNormalRoughness;
+layout(location = 2) out vec4 gEmissiveAO;
+layout(location = 3) out vec4 gVelocity;
+#include "Common/MotionVectors.glsl"
+#else
 out vec4 FragColor;
+#endif
 
 // Cube-sphere dir -> face index + UV (matches CubeSphereMath.SphereToCube).
 void sphereToCube(vec3 dir, out int face, out vec2 uv)
@@ -150,6 +163,19 @@ vec3 evalAtmosphere(vec3 worldPos, vec3 viewDir, vec3 radialDir)
     return color * clamp(uAtmoBlend, 0.0, 1.5);
 }
 
+#ifdef GBUFFER_PASS
+// Biome albedo is blended from sRGB-authored samples, which is already the RT0 encoding in both color spaces.
+// The additive atmosphere haze rides in the emissive target; sun, sky fill and lights come from DeferredLighting.
+void WritePlanetGBuffer(vec3 albedoSrgb, vec3 N, float roughness, float ao, vec3 V, vec3 radialDir)
+{
+    vec3 haze = LegacyGammaToLinear(evalAtmosphere(vWorldPos, V, radialDir));
+    gAlbedoMetallic  = vec4(clamp(albedoSrgb, 0.0, 1.0), 0.0);
+    gNormalRoughness = vec4(EncodeGBufferNormal(N), 1.0, roughness);
+    gEmissiveAO      = vec4(haze, PackAoReceiveShadows(ao, true));
+    gVelocity        = EncodeVelocity(ComputeCameraVelocity(vWorldPos));
+}
+#endif
+
 void addPointLightPbr(
     inout vec3 Lo, vec3 albedo, float metallic, float roughness, vec3 F0,
     vec3 N, vec3 V, vec3 worldPos, vec4 posRange, vec4 col)
@@ -159,10 +185,7 @@ void addPointLightPbr(
     float range = max(posRange.w, 0.001);
     if (dist >= range) return;
     vec3 Lp = toL / max(dist, 0.0001);
-    float t = dist / range;
-    // Match deferred local lights: smooth quadratic falloff to range.
-    float atten = clamp(1.0 - t * t, 0.0, 1.0);
-    atten *= atten;
+    float atten = LocalLightAttenuation(dist, range, uLocalLightFalloff);
     // rgb = chromaticity, a = Intensity
     vec3 radiance = col.rgb * max(col.a, 0.0) * atten;
     Lo += EvaluateCookTorrance(N, V, Lp, albedo, metallic, roughness, F0, radiance) * PI;
@@ -345,13 +368,7 @@ void main()
     vec3 snowColor = vec3(0.93, 0.95, 0.98);
     finalColor = mix(finalColor, snowColor, snowMask);
 
-    vec3 L = normalize(-uLightDir);
     vec3 V = normalize(uCamPos - vWorldPos);
-    float clouds = clamp(uCloudiness, 0.0, 1.0);
-    // Overcast / weather fog: lift the CSM floor and add fill so faceted crust
-    // self-shadow does not read as black angular blotches.
-    float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004 + clouds * 0.003, 0.04);
-    shadow = mix(shadow, max(shadow, 0.42), clouds * 0.85);
     float ao = mix(1.0, 0.35, clamp(-nDotRadial, 0.0, 1.0));
 
     // Dielectric crust: wet/puddles polish roughness; snow mid-rough.
@@ -359,6 +376,16 @@ void main()
     float roughness = mix(0.88, 0.28, wetSheen * 0.55 + puddle * 0.75);
     roughness = mix(roughness, 0.52, snowMask);
     roughness = clamp(roughness, 0.04, 1.0);
+
+#ifdef GBUFFER_PASS
+    WritePlanetGBuffer(finalColor, N, roughness, ao * mix(1.0, 0.75, interior), V, radialDir);
+#else
+    vec3 L = normalize(-uLightDir);
+    float clouds = clamp(uCloudiness, 0.0, 1.0);
+    // Overcast / weather fog: lift the CSM floor and add fill so faceted crust
+    // self-shadow does not read as black angular blotches.
+    float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004 + clouds * 0.003, 0.04);
+    shadow = mix(shadow, max(shadow, 0.42), clouds * 0.85);
     vec3 F0 = mix(vec3(0.04), finalColor, metallic);
 
     float sunScale = mix(1.0, 0.72, clouds) * mix(1.0, 0.75, interior);
@@ -391,7 +418,8 @@ void main()
     lit = mix(lit, max(lit, snowColor * 0.22), snowMask * 0.85);
     if (uHdrOutput == 0)
         lit = lit / (lit + vec3(1.0));
-    FragColor = vec4(lit, 1.0);
+    FragColor = vec4(LegacyGammaToLinear(lit), 1.0);
+#endif
 }
 
 #else
@@ -614,19 +642,23 @@ void main()
     vec3 snowColor = vec3(0.93, 0.95, 0.98);
     finalColor = mix(finalColor, snowColor, snowMask);
 
-    vec3 L = normalize(-uLightDir);
     vec3 V = normalize(uCamPos - vWorldPos);
-    float clouds = clamp(uCloudiness, 0.0, 1.0);
-    // Overcast / weather fog: lift the CSM floor and add fill so faceted crust
-    // self-shadow does not read as black angular blotches.
-    float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004 + clouds * 0.003, 0.04);
-    shadow = mix(shadow, max(shadow, 0.42), clouds * 0.85);
     float ao = mix(1.0, 0.35, clamp(-nDotRadial, 0.0, 1.0));
 
     float metallic = 0.0;
     float roughness = mix(0.88, 0.28, wetSheen * 0.55 + puddle * 0.75);
     roughness = mix(roughness, 0.52, snowMask);
     roughness = clamp(roughness, 0.04, 1.0);
+
+#ifdef GBUFFER_PASS
+    WritePlanetGBuffer(finalColor, N, roughness, ao * mix(1.0, 0.75, interior), V, radialDir);
+#else
+    vec3 L = normalize(-uLightDir);
+    float clouds = clamp(uCloudiness, 0.0, 1.0);
+    // Overcast / weather fog: lift the CSM floor and add fill so faceted crust
+    // self-shadow does not read as black angular blotches.
+    float shadow = SampleShadowCascaded(vWorldPos, N, uLightDir, 0.004 + clouds * 0.003, 0.04);
+    shadow = mix(shadow, max(shadow, 0.42), clouds * 0.85);
     vec3 F0 = mix(vec3(0.04), finalColor, metallic);
 
     float sunScale = mix(1.0, 0.72, clouds) * mix(1.0, 0.75, interior);
@@ -661,7 +693,8 @@ void main()
     if (uHdrOutput == 0)
         lit = lit / (lit + vec3(1.0));
 
-    FragColor = vec4(lit, 1.0);
+    FragColor = vec4(LegacyGammaToLinear(lit), 1.0);
+#endif
 }
 
 #endif

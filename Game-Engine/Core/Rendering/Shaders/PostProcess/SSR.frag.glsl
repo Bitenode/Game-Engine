@@ -16,8 +16,13 @@ uniform vec2  uScreenSize;
 uniform int   uMaxSteps;
 uniform float uRoughnessCutoff;
 uniform float uMaxRayLength;
+// 1 when gAlbedoMetallic holds sRGB-encoded albedo (Linear color space).
+uniform int   uAlbedoSrgb;
 
 out vec4 FragColor;
+
+#include "Common/ColorSpace.glsl"
+#include "Common/GBufferNormal.glsl"
 
 vec3 WorldPosFromDepth(float depth, vec2 uv)
 {
@@ -53,12 +58,9 @@ void main()
         return;
     }
 
-    vec3 albedo = albedoMetal.rgb;
+    vec3 albedo = uAlbedoSrgb != 0 ? SrgbToLinear(albedoMetal.rgb) : albedoMetal.rgb;
     float metallic = albedoMetal.a;
-    vec3 tnm = normalRough.rgb;
-    vec2 nxy = tnm.xy * 2.0 - 1.0;
-    float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
-    vec3 N = normalize(vec3(nxy, nz));
+    vec3 N = DecodeGBufferNormal(normalRough.xy);
 
     vec3 worldPos = WorldPosFromDepth(depth, vUV);
     vec3 V = normalize(uCamPos - worldPos);
@@ -75,6 +77,7 @@ void main()
 
     vec3 reflColor = litColor;
     float hitMask = 0.0;
+    vec2 hitUv = vUV;
 
     for (int i = 0; i < 128; i++)
     {
@@ -92,6 +95,7 @@ void main()
         if (vp.z > sv.z && vp.z < sv.z + 0.5)
         {
             reflColor = texture(uLitScene, suv).rgb;
+            hitUv = suv;
             hitMask = 1.0;
             vec2 edgeFade = smoothstep(vec2(0.0), vec2(0.08), suv) * smoothstep(vec2(1.0), vec2(0.92), suv);
             hitMask *= edgeFade.x * edgeFade.y;
@@ -105,10 +109,10 @@ void main()
     {
         vec2 px = 1.0 / uScreenSize;
         vec3 acc = reflColor;
-        acc += texture(uLitScene, vUV + vec2(px.x, 0.0) * blurW * 3.0).rgb;
-        acc += texture(uLitScene, vUV - vec2(px.x, 0.0) * blurW * 3.0).rgb;
-        acc += texture(uLitScene, vUV + vec2(0.0, px.y) * blurW * 3.0).rgb;
-        acc += texture(uLitScene, vUV - vec2(0.0, px.y) * blurW * 3.0).rgb;
+        acc += texture(uLitScene, hitUv + vec2(px.x, 0.0) * blurW * 3.0).rgb;
+        acc += texture(uLitScene, hitUv - vec2(px.x, 0.0) * blurW * 3.0).rgb;
+        acc += texture(uLitScene, hitUv + vec2(0.0, px.y) * blurW * 3.0).rgb;
+        acc += texture(uLitScene, hitUv - vec2(0.0, px.y) * blurW * 3.0).rgb;
         reflColor = acc * 0.2;
     }
 

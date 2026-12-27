@@ -10,10 +10,10 @@
     <RootNamespace>Game_Engine</RootNamespace>
     <AssemblyName>Engine.Player</AssemblyName>
     <OutputType>WinExe</OutputType>
-    <Version>1.0.0</Version>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.0</FileVersion>
-    <InformationalVersion>1.0.0</InformationalVersion>
+    <Version>1.0.1</Version>
+    <AssemblyVersion>1.0.1.0</AssemblyVersion>
+    <FileVersion>1.0.1.0</FileVersion>
+    <InformationalVersion>1.0.1</InformationalVersion>
     <Product>Game Engine</Product>
     <Copyright>Copyright (c) 2026 Bitenode</Copyright>
   </PropertyGroup>
@@ -34,7 +34,7 @@
     <GenerateAppxPackageOnBuild>false</GenerateAppxPackageOnBuild>
     <AppxPackageSigningEnabled>false</AppxPackageSigningEnabled>
     <GenerateAppInstallerFile>false</GenerateAppInstallerFile>
-    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>1.0.1</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <AppxBundle>Never</AppxBundle>
     <!-- NAudio path in AudioBackend (editor already defines WINDOWS). -->
@@ -44,6 +44,18 @@
   <ItemGroup Condition="'$(TargetFramework)'=='net9.0-windows10.0.19041.0'">
     <AppxManifest Include="Properties\Package.appxmanifest" />
     <Content Include="Assets\**\*" />
+  </ItemGroup>
+
+  <!-- Opt-in native player window prototype (GLFW window + own GL swap chain): Windows desktop only.
+       Enabled at runtime with the native-window switch or GAMEENGINE_NATIVE_WINDOW=1; see NativeHost/. -->
+  <PropertyGroup Condition="'$(TargetFramework)'=='net9.0-windows'">
+    <DefineConstants>$(DefineConstants);NATIVE_WINDOW_HOST</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TargetFramework)'=='net9.0-windows'">
+    <PackageReference Include="Silk.NET.GLFW" Version="2.23.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)'!='net9.0-windows'">
+    <Compile Remove="NativeHost\Windows\**" />
   </ItemGroup>
 
   <!-- Player-specific define so shared Core files can #if !PLAYER -->

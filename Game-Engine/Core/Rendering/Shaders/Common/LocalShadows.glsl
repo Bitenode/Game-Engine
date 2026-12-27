@@ -1,14 +1,22 @@
 #pragma once
 
-// Point/spot light shadows packed in a 4x4 depth atlas (LocalShadowAtlas.cs).
-// Spot lights own one tile; point lights own 6 consecutive tiles (+X -X +Y -Y +Z -Z).
+// Point/spot light shadows packed in one depth atlas (LocalShadowAtlas.cs). Every tile has its own
+// power-of-two rectangle (ShadowAtlasPacker.cs). Spot lights own one tile slot; point lights own
+// 6 consecutive slots (+X -X +Y -Y +Z -Z). Must match LocalShadowPlanner.MaxTilesFor().
+#if defined(TARGET_ES) || defined(TARGET_XBOX)
 #define MAX_LOCAL_SHADOW_TILES 16
-#define LOCAL_SHADOW_GRID 4
+#else
+#define MAX_LOCAL_SHADOW_TILES 32
+#endif
 
-uniform sampler2D uLocalShadowAtlas;
+#include "Common/LightingGlobals.glsl"
+
+// Depth-compare atlas (sampler2DShadow, see Common/Shadows.glsl).
+uniform sampler2DShadow uLocalShadowAtlas;
 uniform int  uLocalShadowTileCount;                          // 0 = no local shadows this frame
 uniform mat4 uLocalShadowVP[MAX_LOCAL_SHADOW_TILES];
 uniform vec4 uLocalShadowParams[MAX_LOCAL_SHADOW_TILES];     // x = bias (world units), y = strength, z = normal offset per unit distance, w = 1 for point lights
+uniform vec4 uLocalShadowRect[MAX_LOCAL_SHADOW_TILES];       // xy = origin uv, zw = size uv
 
 // Visibility (1 = lit) of worldPos from the light whose first atlas tile is 'slot'.
 float SampleLocalShadow(int slot, vec3 worldPos, vec3 geoN, vec3 lightPos)
@@ -44,22 +52,26 @@ float SampleLocalShadow(int slot, vec3 worldPos, vec3 geoN, vec3 lightPos)
     if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0)
         return 1.0;
 
-    float cell = 1.0 / float(LOCAL_SHADOW_GRID);
-    int row = tile / LOCAL_SHADOW_GRID;
-    int col = tile - row * LOCAL_SHADOW_GRID;
-    vec2 origin = vec2(float(col), float(row)) * cell;
-    vec2 texel = 1.0 / vec2(textureSize(uLocalShadowAtlas, 0));
+    vec4 rect = uLocalShadowRect[tile];
+    vec2 origin = rect.xy;
+    vec2 cell = rect.zw;
+    vec2 size = vec2(textureSize(uLocalShadowAtlas, 0));
+    vec2 texel = 1.0 / size;
     vec2 lo = origin + texel;
-    vec2 hi = origin + vec2(cell) - texel;
+    vec2 hi = max(lo, origin + cell - texel);
     vec2 uv = origin + proj.xy * cell;
 
+    // Hard (legacy): taps snapped to texel centers = nearest compare. PCF/Soft: bilinear compare taps,
+    // clamped one texel inside the tile so the 2x2 footprint never reads a neighbouring tile.
+    bool snap = uShadowFilterMode == 0;
     float lit = 0.0;
     for (int x = -1; x <= 1; ++x)
     {
         for (int y = -1; y <= 1; ++y)
         {
             vec2 suv = clamp(uv + vec2(float(x), float(y)) * texel, lo, hi);
-            lit += (proj.z > texture(uLocalShadowAtlas, suv).r) ? 0.0 : 1.0;
+            if (snap) suv = (floor(suv * size) + 0.5) * texel;
+            lit += texture(uLocalShadowAtlas, vec3(suv, proj.z));
         }
     }
     lit /= 9.0;

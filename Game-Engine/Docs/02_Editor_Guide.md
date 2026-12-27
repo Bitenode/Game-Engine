@@ -35,7 +35,7 @@ The editor window contains dockable panels distributed across five dock regions:
 - **Script editor: line numbers** — toggles the script editor gutter (persisted).
 - **Script editor: word wrap** — toggles fixed-column soft wrap in the script editor (horizontal scrollbar hidden; find-match highlights, squiggles, bracket highlights, and indent guides are not drawn while wrap is on). Persisted.
 - **Physics Layers…** — names layers 0–31 and edits the collision matrix (saved to `ProjectSettings/physics.layers.json`).
-- **Quality Settings…** — quality preset (Low / Medium / High / Ultra / Custom), shadows on/off, shadow resolution cap, max cascades, render scale (0.5–2.0), VSync and target frame rate. Saved to `ProjectSettings/rendering.json` (`"quality"`), applied in Game View and the player. See [04 — Quality Settings](04_Rendering_Pipeline.md#quality-settings).
+- **Quality Settings…** — quality preset (Low / Medium / High / Ultra / Custom), shadows, shadow cap/cascades/distance, render scale, VSync/frame cap, post-processing master switch, motion blur and sun shaft permissions, default effects for scenes without their own volume, a line saying which post effects run, TAA mode (Legacy vs motion vectors), AO method (SSAO/GTAO), SSR mode (legacy/Hi-Z), FSR upscaler, dynamic resolution, clustered lighting, decals-in-G-buffer, **Color space** (Linear or Gamma; new projects start Linear), per-platform tiers (Desktop/Android/Xbox). Saved to `ProjectSettings/rendering.json` (`"quality"`), applied in Game View and the player. See [04 — Rendering Pipeline](04_Rendering_Pipeline.md#quality-settings) and [Extended quality keys](04_Rendering_Pipeline.md#extended-quality-keys-renderingjson--quality).
 - **Audio Mixer…** — group volume/mute; **Save** writes `ProjectSettings/audio.mixer.json` (loaded on project open and player start).
 - **Bake NavMesh** — bakes walkable Terrain / MeshFilter / MeshCollider geometry (skips SpriteRenderer and Tilemap quads, objects carrying NavMeshAgent / NavMeshObstacle, and PlanetTerrain planet-wide), removes areas without ceiling clearance for the agent height and erodes the agent radius from edges (see [03 — NavMeshAgent](03_Components_Reference.md#navmeshagent)). Scene View draws the baked overlay. Play auto-bakes if no mesh exists yet.
 
@@ -217,7 +217,7 @@ Play-mode **PlanetTool** (Standard Assets): LMB dig / RMB build along the **Game
 
 ## Game View
 
-The Game View shows the game as it would appear to the player, rendered through the first enabled Camera component in the scene.
+The Game View shows the game as it would appear to the player, rendered through the first enabled Camera component in the scene. It stays dark until Play. While the scene is open and Play is stopped, Scene View loads the whole planet shell so you can inspect it there.
 
 During Play mode, Scene View remains live and renders the same runtime world from the editor camera (throttled preview, ~**0.45 s** between full renders while Game View is playing). **Planet chunk LOD split/merge is owned by Game View during Play** — Scene View does not drive quadtree updates while playing, which keeps chunk stitching stable when switching focus or taking screenshots.
 
@@ -466,7 +466,7 @@ Click **"+ Add Component"** to open a hierarchical popup menu. Components are or
 | **Audio** | AudioListener, AudioSource, ReverbZone |
 | **Dialogue** | DialogueRunner |
 | **Effects** | Decal, ParticleEmitter, PostProcessVolume |
-| **Environment** | Skybox, Terrain, TerrainStreamer, Tree, TreeLOD, VegetationPainter, Water |
+| **Environment** | Skybox, Terrain, TerrainStreamer, Tree, TreeLOD, VegetationPainter, Water, Asteroid, AsteroidField |
 | **Misc** | Any components without a category annotation |
 | **Navigation** | NavMeshAgent, NavMeshObstacle, OffMeshLink |
 | **Networking** | NetworkAnimator, NetworkIdentity, NetworkTransform, NetworkSyncVars — hosting uses static `Game_Engine.Core.Networking.NetworkManager` (or Standard Assets `ServerHostController` / `NetworkJoinFlow`). Helpers `NetworkGameplayRules`, `NetworkWorldDiagnostics`, `LanDiscovery`, `NetworkLagCompensation` live in the same namespace but are code-only (see [09 — Scene & Project](09_Scene_And_Project_Management.md#networking)). |
@@ -495,7 +495,10 @@ When a Terrain is selected, the Inspector shows specialized sections:
 4. **Tree Painting Settings** — density, scale range, rotation, and a tree asset list for switching between procedural and imported tree models
 
 ### Planet Terrain Inspector
-When a `PlanetTerrain` is selected, the Inspector includes **Planet brushes (Scene View)** above the usual component properties: tool toggles (**Dig**, **Build**, **Smooth**, **Flatten**) and **Radius** / **Strength** / **Falloff** sliders. Scene View uses those settings for sculpting (height + crust occupancy — see [Planet System](13_Planet_System.md#dig-edits-and-planetvox)). Play-mode digging via **PlanetTool** uses a separate routed path (pit / terrace / tunnel).
+When a `PlanetTerrain` is selected, the Inspector includes **Planet brushes (Scene View)** above the usual component properties: tool toggles (**Dig**, **Build**, **Smooth**, **Flatten**) and **Radius** / **Strength** / **Falloff** sliders. Scene View uses those settings for sculpting (height + crust occupancy — see [Planet System](13_Planet_System.md#dig-edits-and-planetvox)). Play-mode digging via **PlanetTool** uses a separate routed path (pit / terrace / tunnel). Default planet **Radius** is 1000; worlds can go to 10× that size (10000), with layout noise capped so continents and ranges stay planet-scale.
+
+### Asteroids
+Add **Asteroid** for one rock, or **AsteroidField** for a cluster. A new field starts with **Count** 48, **Min Radius** 0.35, and **Max Radius** 16, so the cluster mixes small rocks with a few large ones. Raise **Count** for a denser belt. Set **Base Texture**, then add entries to **Ores**. Each ore has an id, a texture, how many units it holds, and how much of the surface it covers. The editor paints those ore textures onto the base. Field rocks are spawned at runtime and are not saved with the scene. A field already in the scene keeps the Count and radius values it was saved with. After the rocks are showing, changing Count, radius, seed, texture, or ores waits 15 seconds from the last edit before the field rebuilds, so typing a value does not remesh on every digit. Game scripts mine a rock with `TryMine`, `TryMineWorld`, or `Mine` and read the ore id and amount from the result. See [03 — Asteroid](03_Components_Reference.md#planetlifestreaming--planetfloraspawner--planetscatterrenderer--planetfaunatablebehavior--planetveindeposit--asteroid--asteroidfield).
 
 ### Custom Inspectors
 Components can implement `ICustomInspector` to provide custom Avalonia UI in the Inspector panel, or use `[CustomInspector(typeof(TargetComponent))]` on a separate class.
@@ -931,7 +934,7 @@ The panel uses the same theme-aware toolbar and rounded `editor-panel` framing a
 - **File workflow** — save/load `.biomegraph` files. Shipped starter: `Standard Assets/BiomeGraph/PlanetBiomes.biomegraph` with layer textures under `Standard Assets/Planet Textures/` (paths like `Assets/Standard Assets/Planet Textures/...` after project install)
 - **Math, noise & utility nodes** — `Remap`, `Curve` (Power/Bias/Gain/EaseIn/EaseOut/S-Curve/Bell), `Clamp`, `Invert`, `Smoothstep`, `CellularNoise` (3D Voronoi/Worley F1/F2-F1/CellId), `HeightBand`, `SlopeCurvature`, and 4-input `GraphMerge` (Life/Scatter/Climate/Atmosphere/Height)
 - **Landforms & geology nodes** — `Continent`, `MountainRange` (feeds orographic rain shadow), `Canyon`, `Plateau`, `Terrace`, `Archipelago` (raises ocean islands/atolls), `SandDunes`, `Glacier`, `TectonicPlates`, `Crater`, `Volcano`, `Cliff`, `DomainWarp`, `Erosion`, `Cave`, `CaveBiome` (depth-banded subterranean cavern/tunnel modulation), and `SnowDrift` (baked wind drifts on the crust — not live snowfall; pair with `Season` + planet `PlanetWeatherController` for winter flakes and shader cover in Play)
-- **Water & hydrology nodes** — `WaterBody` (Ocean / Lake / Pond), `WaterPath`, legacy `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring` (highland channels, plunge pools, falls with mist where a highland stream turns steep), `Geyser` (geothermal basins, travertine rims, pulsing steam plumes), `LavaRiver` (glowing magma channels, charred banks, vegetation clearing), and `CoralReef` (shallow coastal shelves, tropical water tint, coral/fish boost)
+- **Water & hydrology nodes** — `WaterBody` (Ocean / Lake / Pond), `WaterPath`, legacy `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring` (highland channels and waterfall feeders run downhill; traces drop under gravity after the lip, keep longer tails, and do not start a second fall on an active path), `Geyser` (geothermal basins, travertine rims, pulsing steam plumes), `LavaRiver` (glowing magma channels that stay in the mesh, charred banks, vegetation clearing), and `CoralReef` (shallow coastal shelves, tropical water tint, coral/fish boost)
 - **Climate nodes** — `Temperature`, `Moisture`, `Climate`, `RainShadow`, `Season`, `LatitudeBand`, and `Ecotone` (per-pair biome edge noise and blend sharpness overrides)
 - **Life, POI & audio nodes** — `FloraLayer`, `ScatterLayer`, `FaunaLayer`, `UnderwaterLife`, `ResourceVein`, `LandmarkPOI` (deterministic prefab/FBX scatter with smoothed terrain pads), `Clearing` (opens forest glades while optionally preserving grass), and `AmbientSoundscape` (biome/day/night/underwater crossfading audio via `PlanetAmbientAudio`)
 - **Atmosphere, visual & physics nodes** — `Atmosphere`, `WeatherProfile`, `CloudLayer`, `PlanetaryRings` (tilted annular rings with planet shadow casting), `Aurora` (animated polar nightside curtain ribbons), and `PlanetPhysics` (surface gravity, air drag multiplier, and jump height scale per planet or zone)
@@ -966,8 +969,8 @@ The Profiler panel and Game View HUD display real-time performance metrics:
 | **Planet Chunks** | Active planet quadtree leaves with meshes (Game View HUD when playing) |
 | **Script costs** | Per-behavior Update ms when sampling is enabled (Game View HUD + Profiler) |
 | **GC / allocation** | Managed allocation rate (smoothed KB/frame, raw this-frame in parentheses), managed heap MB, and cumulative Gen0 / Gen1 / Gen2 collection counts |
-| **Pass breakdown** | `FrameProfile` ms per slice (Shadows, Scene, Planet ground/water/plants, PostFX, UI, Present, etc.) in the Profiler panel and on the Xbox host’s rolling `player.log` reports |
-| **GPU** | GPU time per pass (Shadow, Scene, Post, Particles, UI) from non-blocking `GL_TIME_ELAPSED` timer queries (a ring of 3 per pass, read only when available, so values lag 1–2 frames). Needs desktop GL 3.3+ or OpenGL ES with `GL_EXT_disjoint_timer_query` (often missing on ANGLE) — otherwise shows "unavailable". Recorded for Game View and the player while the profiler is enabled; off on Xbox UWP |
+| **Pass breakdown** | `FrameProfile` ms per slice (scripts, physics, Shadows, Scene, Planet ground/water/plants/streaming, PostFX, Particles, UI, **other** = editor/compositor wait) in the Profiler panel; while **Playing** with the profiler open, the same buckets are written every ~10 s to `%LOCALAPPDATA%\GameEngine\Logs\editor-*.log` as `[FrameProfile]` lines. Xbox host writes rolling `player.log` reports |
+| **GPU** | GPU time per pass (`Shadow`, `Scene`, `Lighting`, `PlanetGround`, `PlanetTrees`, `PlanetGrass`, `Overlays`, `Atmosphere`, `PlanetWater`, `Post`, `Particles`, `Present`, `Ui`) from non-blocking `GL_TIME_ELAPSED` timer queries (a ring of 3 per pass, read only when available, so values lag 1–2 frames). The HUD **Post** line is **Post + Present** (effects chain + final tone map/upscale). Needs desktop GL 3.3+ or OpenGL ES with `GL_EXT_disjoint_timer_query` (often missing on ANGLE) — otherwise shows "unavailable". Recorded for Game View and the player while the profiler is enabled (dynamic resolution can use timers when the profiler is off); off on Xbox UWP |
 | **GPU memory (est.)** | Estimated texture and mesh memory with counts (`GpuMemoryStats`, fed by every `GPUTexture` upload and `GPUMesh` buffer upload, released on dispose). Mipmapped textures count 4/3 of the base level; compressed textures use their real size. Raw GL buffers outside those wrappers (UI canvas, particles, auto-instancing) are not counted |
 
 Access the full Profiler panel via **Window > Profiler**.
@@ -985,7 +988,8 @@ The Build Settings window configures game packaging and platform targeting (Wind
 - **Compression** — affects `Assets.dll` zip packing on Android and Xbox GDK (`None` = store-only, fastest). Does not re-compress already-compressed image/audio/model types. Windows, macOS and Linux builds ship assets as loose files in `Data/Assets`, so the game starts without unpacking.
 - **Progress** — determinate percent and step text (scripts → assets → UWP or GDK MSBuild).
 - **Assets.dll** — packs **only assets referenced by the scenes in the build list** (material textures and model sidecars included), not the whole `Assets/` tree.
-- **Xbox (after first build)** — **Open in Visual Studio** opens the staged UWP `.sln`. Deploy with Target device **Remote Machine** (signed-in user on the console). FullTrust Avalonia MSIX is not used for Xbox.
+- **Xbox (after first build)** — **Open in Visual Studio** opens the staged UWP `.sln`. Deploy with Target device **Remote Machine** (signed-in user on the console). FullTrust Avalonia MSIX is not used for Xbox. **Package type** is **App** (default) or **Game**. Neither package declares `expandedResources`. A Game deploy still needs Dev Home **App type → Game**. The choice is saved in `ProjectSettings/build.json` as `xboxPackageKind`. Xbox UWP play uses the deferred path when GBuffer and DeferredLight link (forward is the fallback).
+- **Android textures** — with **Pre-import meshes and compress textures** on, **Android Textures** is Auto, ETC2, ASTC + ETC2, or Uncompressed. Auto cooks ETC2/EAC KTX2 sidecars and adds ASTC when `astcenc` is available.
 - **Xbox GDK** — requires Microsoft GDK + Partner Center **SCID** / **Title Id** / **Sandbox**. Stages `Engine.Player.Gdk` into `Builds/XboxGdk/`. Xbox Live API for scripts: `Game_Engine.Core.Xbox.XboxLive` (null service on the C# player; XSAPI only in the GDK host — never in `Assets.dll`).
 - **Build / Build & Run** — produces `Builds/<Platform>/` output; Xbox **Build & Run** opens the UWP `.sln` for Remote Machine deploy; Xbox GDK **Build & Run** launches the native host with `--scid=...`.
 
@@ -1122,7 +1126,7 @@ Custom bindings for registered commands live in `ProjectSettings/editor_shortcut
 |------|-------------|
 | **Input Remapping** | Open the Input Remapping window |
 | **Physics Layers…** | Edit layer names and the collision matrix (`ProjectSettings/physics.layers.json`) |
-| **Quality Settings…** | Preset, shadows, shadow resolution cap, max cascades, render scale, VSync, target frame rate (saved to `ProjectSettings/rendering.json`) |
+| **Quality Settings…** | Preset, shadows, MSAA (forward), render scale, dynamic resolution, TAA/SSR/AO modes, FSR, clustered lights, post toggle, Color space (Linear / Gamma), per-platform tier (`rendering.json`) |
 | **Audio Mixer…** | Edit mixer groups (`ProjectSettings/audio.mixer.json`) |
 | **Bake NavMesh** | Bake navigation data for the open scene |
 | **Clear Console on Play** | Toggle: clear the Console each time Play starts |
@@ -1132,7 +1136,7 @@ Custom bindings for registered commands live in `ProjectSettings/editor_shortcut
 | Item | Description |
 |------|-------------|
 | **Guide** (F1) | Open the Engine Guide window |
-| **About Engine 1.0 Orrery...** | Version information |
+| **About Engine 1.0.1 Orrery...** | Version information |
 
 ### Extension Menus
 Additional menus appear dynamically when editor extensions are compiled. Each `EditorExtension` class can add top-level menus with items, separators, sub-menus, toggles, and command invocations.

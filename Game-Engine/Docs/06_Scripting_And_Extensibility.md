@@ -401,6 +401,25 @@ var colliders = Physics.OverlapSphere(center, radius);
 Vector3 gravity = Physics.Gravity; // Default: (0, -9.81, 0)
 ```
 
+#### Asteroid mining
+```csharp
+using Game_Engine.Core.Component;
+using Game_Engine.Core.Physics;
+
+if (Physics.Raycast(origin, direction, out var hit, maxDistance)
+    && hit.GameObject?.GetComponent<Asteroid>() is Asteroid rock)
+{
+    AsteroidMineResult mined = rock.TryMineWorld(hit.Point, 1);
+    if (mined.MinedAnything)
+    {
+        // mined.OreId and mined.Amount are what the game receives.
+        // mined.Remaining is what is left of that ore.
+    }
+}
+```
+
+`TryMine(oreId, amount)` takes a named ore. `Mine(amount)` takes the ore with the most units left. Subscribe to `rock.Mined` to hear every successful removal.
+
 ---
 
 ## Compiling Scripts

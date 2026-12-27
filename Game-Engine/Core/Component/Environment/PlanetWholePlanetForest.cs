@@ -8,6 +8,7 @@ using Game_Engine.Core.Biome;
 using Game_Engine.Core.Planet;
 using Game_Engine.Core.Rendering;
 using Game_Engine.Core.Rendering.GPU;
+using Game_Engine.Core.Rendering.Temporal;
 using Silk.NET.OpenGL;
 using SN = System.Numerics;
 
@@ -327,15 +328,23 @@ public static class PlanetWholePlanetForest
             return;
         }
 
-        var packed = new float[MaxInstances * FloatsPerInstance];
-        int count = 0;
-
+        float radiusScale = MathF.Max(1f, config.Radius / 1000f);
+        int maxInstances = MaxInstances;
         int grid = CellsPerFace;
+        if (radiusScale > 1.5f)
+        {
+            float grow = MathF.Min(radiusScale, 3f);
+            grid = Math.Min(CellsPerFace * 3, (int)MathF.Round(CellsPerFace * grow));
+            maxInstances = Math.Min(MaxInstances * 2, (int)MathF.Round(MaxInstances * MathF.Min(radiusScale, 2f)));
+        }
+
+        var packed = new float[maxInstances * FloatsPerInstance];
+        int count = 0;
         float invGrid = 1f / grid;
         var faceStart = new int[6];
         var faceCount = new int[6];
 
-        for (int face = 0; face < 6 && count < MaxInstances; face++)
+        for (int face = 0; face < 6 && count < maxInstances; face++)
         {
             faceStart[face] = count;
             var hArr = heightFaces[face];
@@ -345,9 +354,9 @@ public static class PlanetWholePlanetForest
             if (hArr == null || dArr == null || s0Arr == null || s1Arr == null)
                 continue;
 
-            for (int gy = 0; gy < grid && count < MaxInstances; gy++)
+            for (int gy = 0; gy < grid && count < maxInstances; gy++)
             {
-                for (int gx = 0; gx < grid && count < MaxInstances; gx++)
+                for (int gx = 0; gx < grid && count < maxInstances; gx++)
                 {
                     uint seed = Hash32((uint)(face * 73856093 ^ gx * 19349663 ^ gy * 83492791) ^ 0x51F3A9C1u);
                     float jx = (seed & 0xFFFF) * (1f / 65536f);
@@ -469,7 +478,7 @@ public static class PlanetWholePlanetForest
             faceCount[face] = count - faceStart[face];
         }
 
-        if (count < MaxInstances)
+        if (count < maxInstances)
             Array.Resize(ref packed, count * FloatsPerInstance);
 
         lock (state.Lock)
@@ -585,7 +594,9 @@ public static class PlanetWholePlanetForest
         SN.Vector3 nearAnchorLocal,
         float crossfadeInnerLocal,
         float crossfadeOuterLocal,
-        bool hdrOutput)
+        bool hdrOutput,
+        ShaderProgram? velocityShader = null,
+        float prevWindTime = float.NaN)
     {
         if (terrain == null || !terrain.HasBakedStandSurface)
             return;
@@ -600,6 +611,7 @@ public static class PlanetWholePlanetForest
 
         if (!TryGetGpu(gl, cache, out var gpu) || gpu.Shader == null)
             return;
+        bool velocity = velocityShader != null;
 
         int instanceCount;
         Span<int> faceStart = stackalloc int[6];
@@ -667,7 +679,7 @@ public static class PlanetWholePlanetForest
         gl.CullFace(TriangleFace.Back);
         gl.Disable(EnableCap.Blend);
         gl.Enable(EnableCap.DepthTest);
-        gl.DepthMask(true);
+        gl.DepthMask(!velocity);
 
         float wetness = 0f, snow = 0f, rain = 0f, cloudiness = 0f, windMul = 1f, sunIntensity = 1f, atmoAmbient = 0.18f;
         if (veg != null)
@@ -697,9 +709,13 @@ public static class PlanetWholePlanetForest
             hasShadow: false, SN.Matrix4x4.Identity,
             windDir: windDir, windTime: WindSystem.Time);
 
-        var shader = gpu.Shader;
+        var shader = velocityShader ?? gpu.Shader;
         shader.Use();
         shader.SetMatrix4("uPlanetWorld", planetWorld);
+        if (velocity)
+            shader.SetFloat("uPrevWindTime", float.IsNaN(prevWindTime)
+                ? (MotionVectorStore.Active?.PreviousWindTime ?? WindSystem.Time)
+                : prevWindTime);
         shader.SetVector3("uNearAnchorLocal", nearAnchorLocal);
         shader.SetVector2("uCrossfadeRange", crossfadeInnerLocal, crossfadeOuterLocal);
         shader.SetFloat("uSunIntensity", Math.Clamp(sunIntensity, 0.02f, 2f));
@@ -793,6 +809,7 @@ public static class PlanetWholePlanetForest
 #if !XBOX_UWP
             gl.BindVertexArray(0);
 #endif
+            if (velocity) gl.DepthMask(true);
             if (!prevCull) gl.Disable(EnableCap.CullFace);
             if (prevBlend) gl.Enable(EnableCap.Blend);
             gl.UseProgram(0);

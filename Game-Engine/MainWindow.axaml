@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Game_Engine.MainWindow"
-        Title="Engine 1.0 Orrery" Width="1400" Height="900">
+        Title="Engine 1.0.1 Orrery" Width="1400" Height="900">
 	<Window.Styles>
 		<!-- Top Menu Bar: top-level MenuItems -->
 		<Style Selector="Menu#MainMenu">
@@ -167,7 +167,7 @@
 									  StrokeJoin="Round"/>
 							</Canvas>
 						</Viewbox>
-						<TextBlock Text="Engine 1.0 Orrery"
+						<TextBlock Text="Engine 1.0.1 Orrery"
 								   FontSize="12.5"
 								   FontWeight="SemiBold"
 								   Foreground="{DynamicResource SystemControlForegroundBaseHighBrush}"
@@ -324,7 +324,7 @@
 
 					<MenuItem Header="_Help" x:Name="MI_HelpRoot">
 						<MenuItem Header="_Guide" x:Name="MI_Guide" InputGesture="F1"/>
-						<MenuItem Header="_About Engine 1.0 Orrery..." x:Name="MI_About"/>
+						<MenuItem Header="_About Engine 1.0.1 Orrery..." x:Name="MI_About"/>
 					</MenuItem>
 				</Menu>
 

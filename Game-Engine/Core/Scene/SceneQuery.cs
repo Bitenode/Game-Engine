@@ -31,7 +31,7 @@ public static class SceneQuery
     {
         foreach (var root in SceneService.Root)
             foreach (var go in Traverse(root))
-                foreach (var b in go.Behaviors)
+                foreach (var b in go.Behaviors.Each())
                     if (b.IsActiveAndEnabled && b is T t) yield return t;
     }
 

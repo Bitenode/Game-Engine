@@ -99,7 +99,7 @@ namespace Game_Engine.Core.Rendering.UI
             _gl.EnableVertexAttribArray(2);
             unsafe { _gl.VertexAttribPointer(2, 4, VertexAttribPointerType.Float, false, stride, (void*)(4 * sizeof(float))); }
 
-            _gl.BindVertexArray(0);
+            GlVertexArray.Unbind(_gl);
 
             // 1x1 white texture for solid-color quads
             _whiteTexture = _gl.GenTexture();
@@ -262,7 +262,7 @@ namespace Game_Engine.Core.Rendering.UI
             if (!go.Enabled) return;
 
             UIScrollView? scroll = null;
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is UIScrollView sv && sv.Enabled)
                     scroll = sv;
@@ -272,7 +272,7 @@ namespace Game_Engine.Core.Rendering.UI
             if (scroll != null)
             {
                 RectTransform? srt = null;
-                foreach (var b in go.Behaviors)
+                foreach (var b in go.Behaviors.Each())
                     if (b is RectTransform found) { srt = found; break; }
                 if (srt != null)
                 {
@@ -285,7 +285,7 @@ namespace Game_Engine.Core.Rendering.UI
             }
 
             // Collect UI element from this object
-            foreach (var b in go.Behaviors)
+            foreach (var b in go.Behaviors.Each())
             {
                 if (b is UIElement element && element.Enabled)
                 {
@@ -294,7 +294,7 @@ namespace Game_Engine.Core.Rendering.UI
             }
 
             // Recurse into children
-            foreach (var child in go.Children)
+            foreach (var child in go.Children.Each())
             {
                 GatherElements(child, in canvasRect, cache);
             }
@@ -510,7 +510,7 @@ namespace Game_Engine.Core.Rendering.UI
                 }
             }
 
-            _gl.BindVertexArray(0);
+            GlVertexArray.Unbind(_gl);
         }
 
         static bool ClipQuad(ref UIQuad quad, in RectTransform.Rect clip)

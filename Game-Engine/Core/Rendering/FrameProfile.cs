@@ -164,6 +164,7 @@ public static class FrameProfile
             machine.Append($"; CPU {(cpu - s_windowCpu).TotalSeconds / seconds:F1} of {Environment.ProcessorCount} cores busy");
         machine.Append($"; thread pool {ThreadPool.ThreadCount} threads, {ThreadPool.PendingWorkItemCount} queued");
         lines.Add(machine.ToString());
+        lines.Add(DescribeProcessor());
 
         int planets = 0, drawn = 0, building = 0, waiting = 0, baked = 0;
         foreach (var planet in PlanetTerrain.ActivePlanets)
@@ -214,6 +215,49 @@ public static class FrameProfile
             sb.Append(s_names[order[i]]).Append(' ').Append((ticks[order[i]] * scale).ToString("F1"));
         }
         return sb.ToString();
+    }
+
+    static double s_bestLoopMs = double.MaxValue;
+
+    /// <summary>
+    /// Time a fixed piece of arithmetic that touches no memory. When every part of the frame gets slower
+    /// together, this tells a processor running at a lower clock from an engine doing more work.
+    /// </summary>
+    static string DescribeProcessor()
+    {
+        double ms = double.MaxValue;
+        // The best of three: a run interrupted by another thread says nothing about the clock.
+        for (int run = 0; run < 3; run++)
+            ms = Math.Min(ms, TimeReferenceLoop());
+        s_bestLoopMs = Math.Min(s_bestLoopMs, ms);
+        return $"processor: reference loop {ms:F2} ms, best this session {s_bestLoopMs:F2} ms ({s_bestLoopMs / ms * 100:F0}% speed); {ProcessThreads()} threads in the process";
+    }
+
+    static uint s_loopSink;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining | System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+    static double TimeReferenceLoop()
+    {
+        long start = Stopwatch.GetTimestamp();
+        uint x = 2463534242;
+        for (int i = 0; i < 200_000; i++)
+        {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+        }
+        s_loopSink = x;
+        return (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+    }
+
+    static int ProcessThreads()
+    {
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            return process.Threads.Count;
+        }
+        catch { return 0; }
     }
 
     static TimeSpan ProcessCpu()

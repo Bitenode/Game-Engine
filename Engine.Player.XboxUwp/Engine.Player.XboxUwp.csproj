@@ -6,11 +6,16 @@
     <!-- Overridden when Build Settings stages this project away from the repo. -->
     <GameEngineCoreDir Condition="'$(GameEngineCoreDir)'==''">$(MSBuildThisFileDirectory)..\Game-Engine\Core\</GameEngineCoreDir>
     <GameEngineStdUiDir Condition="'$(GameEngineStdUiDir)'==''">$(MSBuildThisFileDirectory)..\Game-Engine\Standard Assets\Code Examples\UI\</GameEngineStdUiDir>
+    <ProjectGuid>{B2C3D4E5-F6A7-8901-BCDE-F12345678901}</ProjectGuid>
     <RootNamespace>Engine.Player.XboxUwp</RootNamespace>
     <AssemblyName>Engine.Player.XboxUwp</AssemblyName>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
+    <Version>1.0.1</Version>
+    <AssemblyVersion>1.0.1.0</AssemblyVersion>
+    <FileVersion>1.0.1.0</FileVersion>
+    <InformationalVersion>1.0.1</InformationalVersion>
     <UseUwp>true</UseUwp>
     <Platforms>x64</Platforms>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>

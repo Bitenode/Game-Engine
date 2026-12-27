@@ -22,24 +22,42 @@ uniform vec2  uWaveDir2;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec2 vUV;
+#ifdef MOTION_VECTORS
+uniform float uPrevTime;
+out vec3 vPrevWorldPos;
+#endif
+
+vec3 gerstnerDisplace(vec3 rest, float time, out float c1, out float c2)
+{
+    vec2 d1 = normalize(uWaveDir1);
+    float dot1 = d1.x * rest.x + d1.y * rest.z;
+    float phase1 = dot1 * uWaveFreq1 + time;
+    c1 = cos(phase1);
+    vec3 d = vec3(uWaveSteep1 * uWaveAmp1 * d1.x * c1, uWaveAmp1 * sin(phase1), uWaveSteep1 * uWaveAmp1 * d1.y * c1);
+
+    vec2 d2 = normalize(uWaveDir2);
+    float dot2 = d2.x * rest.x + d2.y * rest.z;
+    float phase2 = dot2 * uWaveFreq2 + time * 0.7;
+    c2 = cos(phase2);
+    d.y += uWaveAmp2 * sin(phase2);
+    return d;
+}
 
 void main()
 {
     vec4 worldPos = uModel * vec4(aPosition, 1.0);
+    vec3 rest = worldPos.xyz;
+    float c1, c2;
+    worldPos.xyz += gerstnerDisplace(rest, uTime, c1, c2);
+#ifdef MOTION_VECTORS
+    float pc1, pc2;
+    vPrevWorldPos = rest + gerstnerDisplace(rest, uPrevTime, pc1, pc2);
+#endif
 
-    // Gerstner wave 1
     vec2 d1 = normalize(uWaveDir1);
-    float dot1 = d1.x * worldPos.x + d1.y * worldPos.z;
-    float phase1 = dot1 * uWaveFreq1 + uTime;
-    worldPos.y += uWaveAmp1 * sin(phase1);
-    worldPos.x += uWaveSteep1 * uWaveAmp1 * d1.x * cos(phase1);
-    worldPos.z += uWaveSteep1 * uWaveAmp1 * d1.y * cos(phase1);
-
-    // Gerstner wave 2
     vec2 d2 = normalize(uWaveDir2);
-    float dot2 = d2.x * worldPos.x + d2.y * worldPos.z;
-    float phase2 = dot2 * uWaveFreq2 + uTime * 0.7;
-    worldPos.y += uWaveAmp2 * sin(phase2);
+    float phase1 = (d1.x * rest.x + d1.y * rest.z) * uWaveFreq1 + uTime;
+    float phase2 = (d2.x * rest.x + d2.y * rest.z) * uWaveFreq2 + uTime * 0.7;
 
     // Compute normal from wave derivatives
     float nx = -(uWaveAmp1 * uWaveFreq1 * d1.x * cos(phase1) + uWaveAmp2 * uWaveFreq2 * d2.x * cos(phase2));

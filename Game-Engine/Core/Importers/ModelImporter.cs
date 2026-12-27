@@ -18,6 +18,7 @@ namespace Game_Engine.Core.Importers
             PostProcessSteps.Triangulate
             | PostProcessSteps.JoinIdenticalVertices
             | PostProcessSteps.GenerateSmoothNormals
+            | PostProcessSteps.CalculateTangentSpace
             | PostProcessSteps.ImproveCacheLocality
             | PostProcessSteps.RemoveRedundantMaterials
             | PostProcessSteps.LimitBoneWeights;
@@ -1079,6 +1080,7 @@ namespace Game_Engine.Core.Importers
             var indices = mesh.BoneIndices!;
             var weights = mesh.BoneWeights!;
             var normals = mesh.Normals;
+            var tangents = mesh.Tangents;
             int vc = verts.Length;
             for (int vi = 0; vi < vc; vi++)
             {
@@ -1105,6 +1107,8 @@ namespace Game_Engine.Core.Importers
                 float len = n.Length();
                 if (len > 1e-8f)
                     normals[vi] = n / len;
+                if (tangents != null && vi < tangents.Length)
+                    tangents[vi] = MeshTangents.Transform(tangents[vi], palette[bone], MeshTangents.Determinant3x3(palette[bone]) < 0f);
             }
         }
 
@@ -1123,6 +1127,9 @@ namespace Game_Engine.Core.Importers
             var verts = mesh.Vertices;
             for (int vi = 0; vi < verts.Length; vi++)
                 verts[vi] = SN.Vector3.Transform(verts[vi], nodeGlobal);
+            var tangents = mesh.Tangents;
+            if (tangents != null)
+                MeshTangents.Transform(tangents, nodeGlobal);
             if (mesh.Normals == null) return;
             var normalMat = nodeGlobal;
             if (SN.Matrix4x4.Invert(normalMat, out var inv))
@@ -1196,6 +1203,9 @@ namespace Game_Engine.Core.Importers
                     mesh.UVs[i] = new SN.Vector2(t.X, t.Y);
                 }
             }
+            if (mesh.Normals != null && mesh.UVs != null)
+                mesh.Tangents = ConvertTangents(m, mesh);
+
             // UV1 -> UV2 (for wind weight/phase)
             if (m.HasTextureCoords(1))
             {
@@ -1258,6 +1268,47 @@ namespace Game_Engine.Core.Importers
             }
 
             return (mesh, hadNormals);
+        }
+
+        /// <summary>
+        /// Assimp tangent/bitangent pairs (CalculateTangentSpace) as engine tangents with a bitangent sign.
+        /// Vertices Assimp left without a usable basis take the generated tangent; null when Assimp had none.
+        /// </summary>
+        /// <remarks>
+        /// Assimp's CalculateTangentSpace emits bitangents along -V while file-provided bases (glTF) are +V,
+        /// so the bitangent sign is reconciled per mesh against the UV layout.
+        /// </remarks>
+        internal static SN.Vector4[]? ConvertTangents(Assimp.Mesh m, Mesh mesh)
+        {
+            int vc = mesh.Vertices.Length;
+            var normals = mesh.Normals;
+            if (!m.HasTangentBasis || normals == null || normals.Length != vc
+                || m.Tangents.Count != vc || m.BiTangents.Count != vc)
+                return null;
+
+            var result = new SN.Vector4[vc];
+            var generated = MeshTangents.Generate(mesh.Vertices, normals, mesh.UVs, mesh.TriIndices);
+            var fromAssimp = new bool[vc];
+            int signAgreement = 0;
+            for (int i = 0; i < vc; i++)
+            {
+                var t = m.Tangents[i];
+                var b = m.BiTangents[i];
+                if (MeshTangents.TryFromTangentBitangent(normals[i], new SN.Vector3(t.X, t.Y, t.Z), new SN.Vector3(b.X, b.Y, b.Z), out var tan))
+                {
+                    result[i] = tan;
+                    fromAssimp[i] = true;
+                    signAgreement += tan.W == generated[i].W ? 1 : -1;
+                    continue;
+                }
+                result[i] = generated[i];
+            }
+            if (signAgreement < 0)
+            {
+                for (int i = 0; i < vc; i++)
+                    if (fromAssimp[i]) result[i].W = -result[i].W;
+            }
+            return result;
         }
 
         static void ApplyTransform(Matrix4x4 ai, Component.Transform t)

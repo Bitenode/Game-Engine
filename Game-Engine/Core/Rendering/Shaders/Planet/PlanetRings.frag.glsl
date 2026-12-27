@@ -4,6 +4,7 @@ in vec3 vWorldPos;
 in vec2 vRingLocalXZ;
 
 #include "Common/FrameGlobals.glsl"
+#include "Common/ColorSpace.glsl"
 
 uniform vec3 uPlanetCenter;
 uniform float uPlanetRadius;
@@ -74,5 +75,7 @@ void main()
     if (alpha < 0.005)
         discard;
 
+    // Gamma-space shading: decode so Linear color space matches the Gamma look.
+    if (uLinearColorSpace) col = SrgbToLinearHdr(col);
     FragColor = vec4(col, alpha);
 }

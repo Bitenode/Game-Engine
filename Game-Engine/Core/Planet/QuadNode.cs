@@ -152,9 +152,11 @@ public sealed class QuadNode
         return SN.Vector3.Distance(a, b);
     }
 
-    public bool ShouldSplit(SN.Vector3 cameraPos, float worldRadius, float splitMultiplier, int maxDepth)
+    public bool ShouldSplit(SN.Vector3 cameraPos, float worldRadius, float splitMultiplier, int maxDepth, int minDepth = 0)
     {
         if (LodLevel >= maxDepth) return false;
+        // Editor full-planet cover: distance must not leave the far side as the coarse root shell.
+        if (minDepth > 0 && LodLevel < minDepth) return true;
         float size = WorldSize(worldRadius);
         float dist = CameraPriorityDistance(cameraPos, worldRadius);
         float threshold = size * splitMultiplier;
@@ -165,9 +167,14 @@ public sealed class QuadNode
         return dist < threshold;
     }
 
-    public bool ShouldPrefetch(SN.Vector3 cameraPos, float worldRadius, float prefetchMultiplier, int maxDepth)
+    /// <summary>Camera distance in patch sizes: 0 under the camera, larger for patches that need detail less.</summary>
+    public float SplitUrgency(SN.Vector3 cameraPos, float worldRadius)
+        => CameraPriorityDistance(cameraPos, worldRadius) / MathF.Max(1e-3f, WorldSize(worldRadius));
+
+    public bool ShouldPrefetch(SN.Vector3 cameraPos, float worldRadius, float prefetchMultiplier, int maxDepth, int minDepth = 0)
     {
         if (LodLevel >= maxDepth) return false;
+        if (minDepth > 0 && LodLevel < minDepth) return true;
         // Finished leaf: no speculative child builds. FaceQuadtree still ensures
         // children when ShouldSplit actually trips.
         if (GeneratedMesh != null && !NeedsMeshRebuild && !IsGenerating)
@@ -175,8 +182,10 @@ public sealed class QuadNode
         return ShouldSplit(cameraPos, worldRadius, prefetchMultiplier, maxDepth);
     }
 
-    public bool ShouldMerge(SN.Vector3 cameraPos, float worldRadius, float mergeMultiplier)
+    public bool ShouldMerge(SN.Vector3 cameraPos, float worldRadius, float mergeMultiplier, int minDepth = 0)
     {
+        // This node is the parent. Children at or below the editor minimum stay split.
+        if (minDepth > 0 && LodLevel < minDepth) return false;
         float size = WorldSize(worldRadius);
         float dist = CameraPriorityDistance(cameraPos, worldRadius);
         return dist > size * mergeMultiplier;
@@ -195,7 +204,8 @@ public sealed class QuadNode
             return worldRadius * 0.5f;
 
         float camR = MathF.Sqrt(camLenSq);
-        bool nearCrust = camR < worldRadius * 1.12f;
+        float shellR = worldRadius + PlanetConfig.SurfaceShellMeters(worldRadius);
+        bool nearCrust = camR < shellR;
         if (!nearCrust)
             return MathF.Sqrt(MinSampleDistanceSq(cameraPos, worldRadius));
 
@@ -206,7 +216,7 @@ public sealed class QuadNode
         // the finest chunks formed beside the player instead of under them.
         var (face, u, v) = CameraFaceUv(dir);
         float innerR = worldRadius * 0.08f;
-        float outerR = worldRadius * 1.06f;
+        float outerR = shellR;
         float sampleR = Math.Clamp(camR, innerR, outerR);
 
         if (face == Face)

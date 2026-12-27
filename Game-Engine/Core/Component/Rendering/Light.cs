@@ -6,6 +6,30 @@ namespace Game_Engine.Core.Component
 {
     public enum LightType { Directional, Point, Spot }
 
+    /// <summary>Distance falloff of point/spot lights.</summary>
+    public enum LightFalloff
+    {
+        /// <summary>Inverse-square in Linear projects (or with physical units), the legacy window in Gamma.</summary>
+        Auto,
+        /// <summary>Smooth (1 - (d/range)²)² window, full brightness at the light.</summary>
+        Legacy,
+        /// <summary>Physical 1/d² falloff, windowed to reach zero at the range.</summary>
+        InverseSquare,
+    }
+
+    /// <summary>Directional shadow filtering.</summary>
+    public enum ShadowFilterMode
+    {
+        /// <summary>Hard (legacy 3×3 compare) in Gamma projects, PCF in Linear.</summary>
+        Auto,
+        /// <summary>Legacy 3×3 nearest-texel compare.</summary>
+        Hard,
+        /// <summary>Hardware bilinear PCF, 3×3 taps (smooth 4×4-texel kernel).</summary>
+        PCF,
+        /// <summary>Rotated Vogel-disk PCF with <see cref="Light.ShadowSoftness"/> radius (fewer taps on GLES/Xbox).</summary>
+        Soft,
+    }
+
     [ComponentCategory("Rendering")]
     public sealed class Light : Behavior
     {
@@ -45,6 +69,34 @@ namespace Game_Engine.Core.Component
         [Persist] public int ShadowResolution { get; set; } = 2048;
         /// <summary>Split distribution: 0 = uniform, 1 = logarithmic. 0.75 is a good default.</summary>
         [Persist] public float CascadeSplitLambda { get; set; } = 0.75f;
+
+        /// <summary>Main directional light shadow filter (also used for point/spot atlas shadows). Auto keeps the legacy look in Gamma projects.</summary>
+        [Persist] public ShadowFilterMode ShadowFilter { get; set; } = ShadowFilterMode.Auto;
+
+        /// <summary>Soft shadow radius in shadow-map texels of the first cascade (Soft filter only, 0.5–8).</summary>
+        [Persist, Range(0.5f, 8f)] public float ShadowSoftness { get; set; } = 2f;
+
+        /// <summary>Screen-space contact shadows for the main directional light (deferred path, desktop GL only).</summary>
+        [Persist] public bool ContactShadows { get; set; }
+
+        /// <summary>Contact shadow ray length in world units.</summary>
+        [Persist, Range(0.01f, 2f)] public float ContactShadowLength { get; set; } = 0.35f;
+
+        // ── Physical light model ──
+        /// <summary>Point/spot distance falloff. Auto = inverse-square in Linear projects, legacy window in Gamma.</summary>
+        [Persist] public LightFalloff Falloff { get; set; } = LightFalloff.Auto;
+
+        /// <summary>
+        /// Interpret <see cref="Intensity"/> in physical units: lux for directional lights, lumens for point/spot lights.
+        /// Pair with exposure (EV100) on the post-process volume.
+        /// </summary>
+        [Persist] public bool PhysicalUnits { get; set; }
+
+        /// <summary>Filter <see cref="Color"/> by a black-body color temperature.</summary>
+        [Persist] public bool UseColorTemperature { get; set; }
+
+        /// <summary>Black-body temperature in Kelvin (1000–20000; 6500 ≈ daylight white).</summary>
+        [Persist, Range(1000f, 20000f)] public float ColorTemperature { get; set; } = 6500f;
 
         // ── Multi-light registry ──
         private static readonly List<Light> _allLights = new(16);
@@ -101,5 +153,18 @@ namespace Game_Engine.Core.Component
         /// <summary>Get light color as a normalized RGB vector.</summary>
         public System.Numerics.Vector3 GetColorRGB()
             => new(Color.R / 255f * Intensity, Color.G / 255f * Intensity, Color.B / 255f * Intensity);
+
+        /// <summary>
+        /// Authored-space (sRGB 0..1) color with the color temperature filter applied. Pass through
+        /// <c>ProjectQualitySettings.ColorToShader</c> like <see cref="Color"/>.
+        /// </summary>
+        public System.Numerics.Vector3 GetFilteredColor01()
+            => Game_Engine.Core.Rendering.LightModel.FilteredColor(new(Color.R / 255f, Color.G / 255f, Color.B / 255f), UseColorTemperature, ColorTemperature);
+
+        /// <summary><see cref="Intensity"/> converted for the shaders' radiance term (see <c>LightModel.ShaderIntensity</c>).</summary>
+        public float GetShaderIntensity() => Game_Engine.Core.Rendering.LightModel.ShaderIntensity(Type, Intensity, PhysicalUnits);
+
+        /// <summary>Shader falloff mode for this light in the active color space.</summary>
+        public int GetFalloffMode(bool linear) => Game_Engine.Core.Rendering.LightModel.ResolveFalloff(Falloff, PhysicalUnits, linear);
     }
 }

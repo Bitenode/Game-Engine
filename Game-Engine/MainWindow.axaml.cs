@@ -1808,7 +1808,7 @@ public partial class MainWindow : Window
 
     private async void OnMenuSaveScene_Click(object? sender, RoutedEventArgs e)
     {
-        await SaveSceneAsync(forceSaveAsDialog: true);
+        await SaveSceneAsync(forceSaveAsDialog: false);
     }
 
     

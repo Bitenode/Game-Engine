@@ -4,6 +4,7 @@ in vec3 vWorldPos;
 in vec3 vWorldNormal;
 
 #include "Common/FrameGlobals.glsl"
+#include "Common/ColorSpace.glsl"
 
 uniform vec3 uPlanetCenter;
 uniform float uPlanetRadius;
@@ -38,35 +39,15 @@ const int MAX_CLOUD_STEPS = 8;
 const int MAX_CLOUD_STEPS = 16;
 #endif
 
-float hash31(vec3 p)
-{
-    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return fract((p.x + p.y) * p.z);
-}
+// 64-cell tiling lattice of random values (CloudNoiseTexture).
+uniform sampler3D uCloudNoiseTex;
 
-float noise3(vec3 p)
+float cloudNoise3(vec3 p)
 {
     vec3 i = floor(p);
     vec3 f = fract(p);
     vec3 u = f * f * (3.0 - 2.0 * f);
-
-    float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
-    float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
-    float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
-    float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
-    float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
-    float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
-    float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
-    float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
-
-    float nx00 = mix(n000, n100, u.x);
-    float nx10 = mix(n010, n110, u.x);
-    float nx01 = mix(n001, n101, u.x);
-    float nx11 = mix(n011, n111, u.x);
-    float nxy0 = mix(nx00, nx10, u.y);
-    float nxy1 = mix(nx01, nx11, u.y);
-    return mix(nxy0, nxy1, u.z);
+    return textureLod(uCloudNoiseTex, (i + u + 0.5) * (1.0 / 64.0), 0.0).r;
 }
 
 float fbm3(vec3 p)
@@ -75,7 +56,7 @@ float fbm3(vec3 p)
     float amp = 0.52;
     for (int i = 0; i < 3; i++)
     {
-        value += noise3(p) * amp;
+        value += cloudNoise3(p) * amp;
         p = p * 2.03 + vec3(17.1, 11.3, 7.7);
         amp *= 0.5;
     }
@@ -84,9 +65,9 @@ float fbm3(vec3 p)
 
 float fbm2(vec3 p)
 {
-    float value = noise3(p) * 0.65;
+    float value = cloudNoise3(p) * 0.65;
     p = p * 2.11 + vec3(5.3, 13.7, 9.1);
-    value += noise3(p) * 0.35;
+    value += cloudNoise3(p) * 0.35;
     return value;
 }
 
@@ -151,7 +132,7 @@ float sampleCloudDensity(vec3 p, float rBase, float thickness, float cw, float s
     // Single-octave detail erosion only inside occupied cloud volume.
     float scale = max(uCloudScale, 0.25);
     float detailFreq = scale * max(uCloudDetail, 0.5) * 1.45;
-    float detailN = noise3(rotDir * detailFreq + vec3(0.0, h * 1.10, 0.0) + detailWind);
+    float detailN = cloudNoise3(rotDir * detailFreq + vec3(0.0, h * 1.10, 0.0) + detailWind);
 
     float erosion = (1.0 - detailN) * 0.40 * (1.0 - cov * 0.55);
     float density = clamp(cov - erosion, 0.0, 1.0);
@@ -335,5 +316,7 @@ void main()
     finalColor *= step(finalColor, finalColor);
     alpha *= step(alpha, alpha);
 
+    // Gamma-space shading: decode so Linear color space matches the Gamma look.
+    if (uLinearColorSpace) finalColor = SrgbToLinearHdr(finalColor);
     FragColor = vec4(finalColor, clamp(alpha, 0.0, 0.96));
 }

@@ -8,6 +8,9 @@ layout(location = 6) in vec4 aInstUpYaw;
 
 uniform mat4 uMVP;
 uniform int  uInstanced;
+// Directional shadow pancaking (GLES has no GL_DEPTH_CLAMP): casters behind the light's near plane
+// are flattened onto it instead of being clipped.
+uniform int  uShadowPancake;
 
 void main()
 {
@@ -35,4 +38,6 @@ void main()
             + zAxis * (pos.z * instScale);
     }
     gl_Position = uMVP * vec4(pos, 1.0);
+    if (uShadowPancake != 0)
+        gl_Position.z = max(gl_Position.z, -gl_Position.w);
 }

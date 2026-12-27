@@ -426,7 +426,7 @@ namespace Game_Engine.Core.Rendering.UI
             var go = hit.gameObject;
             while (go != null)
             {
-                foreach (var b in go.Behaviors)
+                foreach (var b in go.Behaviors.Each())
                     if (b is UIElement e && e.Focusable && e.IsActiveAndEnabled)
                         return e;
                 go = go.Parent;
@@ -478,7 +478,7 @@ namespace Game_Engine.Core.Rendering.UI
             var go = hit.gameObject;
             while (go != null)
             {
-                foreach (var b in go.Behaviors)
+                foreach (var b in go.Behaviors.Each())
                 {
                     if (b is UIInputField field && field.IsActiveAndEnabled)
                         return field;
