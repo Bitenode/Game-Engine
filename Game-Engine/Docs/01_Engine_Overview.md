@@ -2,7 +2,7 @@
 
 ## What Is It?
 
-A full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalonia 12** for the cross-platform UI framework, and **Silk.NET OpenGL** for GPU-accelerated rendering. The architecture follows a component-based design similar to Unity, with a scene graph, inspector, hierarchy panel, play mode, runtime scripting, physics (**triggers**, **`TriggerVolume`** presets, tag/layer filtering), audio, animation, post-processing, and an extensible plugin system. The editor can offload heavy CPU work via **`EditorJobs`** / **`EditorJobScheduler`** (see [Scripting and Extensibility](06_Scripting_And_Extensibility.md)).
+**Engine 1.0.1 Orrery** is a full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalonia 12** for the cross-platform UI framework, and **Silk.NET OpenGL** for GPU-accelerated rendering. The architecture follows a component-based design similar to Unity, with a scene graph, inspector, hierarchy panel, play mode, runtime scripting, physics (**triggers**, **`TriggerVolume`** presets, tag/layer filtering), audio, animation, post-processing, and an extensible plugin system. The editor can offload heavy CPU work via **`EditorJobs`** / **`EditorJobScheduler`** (see [Scripting and Extensibility](06_Scripting_And_Extensibility.md)).
 
 ---
 
@@ -12,7 +12,7 @@ A full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalon
 |-------------------|-----------------------------------------------|-----------|--------------------------------------------|
 | Runtime           | .NET                                          | 9.0       | Core runtime and language features         |
 | UI Framework      | Avalonia                                      | 12.1.1    | Cross-platform desktop UI (Windows/macOS/Linux) |
-| Rendering         | Silk.NET OpenGL / OpenGL ES 3.0 (ANGLE)      | 2.23.0    | Modular GLSL, UBO globals, Surface shaders, deferred GBuffer, tier quality (`rendering.json`), shader prewarm |
+| Rendering         | Silk.NET OpenGL / OpenGL ES 3.0 (ANGLE)      | 2.23.0    | Modular GLSL, UBO globals, Surface shaders, deferred GBuffer, Linear or Gamma color space, Desktop/Android/Xbox quality tiers (`rendering.json`), shader prewarm |
 | 3D Import         | AssimpNet                                     | 4.1.0     | FBX, OBJ, glTF 2 / GLB, DAE model loading |
 | Image Loading     | SkiaSharp                                     | 4.151.1 (desktop); 3.119.2 Android | PNG, JPG, BMP texture decoding |
 | Scripting         | Roslyn (Microsoft.CodeAnalysis.CSharp)        | 5.9.0     | Runtime C# compilation and hot-reload      |

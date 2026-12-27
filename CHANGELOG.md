@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.0.1 — Engine 1.0.1 Orrery (2026-12-26)
+
+Patch release after 1.0: a renderer and lighting overhaul, planet play performance and 10× world scale, asteroid fields, and Xbox UWP deferred play plus deploy fixes.
+
+### Highlights
+- Linear color space, URP-style lighting and skies, temporal effects, and Desktop / Android / Xbox quality tiers.
+- Planets support a 10× world radius, taller mountains, downhill streams and waterfall feeders, and lava rivers that stay in the mesh.
+- Asteroid fields with ore mining; collider refit no longer tanks play FPS on large belts.
+- Xbox UWP ships the deferred play path, App/Game package type, and Series S sky and resolution fixes.
+
+### Rendering
+- Linear color space project setting (Gamma remains available for existing projects): sRGB textures, linearized uniforms, and a final sRGB encode.
+- HDR emissive G-buffer, HDR TAA history, SSAO/SSR normal fixes, water tone-map fix, particles before post, and FXAA after tone mapping.
+- GGX-prefiltered reflection probes, SH diffuse ambient, automatic sky probe, and Gradient / HDRI / Physical skyboxes.
+- Shadow Hard/PCF/Soft, contact shadows on desktop deferred, Neutral/AgX/improved ACES, EV100 exposure, LUT grading, and `.cube` import.
+- Motion vectors, motion-vector TAA, camera-relative matrices for planet-scale TAA, GTAO, Hi-Z SSR, FSR1, and dynamic resolution from GPU frame time.
+- Motion blur, sun shafts, sharpen, chromatic aberration, and film grain (off on volumes by default; tier-gated motion blur and sun shafts).
+- Optional Default effects (bloom + AO + TAA), post-effect status in logs and Quality Settings, and a scattering-based planet atmosphere.
+
+### Planets
+- 10× world radius with layout noise capped so continents and ranges stay sane. Bake cache format bumped so old bakes are invalidated.
+- Stronger mountain relief, altitude/sky/collision bounds for tall peaks, and editor LOD / sky-shell adjustments on steep faces.
+- Highland and mountain stream carve rules; carved paths follow downhill so streams and waterfall feeders run downhill.
+- Waterfall traces drop under gravity after the lip, keep longer tails, and do not start a second fall on an active path. River water ends only after the face finishes dropping.
+- Post-fall escape does not climb ravine walls; outlet streams and mountain rivers use downhill-aligned channel filtering.
+- Lava river mesh/carve exemptions so lava rivers are not removed by wall holds and render on water paths.
+- Scene View chunk updates and terrain apply while stopped; planet editor cover / warmup so the world is visible before Play.
+- Planet play: leaf-budget thrash and endless vegetation replants fixed; reusable GPU upload staging; horizon and frustum culling for ground and water; orphaned instance buffers before stream uploads.
+
+### Asteroids
+- `Asteroid`, `AsteroidField`, and `AsteroidOre`: procedural rocks with a base texture and ore layers. Games mine with `TryMine`, `TryMineWorld`, `Mine`, and the `Mined` event.
+- Fields mix small and large rocks. Spawned children are runtime-only. Inspector edits wait 15 seconds after the last change before remeshing.
+- `Asteroid.FitCollider` skips full mesh vertex rescans when shape and radius are unchanged, so a large field no longer spends tens of milliseconds per frame on collider refit.
+- Remeshing an `AsteroidField` destroys the previous runtime rocks instead of only unparenting them, so their sphere colliders leave the physics world.
+
+### Platforms, editor, and tests
+- Android ETC2/EAC (KTX2); optional ASTC; per-platform quality tiers. Build collector ships `.hdr` / `.cube`.
+- NavMesh skips auto-bake on Play when no `NavMeshAgent` is present. Save/load of `System.Numerics` vectors. Opt-in native window on Windows (`--native-window`).
+- Xbox UWP deploy and identity fixes; Build Settings package type App or Game; Save Scene saves in place.
+- Xbox UWP defaults to deferred when shaders and G-buffer succeed (forward remains fallback). Internal 1080p cap, DRS floors on ≤720p panels, local-shadow atlas clamp, and Series S fixes: DRS stuck at 576×324 on a 960×540 swapchain, G-buffer realloc flicker, crushed Linear night lighting, stale temporal history, and holes in the planet sky dome.
+- GPU profiler pass-timer crash on Play fixed. `[FrameProfile]` logs while playing with the profiler open.
+- `AsteroidTests` now joins the engine static-state collection and destroys every object it creates so leftover sphere colliders cannot leak into later physics and navigation tests.
+- SECURITY.md names `main` as the default branch.
+
 ## 1.0.0 — Engine 1.0 Orrery (2026-12-22)
 
 First stable release of the engine and editor: a component-based 3D/2D game engine written in C# on .NET 9, with an Avalonia 12 editor and a Silk.NET OpenGL renderer (OpenGL 3.3 desktop, OpenGL ES 3.0 through ANGLE).

@@ -192,7 +192,7 @@ public sealed class AsteroidField : Behavior
         {
             var child = gameObject.Children[i];
             if (child.IsRuntimeGenerated && child.GetComponent<Asteroid>() != null)
-                child.RemoveFromParent();
+                GameObject.Destroy(child);
         }
     }
 

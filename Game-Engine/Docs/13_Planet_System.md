@@ -1,4 +1,4 @@
-# Game Engine - Planet System
+# Engine 1.0.1 Orrery — Planet System
 
 ## Overview
 
@@ -60,7 +60,7 @@ Core goals:
 
 | Property | Default | Description |
 |----------|---------|-------------|
-| `Radius` | `1000` | Base planet radius |
+| `Radius` | `1000` | Base planet radius. Worlds can use 10× (10000); layout noise is capped at the 1000 reference so continents and ranges stay planet-scale |
 | `SeaLevelFraction` | `0.55` | Fraction of terrain min/max range used when no graph ocean body overrides sea level (see **Planet water**) |
 | `MaxLodDepth` | `6` | Max quadtree depth |
 | `ChunkSize` | `32` | Mesh chunk resolution |
@@ -224,7 +224,7 @@ When applied, planet runtime state is rebuilt so generated chunks immediately re
 Water output notes:
 - **Output.Water** port accepts `WaterBody`, `WaterPath`, `Shore`, `WaterMerge`, or legacy `River` nodes (compiled up to 8 bodies / 8 paths).
 - `WaterBody` kinds: `Ocean`, `Lake`, `Pond` at independent `FillFraction` levels (0–1 of terrain min–max radius). Oceans skip continent land and mid-altitude columns; lakes/ponds fill the local hole, not global sea level. Volcano calderas can emit `PlanetWaterKind.Lava`.
-- `WaterPath` / `River` carve channel depth into the heightfield and contribute sand banks via `SandBiome` (e.g. Beach). `MinAltitude` / `MaxAltitude` (normalized) keep highland streams above sea. `FlowToOcean` blends a fraction of the remaining hole by river mask — it does not snap highland channels to ocean fill.
+- `WaterPath` / `River` carve channel depth into the heightfield and contribute sand banks via `SandBiome` (e.g. Beach). `MinAltitude` / `MaxAltitude` (normalized) keep highland streams above sea. Carved highland and mountain paths follow downhill so streams and waterfall feeders run downhill. `FlowToOcean` blends a fraction of the remaining hole by river mask — it does not snap highland channels to ocean fill.
 - `Shore` overrides shore biome/width on upstream bodies; `WaterMerge` combines branches.
 - Layer `SpawnWater` still marks ocean biomes for masks when no graph bodies are present.
 - Compiled `WaterBodies` / `WaterPaths` are stored on `PlanetConfig` and persisted in `.planet` JSON via `PlanetAssetIO`.
@@ -248,7 +248,7 @@ The Biome Graph palette (`BiomeNodeRegistry`) provides **68 addable node types**
 | Math & Shaping | `Blend`, `Math`, `Remap`, `Curve`, `Clamp`, `Invert`, `Smoothstep` | Compiled into `CompiledScalarGraph` for per-node masks and height shaping |
 | Noise & Masks | `Noise`, `CellularNoise` (3D Voronoi/Worley), `DomainWarp`, `Mask`, `HeightBand`, `SlopeCurvature` | Compiled into `CompiledScalarGraph` (`GeologyCellular` + `SimplexNoise`) |
 | Landforms & Geology | `Continent`, `MountainRange`, `Canyon`, `Plateau`, `Terrace`, `Archipelago`, `SandDunes`, `Glacier`, `TectonicPlates`, `Crater`, `Volcano`, `Cliff`, `Erosion`, `Cave`, `CaveBiome`, `SnowDrift` | `Continents`, `MountainRanges` (also feeds rain shadow), `Canyons`, `Plateaus`, `Terraces`, `Archipelagos` (raises ocean land), `SandDunes`, `Glaciers`, `TectonicPlates`, `Craters`, `Volcanoes`, `Cliffs`, `CaveBiomes` (depth-band cave modulation in `CrustCaveSampler` & `PlanetDensitySampler`), `SnowDrifts` |
-| Water & Hydrology | `WaterBody`, `WaterPath`, `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring`, `Geyser`, `LavaRiver`, `CoralReef` | `WaterBodies`, `WaterPaths` (`MinAltitude`/`MaxAltitude` band), `IceSheets`, `Wetlands`, `WaterfallSprings` (white water draped over the drawn rock wherever a highland stream turns steep, with mist where it lands; needs a `WaterPath` with `MinAltitude` ≥ 0.18), `Geysers` (mineral bowls + travertine rims + steam plumes), `LavaRivers` (`PlanetWaterKind.Lava` + charred banks + vegetation clearing), `CoralReefs` (shallow coastal shelves + tropical tint + coral/fish boost) |
+| Water & Hydrology | `WaterBody`, `WaterPath`, `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring`, `Geyser`, `LavaRiver`, `CoralReef` | `WaterBodies`, `WaterPaths` (`MinAltitude`/`MaxAltitude` band; highland streams follow downhill), `IceSheets`, `Wetlands`, `WaterfallSprings` (traces drop under gravity after the lip, keep longer tails, and do not start a second fall on an active path; river water ends only after the face finishes dropping; needs a `WaterPath` with `MinAltitude` ≥ 0.18), `Geysers` (mineral bowls + travertine rims + steam plumes), `LavaRivers` (`PlanetWaterKind.Lava` + charred banks + vegetation clearing; mesh/carve exemptions keep lava rivers in the mesh on water paths), `CoralReefs` (shallow coastal shelves + tropical tint + coral/fish boost) |
 | Climate | `Temperature`, `Moisture`, `Climate`, `RainShadow`, `Season`, `LatitudeBand`, `Ecotone` | `ClimateNodes`, `RainShadows`, `Seasons`, `LatitudeBands`, `Ecotones` (edge noise & blend sharpness overrides in `BiomeMap.GetBiomes`) |
 | Life & Ecosystems | `FloraLayer`, `ScatterLayer`, `FaunaLayer`, `UnderwaterLife`, `ResourceVein`, `LandmarkPOI`, `Clearing`, `AmbientSoundscape` | `FloraLayers`, `ScatterLayers`, `FaunaLayers`, `UnderwaterLife`, `ResourceVeins`, `LandmarkPois` (deterministic pad flattening + `.prefab`/`.fbx` streaming), `Clearings` (tree suppression with optional `KeepGrass`), `AmbientSoundscapes` (`PlanetAmbientAudio` biome/day/night/underwater crossfader) |
 | Atmosphere & Physics | `Atmosphere`, `WeatherProfile`, `CloudLayer`, `PlanetaryRings`, `Aurora`, `PlanetPhysics` | `AtmosphereNodes`, `WeatherProfiles`, `CloudLayers`, `PlanetaryRings` (`PlanetRings.vert/frag.glsl` annular bands + planet shadow), `Auroras` (polar nightside curtain ribbons in `PlanetAtmosphere.frag.glsl`), `PlanetPhysics` (`SampleSurfaceGravity` / `SampleAirDragMultiplier` / `SampleJumpHeightScale` read by `Rigidbody`, `CharacterController`, `ParticleEmitter`) |
@@ -490,6 +490,7 @@ When `PlanetConfig.Continents` is non-empty:
 - `SampleContinentLand` builds a 0–1 land mask from continent frequency / threshold / strength.
 - Ocean floor sits ~**10 m** below radius; a **narrow coastal band** (`Smooth01(0.50, 0.57, land)`) lifts land instead of a 200 m ramp that LOD would flatten into two triangles.
 - Extra range noise (~42 m) applies only on land (`land > 0.42`).
+- **Mountain ranges** are lifted (`PlanetConfig.MountainHeightBoost` 3.5×, scaled with radius) so peaks read as mountains. Collision, density, and biome altitude use `MaxSurfaceRelief` so tall peaks are not clipped. A 10× planet grows those heights with its continents.
 
 Other compiled features:
 - **Volcanoes** — stratovolcano cones on **inland** land only. Candidate centers are filtered with `TryNearestInlandVolcanoFeature`: center land ≥ **0.72**, caldera ring samples must stay above the coastal shelf (land ≥ **0.58**). Cones fade before the cliff band (`VolcanoColumnFade` on land **0.50–0.68**). **Cliffs never carve through a volcano column** (`insideVolcanoCone` skips cliff drop/lip).
@@ -502,7 +503,7 @@ Biome amplitude is compressed in `SampleHeight` so Ocean(5) next to Mountains(85
 ### Climate atlas + surface cubemap
 
 On graph apply, `PlanetCubemapBaker.Bake` produces:
-- `PlanetSurfaceCubemap` at default **512²** per face (clamped 256–1024): height, dig deltas, splat weights
+- `PlanetSurfaceCubemap` height, dig deltas, and splat weights. Desktop bake is **1024²** per face through radius **1500**, and **2048²** above that. **Xbox** stays **256²**. (`DefaultResolution` 512 is the baker fallback when a caller omits resolution; `BakeResolutionForRadius` is what scene load uses.)
 - Companion `PlanetClimateAtlas` at **256²**: temperature, moisture, height, top-two biomes, optional flow-river mask
 
 `SampleSurfaceRadius` / shell meshing read the **surface cubemap**. Climate atlas remains for moisture/temp helpers and flow rivers.

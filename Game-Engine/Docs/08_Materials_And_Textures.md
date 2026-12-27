@@ -86,7 +86,7 @@ Select an image in the **Project** panel; the Inspector shows **Import Settings*
 - **Apply** writes the sidecar; every Scene/Game view re-uploads the texture on its next frame. **Revert** discards unsaved edits; **Reset to defaults** deletes the sidecar.
 - **No sidecar** = engine defaults, so existing projects look the same — except sprite/tilemap images, which use the **Sprite** defaults until you save a sidecar. If one image is used both as a sprite and on a 3D material, save a sidecar to pick one behavior.
 - Settings apply to every texture uploaded through `ResourceCache.GetTexture`: materials (including BCn `.dds`-compressed textures), sprites, tilemaps, UI images and the sky. Terrain texture arrays and PlanetGpuGrass uploads ignore them.
-- sRGB uploads `SRGB8_ALPHA8` (or the sRGB BCn variant), so sampling returns linear color. Leave it off unless your shader expects linear input — the current shaders treat texture values as-is.
+- sRGB uploads `SRGB8_ALPHA8` (or the sRGB BCn variant), so sampling returns linear color. In **Linear** color space, albedo, emissive, particle, and sky color textures decode as sRGB even when this sidecar flag is off. In **Gamma**, leave sRGB off unless a custom shader expects linear input. Normal maps never use sRGB.
 - Renaming or moving an image in the Project panel moves its sidecar with it. Player builds copy `*.import.json` next to each packaged image, and the player reads them at runtime.
 - Code: `TextureImportSettings.Load/Save/Resolve`, `TextureImportSettings.ToGl(settings)` (pure GL mapping), `ResourceCache.InvalidateTexture(path)`.
 

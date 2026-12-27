@@ -66,7 +66,7 @@ Each frame, both SceneView and GameView execute these passes in order:
 - **Render scale (0.5–2.0)**: the 3D scene renders at this fraction of the Game View / player resolution and is resampled during post-processing; UI and particles stay at native resolution. Scene View is not scaled.
 - **VSync / Target frame rate**: sets the backup play-view tick interval (`ProjectQualitySettings.FrameIntervalMs`). With VSync on (or cap ≥ 60), the main loop is still paced by finished renders (see [Render Loop](#render-loop)).
 - **Post processing** (`postProcessing`): master switch for optional effects (bloom, SSAO/GTAO, SSR, TAA, DoF, volumetric fog, vignette, auto exposure). Off keeps tone map + grading + FXAA.
-- **Color space** (`colorSpace`: `Gamma` | `Linear`): linear projects decode albedo and light in linear space and encode to sRGB on present.
+- **Color space** (`colorSpace`: `Gamma` | `Linear`): Linear projects decode color textures and colors to linear light, light in linear space, and encode to sRGB on present. New projects start in Linear. Projects that never saved `colorSpace` stay Gamma. Color space is project-wide and is not changed by the Low/Medium/High/Ultra presets.
 - Editing any field switches the preset to **Custom**. Changes preview live; **Save** persists them; closing without saving reverts.
 
 Per-platform tiers (Desktop / Android / Xbox) can override the Default block when **Use a separate tier** is checked in **Settings → Quality Settings…**.

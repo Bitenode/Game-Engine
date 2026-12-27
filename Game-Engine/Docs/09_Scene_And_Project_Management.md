@@ -34,7 +34,7 @@ MyGame/
   "name": "MyGame",
   "rootPath": "C:/Users/Developer/Projects/MyGame",
   "version": 1,
-  "engineVersion": "0.0.1",
+  "engineVersion": "1.0.1",
   "createdUtc": "2026-01-15T10:30:00Z",
   "modifiedUtc": "2026-02-14T14:20:00Z",
   "lastOpenedScenePath": "Scenes/Main.scene",
@@ -148,7 +148,7 @@ Scene files are camelCase JSON, **`version`: 2**, with a **`root`** array. Trans
       },
       "behaviors": [
         {
-          "type": "Game_Engine.Core.Component.Camera, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "type": "Game_Engine.Core.Component.Camera, Game_Engine, Version=1.0.1.0, Culture=neutral, PublicKeyToken=null",
           "properties": {
             "FieldOfView": 60,
             "Near": 0.1,
@@ -168,7 +168,7 @@ Scene files are camelCase JSON, **`version`: 2**, with a **`root`** array. Trans
       },
       "behaviors": [
         {
-          "type": "Game_Engine.Core.Component.Light, Game_Engine, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+          "type": "Game_Engine.Core.Component.Light, Game_Engine, Version=1.0.1.0, Culture=neutral, PublicKeyToken=null",
           "properties": {
             "Type": 0,
             "Intensity": 1.0,

@@ -8,7 +8,7 @@ Security fixes are intended for the **active development branch** and the latest
 |-------------------------|-----------|
 | `main` (or default)     | Yes       |
 | `Staging` and other feature branches | Best-effort only |
-| Released **Engine 1.0 Orrery** builds | Yes, when tied to a release tag |
+| Released **Engine 1.0.1 Orrery** builds | Yes, when tied to a release tag |
 
 If you are on a fork or an old snapshot, please reproduce issues on the latest `main` before reporting.
 

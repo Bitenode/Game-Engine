@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Game_Engine.Core;
 using Game_Engine.Core.Component;
 using Xunit;
@@ -5,12 +6,41 @@ using SN = System.Numerics;
 
 namespace Engine.Tests;
 
-public sealed class AsteroidTests
+[Collection("EngineStaticState")]
+public sealed class AsteroidTests : IDisposable
 {
+    readonly List<GameObject> _created = new();
+
+    public AsteroidTests() => SceneService.Clear();
+
+    public void Dispose()
+    {
+        AsteroidField.ClockMs = static () => Environment.TickCount64;
+        for (int i = _created.Count - 1; i >= 0; i--)
+            DestroyTree(_created[i]);
+        _created.Clear();
+        SceneService.Clear();
+    }
+
+    GameObject Create(string name)
+    {
+        var go = new GameObject(name);
+        _created.Add(go);
+        return go;
+    }
+
+    static void DestroyTree(GameObject? go)
+    {
+        if (go == null) return;
+        for (int i = go.Children.Count - 1; i >= 0; i--)
+            DestroyTree(go.Children[i]);
+        GameObject.Destroy(go);
+    }
+
     [Fact]
     public void Mine_TakesNamedOre_AndReportsWhatTheGameReceives()
     {
-        var go = new GameObject("rock");
+        var go = Create("rock");
         var asteroid = go.AddBehavior<Asteroid>();
         asteroid.Ores.Add(new AsteroidOre { OreId = "Iron", Amount = 5, MaxAmount = 5, Coverage = 0.4f });
         asteroid.Ores.Add(new AsteroidOre { OreId = "Gold", Amount = 2, MaxAmount = 2, Coverage = 0.2f });
@@ -108,7 +138,7 @@ public sealed class AsteroidTests
     [Fact]
     public void TryMineAt_UsesTheOreUnderTheHit()
     {
-        var go = new GameObject("rock");
+        var go = Create("rock");
         var asteroid = go.AddBehavior<Asteroid>();
         asteroid.Seed = 11;
         asteroid.Ores.Add(new AsteroidOre { OreId = "Ice", Amount = 3, MaxAmount = 3, Coverage = 1f });
@@ -130,7 +160,7 @@ public sealed class AsteroidTests
     [Fact]
     public void Field_SpawnsRuntimeRocks_WithClonedOres()
     {
-        var go = new GameObject("field");
+        var go = Create("field");
         var field = go.AddBehavior<AsteroidField>();
         field.Count = 3;
         field.Ores.Add(new AsteroidOre { OreId = "Nickel", Amount = 4, MaxAmount = 4 });
@@ -151,7 +181,7 @@ public sealed class AsteroidTests
     [Fact]
     public void Collider_FitsTheMesh_AndRefitsWhenTheShapeChanges()
     {
-        var go = new GameObject("rock");
+        var go = Create("rock");
         var asteroid = go.AddBehavior<Asteroid>();
         asteroid.Radius = 6f;
         asteroid.Seed = 11;
@@ -186,7 +216,7 @@ public sealed class AsteroidTests
     [Fact]
     public void Field_MixesSmallAndLargeRocks()
     {
-        var go = new GameObject("field");
+        var go = Create("field");
         var field = go.AddBehavior<AsteroidField>();
         field.Count = 24;
         field.MinRadius = 0.4f;
@@ -218,7 +248,7 @@ public sealed class AsteroidTests
         AsteroidField.ClockMs = () => now;
         try
         {
-            var go = new GameObject("field");
+            var go = Create("field");
             var field = go.AddBehavior<AsteroidField>();
             field.Count = 2;
             field.FieldRadius = 40f;

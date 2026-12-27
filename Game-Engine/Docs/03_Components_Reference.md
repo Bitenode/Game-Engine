@@ -541,7 +541,7 @@ Planet terrain component for cube-sphere worlds with a **height-cubemap shell**,
 
 | Property                | Type    | Default | Description |
 |-------------------------|---------|---------|-------------|
-| `Radius`                | `float` | `1000`  | Base planet radius |
+| `Radius`                | `float` | `1000`  | Base planet radius. Worlds can use 10× (10000); layout noise is capped so continents stay planet-scale |
 | `SeaLevelFraction`      | `float` | `0.55`  | Sea level fraction of terrain min/max range (overridden by graph ocean `FillFraction` when present) |
 | `MaxLodDepth`           | `int`   | `6`     | Maximum quadtree LOD depth |
 | `ChunkSize`             | `int`   | `32`    | Chunk mesh/voxel resolution |
@@ -940,7 +940,7 @@ Post-processing effects applied as a full-screen pass after scene rendering. Sup
 **Features:**
 - **Priority system** — higher-priority volumes override lower ones
 - **Global/Local scope** — global volumes affect the entire scene; oriented-box local volumes blend smoothly around the camera via `PostProcessVolume.SampleBlended(...)`
-- **Editor & Player parity** — Editor `GameView` and desktop `Engine.Player` run the full deferred stack (SSAO + SSR + Volumetric Fog + TAA + DoF + PostProcess) when deferred is enabled. **Xbox UWP** stays on the forward path but still runs **PostProcess**, **DoF**, and **Volumetric Fog** when volumes are active; SSAO/SSR/TAA remain desktop-only until deferred is enabled safely on ANGLE.
+- **Editor & Player parity** — Editor `GameView` and desktop `Engine.Player` run the full deferred stack (SSAO + SSR + Volumetric Fog + TAA + DoF + PostProcess) when deferred is enabled. **Xbox UWP** uses the same deferred stack when GBuffer and DeferredLight link (forward is the fallback). SSAO/SSR/TAA run on Xbox when deferred and the volume enable them.
 - **Underwater integration** — automatically activates underwater effects when the camera is below a Water surface
 
 ---
@@ -2652,7 +2652,7 @@ Optional Environment companions on the planet root. Graph compile binds flora/sc
 | `PlanetFaunaTableBehavior` | Play-mode fauna spawner: imports `{Species}_Rig.fbx`, binds Idle/Walk clips, places herds on the stand surface by biome layer density. One animal of each species per streaming cell; animals outside the camera cell ring are removed. `UnderwaterLife.FishDensity` scales aquatic spawns. Locomotion uses `StandRadiusGrid`; capsule casts vs **`LandmarkSolid`** block walks through buildings |
 | `PlanetVeinDeposit` | Marker on a spawned vein. `ResourceId`, `Amount` (default 4), and `TryHarvest`. An empty marker is removed. Harvest does not dig the crust |
 | `Asteroid` | Rock mesh whose `Seed` picks a shape family (potato, shard, slab, chunk, lobes, or broken face) and a surface tint. `BaseTexture` and an `Ores` list. Each ore has `OreId`, `TexturePath`, `Amount`, `MaxAmount`, and `Coverage`. Ore textures are painted onto the base and the patches shrink as ore is removed. `TryMine(oreId, amount)` returns the units taken. `TryMineAt(localPoint, amount)` and `TryMineWorld(worldPoint, amount)` mine the ore under that spot and return `AsteroidMineResult` (`OreId`, `Amount`, `Remaining`, `AsteroidDepleted`). `Mine(amount)` takes the ore with the most units left. `Mined` fires with that result. `DestroyWhenDepleted` removes the rock when every ore is empty |
-| `AsteroidField` | Spawns `Count` runtime asteroids inside `FieldRadius` (default 48). Sizes follow a curve from `MinRadius` to `MaxRadius`, so most rocks are small and a few are large. Each rock gets its own seed, shape family, tint, craters, and rotation. Shared `BaseTexture` and an ore template. Spawned rocks are not saved with the scene. After the field is showing, inspector edits wait 15 seconds from the last change before the rocks are rebuilt. `Respawn` rebuilds immediately |
+| `AsteroidField` | Spawns `Count` (default 48) runtime asteroids inside `FieldRadius` (default 80). Sizes follow a curve from `MinRadius` (default 0.35) to `MaxRadius` (default 16), so most rocks are small and a few are large. Each rock gets its own seed, shape family, tint, craters, and rotation. Shared `BaseTexture` and an ore template. Spawned rocks are not saved with the scene. After the field is showing, inspector edits wait 15 seconds from the last change before the rocks are rebuilt. Remeshing destroys the previous runtime rocks so their colliders leave the physics world. `Respawn` rebuilds immediately |
 | `VegetationClearZone` | Clears GPU grass and streamed trees in a world-space circle around the object (campfires, buildings). `Radius` 0.25–100 m; bumps `Version` when resized |
 | `PlanetAmbientAudio` | Biome/day/night/underwater looping ambient crossfade from `AmbientSoundscape` graph recipes (dual `AudioSource`, 0.25 s polls) |
 
