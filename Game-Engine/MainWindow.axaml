@@ -304,6 +304,7 @@
 							<MenuItem Header="New Profiler Tab"       x:Name="NewProfilerTab"/>
 							<MenuItem Header="New Shader Editor Tab"  x:Name="NewShaderEditorTab"/>
 							<MenuItem Header="New Biome Graph Tab"    x:Name="NewBiomeGraphTab"/>
+							<MenuItem Header="New Solar System Tab"   x:Name="NewSolarSystemTab"/>
 							<MenuItem Header="New Blueprint Tab"      x:Name="NewBlueprintTab"/>
 							<MenuItem Header="New Extensions Status Tab" x:Name="NewExtensionsStatusTab"/>
 							<Separator/>
@@ -364,6 +365,22 @@
 							</Border>
 						</StackPanel>
 					</Border>
+
+					<Button x:Name="TopBarSolarSystemButton"
+							Classes="topbar-action"
+							ToolTip.Tip="Open Solar System Creator"
+							Click="OnTopBarSolarSystem_Click">
+						<StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+							<Viewbox Width="13" Height="13" VerticalAlignment="Center">
+								<Canvas Width="24" Height="24">
+									<Ellipse Canvas.Left="6" Canvas.Top="6" Width="12" Height="12" Fill="{DynamicResource SystemControlHighlightAccentBrush}"/>
+									<Path Data="M 2,15 C 6,10 18,8 22,9 C 24,10 19,15 11,17 C 5,18 0,17 2,15 Z"
+										  Stroke="{DynamicResource SystemControlForegroundBaseHighBrush}" StrokeThickness="1.7" Fill="Transparent"/>
+								</Canvas>
+							</Viewbox>
+							<TextBlock Text="Solar System" VerticalAlignment="Center"/>
+						</StackPanel>
+					</Button>
 
 					<Button x:Name="TopBarGuideButton"
 							Classes="topbar-action"

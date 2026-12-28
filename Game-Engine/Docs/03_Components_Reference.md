@@ -580,6 +580,8 @@ Planet terrain component for cube-sphere worlds with a **height-cubemap shell**,
 
 **Key methods:**
 - `SavePlanetAsset()` / `LoadPlanetAsset()` — persist/load `.planet` JSON and `.planetvox` sidecar
+- `SyncLiveConfig(updateWater)` — push live LOD/chunk/water property edits directly onto `Config` (and toggle/rebuild `WaterGO`) without a full surface rebake
+- `RebuildFromSettings()` — rebuild chunks and schedule an async surface cubemap bake from current live properties without reverting to a saved `.planet` file
 - `SaveVoxelEdits()` / `LoadVoxelEdits(voxelEditsPath?)` — write/read sidecar v3 (sparse `HeightDeltaSparse` preferred; legacy v1/v2 strokes and full faces still load). If the cubemap is not ready at load time, height deltas are held until `ApplySurfaceBakeResult`
 - `WorldToLocal` / `LocalToWorld` / `WorldToLocalLength` / `LocalToWorldLength` — `PlanetSpace` conversion
 - `RaycastDensity` / `Spherecast` — volumetric field; fills `PlanetDensityHit`
@@ -2481,6 +2483,8 @@ Key design rule:
 - `PlanetAtmosphere` is independent from `Skybox`.
 - Planet terrain/water/cloud rendering reads `PlanetAtmosphere` values, not `Skybox.Top`, `Skybox.Ambient`, or `Skybox.SunElevation`.
 - When the **camera is inside** that planet’s atmosphere shell (`radius + AtmosphereHeight`), **Scene view and Game (play) view** also apply `PlanetAtmosphere.Ambient` to the **standard forward / deferred** lighting pass so meshes (imported biome trees, props, etc.) match planet terrain; shadows still use the scene directional light as before.
+
+- `PlanetAtmosphere.RefreshPreviewState()` applies `TimeOfDay` sun direction and aurora child visibility immediately in Edit mode (used by the Solar System Creator for live sky/aurora previews outside Play mode).
 
 ### Day/Night Cycle
 

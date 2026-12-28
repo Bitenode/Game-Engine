@@ -65,6 +65,7 @@ public partial class MainWindow : Window
             [typeof(ProfilerPanel)] = ("Profiler", DockRegion.Bottom, () => new ProfilerPanel()),
             [typeof(ShaderEditorPanel)] = ("Shader Editor", DockRegion.Center, () => new ShaderEditorPanel()),
             [typeof(BiomeGraphPanel)] = ("Biome Graph", DockRegion.Center, () => new BiomeGraphPanel()),
+            [typeof(SolarSystemCreatorPanel)] = ("Solar System", DockRegion.Center, () => new SolarSystemCreatorPanel()),
             [typeof(BlueprintGraphPanel)] = ("Blueprint", DockRegion.Center, () => new BlueprintGraphPanel()),
             [typeof(ExtensionsStatusPanel)] = ("Extensions", DockRegion.Right, () => new ExtensionsStatusPanel()),
         };
@@ -110,6 +111,8 @@ public partial class MainWindow : Window
         BindNew("NewProfilerTab", typeof(ProfilerPanel), DockRegion.Bottom);
         BindNew("NewShaderEditorTab", typeof(ShaderEditorPanel), DockRegion.Center);
         BindNew("NewBiomeGraphTab", typeof(BiomeGraphPanel), DockRegion.Center);
+        if (this.FindControl<MenuItem>("NewSolarSystemTab") is { } solarMenu)
+            solarMenu.Click += (_, __) => OpenSolarSystemCreator();
         BindNew("NewBlueprintTab", typeof(BlueprintGraphPanel), DockRegion.Center);
         BindNew("NewExtensionsStatusTab", typeof(ExtensionsStatusPanel), DockRegion.Right);
 
@@ -308,6 +311,7 @@ public partial class MainWindow : Window
         CommandRegistry.Register("editor.tab.profiler", "Window: New Profiler Tab", () => AddPanel(typeof(ProfilerPanel)));
         CommandRegistry.Register("editor.tab.shader", "Window: New Shader Editor Tab", () => AddPanel(typeof(ShaderEditorPanel)));
         CommandRegistry.Register("editor.tab.biome", "Window: New Biome Graph Tab", () => AddPanel(typeof(BiomeGraphPanel)));
+        CommandRegistry.Register("editor.tab.solarSystem", "Window: Solar System Creator", OpenSolarSystemCreator);
         CommandRegistry.Register("editor.tab.blueprint", "Window: New Blueprint Tab", () => AddPanel(typeof(BlueprintGraphPanel)));
         CommandRegistry.Register("editor.tab.extensionsStatus", "Window: New Extensions Status Tab", () => AddPanel(typeof(ExtensionsStatusPanel)));
 
@@ -483,6 +487,48 @@ public partial class MainWindow : Window
         }
 
         RefreshProjectUI();
+    }
+
+    private void OnTopBarSolarSystem_Click(object? sender, RoutedEventArgs e)
+        => OpenSolarSystemCreator();
+
+    /// <summary>Focus an existing Solar System Creator window/tab or open a new floating one.</summary>
+    public void OpenSolarSystemCreator()
+    {
+        if (_dock != null)
+        {
+            foreach (var f in _dock.FloatingPanels)
+            {
+                if (f.Content is SolarSystemCreatorPanel)
+                {
+                    f.Window.Activate();
+                    return;
+                }
+            }
+        }
+
+        SolarSystemCreatorPanel? docked = null;
+        foreach (DockRegion region in Enum.GetValues<DockRegion>())
+        {
+            var tc = HostOf(region);
+            foreach (var obj in tc.Items)
+            {
+                if (obj is TabItem ti && ti.Content is SolarSystemCreatorPanel match)
+                {
+                    docked = match;
+                    break;
+                }
+            }
+            if (docked != null) break;
+        }
+
+        Control panel = docked ?? AddPanel(typeof(SolarSystemCreatorPanel), DockRegion.Center);
+        if (_dock != null)
+        {
+            var size = new Size(1280, 780);
+            var pos = new PixelPoint(Position.X + 80, Position.Y + 60);
+            _dock.Float(panel, pos, size);
+        }
     }
 
     private void OnTopBarGuide_Click(object? sender, RoutedEventArgs e)
@@ -1272,9 +1318,15 @@ public partial class MainWindow : Window
     public void OpenShaderEditor(string path)
         => OpenOrFocusPanelAndLoad<ShaderEditorPanel>(p => p.OpenFile(path));
 
-    /// <summary>Focus or create a Biome Graph tab and open the given <c>.biomegraph</c>.</summary>
-    public void OpenBiomeGraphEditor(string path)
-        => OpenOrFocusPanelAndLoad<BiomeGraphPanel>(p => p.OpenFile(path));
+    /// <summary>Focus or create a Biome Graph tab/window and optionally open the given <c>.biomegraph</c>.</summary>
+    public void OpenBiomeGraphEditor(string? path, bool preferFloat = false)
+    {
+        OpenOrFocusPanelAndLoad<BiomeGraphPanel>(p =>
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+                p.OpenFile(path);
+        }, preferFloat: preferFloat, floatSize: new Size(1160, 740));
+    }
 
     /// <summary>Focus or create a Blueprint tab and open the given <c>.blueprint</c>.</summary>
     public void OpenBlueprintEditor(string path)
@@ -1284,9 +1336,23 @@ public partial class MainWindow : Window
     public void OpenAnimationEditor(string path)
         => OpenOrFocusPanelAndLoad<AnimationPanel>(p => p.OpenFile(path));
 
-    void OpenOrFocusPanelAndLoad<TPanel>(Action<TPanel> open)
+    void OpenOrFocusPanelAndLoad<TPanel>(Action<TPanel> open, bool preferFloat = false, Size? floatSize = null)
         where TPanel : Control
     {
+        // Check already-floating panels first so we focus them instead of spawning a duplicate tab.
+        if (_dock != null)
+        {
+            foreach (var f in _dock.FloatingPanels)
+            {
+                if (f.Content is TPanel floatingMatch)
+                {
+                    open(floatingMatch);
+                    f.Window.Activate();
+                    return;
+                }
+            }
+        }
+
         TPanel? panel = null;
         TabControl? host = null;
         TabItem? tab = null;
@@ -1327,10 +1393,20 @@ public partial class MainWindow : Window
             }
         }
 
+        if (preferFloat && _dock != null)
+        {
+            open(panel);
+            var size = floatSize ?? new Size(1160, 740);
+            var pos = new PixelPoint(Position.X + 120, Position.Y + 90);
+            _dock.Float(panel, pos, size);
+            return;
+        }
+
         if (host != null && tab != null)
             host.SelectedItem = tab;
 
         open(panel);
+        Activate();
     }
 
     private async Task PromptLoadSceneAsync()

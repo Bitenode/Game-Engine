@@ -189,6 +189,7 @@ Game-Engine/
 │   │   ├── PlanetWater.cs       # Orbit sea-level shell; chunk patches in PlanetMeshGenerator
 │   │   ├── PlanetWaterSampler.cs # Water table, carving, dry-only shore sand, lava
 │   │   ├── PlanetWaterTypes.cs  # WaterBody / WaterPath / Lava graph compile types
+│   │   ├── SolarSystemBuilder.cs # Multi-planet/star/belt builder, presets, biome graph & surface object placement
 │   │   └── QuadNode.cs          # Quadtree node state + interior LOD priority
 │   ├── Biome/                   # Biome map + graph compile
 │   │   ├── BiomeMap.cs          # Altitude-aware blends, lapse / rain shadow / shore climate
@@ -284,6 +285,8 @@ Game-Engine/
 │   ├── ShaderEditorPanel.axaml.cs  # Shader Graph v2 + GPU preview
 │   ├── ShaderPreviewControl.cs     # OpenGL material preview for Shader Editor
 │   ├── BiomeGraphPanel.axaml.cs # Biome graph editor for planet generation
+│   ├── SolarSystemCreatorPanel.axaml.cs # Floating Solar System Creator (presets, live planet/star/belt editing, biome maps)
+│   ├── SolarSystemMapCanvas.cs  # Interactive 2D cosmic orrery map for SolarSystemCreatorPanel
 │   ├── ProfilerPanel.axaml.cs   # Performance profiler view
 │   ├── BuildSettingsWindow.axaml.cs # Build configuration and packaging
 │   └── ColliderGizmos.cs        # Collider wireframe rendering

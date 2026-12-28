@@ -58,7 +58,7 @@ static class EditorGuideContent
             [
                 "Window → Reset Layout restores the default: Hierarchy left, Scene center, Game center-secondary, Inspector right, Project + Console bottom.",
                 "Window → Layout Presets: Save Preset 1–3 / Load Preset 1–3.",
-                "Window → New ▸ opens extra tabs: New Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline Tab; New Profiler, Shader Editor, Biome Graph, Blueprint, Extensions Status Tab; plus add-on panels registered by extensions.",
+                "Window → New ▸ opens extra tabs: New Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline Tab; New Profiler, Shader Editor, Biome Graph, Solar System, Blueprint, Extensions Status Tab; plus add-on panels registered by extensions.",
                 "The Script Editor opens as its own window (double-click a .cs file).",
                 "Command palette (Ctrl+Shift+A) lists every command, including Window: New Scene View Tab / New Game View Tab and add-on commands.",
                 "Settings menu: Input Remapping, Physics Layers…, Quality Settings…, Audio Mixer…, Bake NavMesh, Clear Console on Play, Script editor: line numbers, Script editor: word wrap. Help menu: Guide (F1), About.",
@@ -945,6 +945,7 @@ static class EditorGuideContent
         new(true, "Planet system",
             "PlanetTerrain builds a cube-sphere planet from a biome graph, with chunked LOD, voxel dig/build edits, vegetation, fauna, atmosphere and weather.",
             [
+                "Solar System Creator (top bar Solar System button or Window → New ▸ New Solar System Tab): visual 2D orbital map, preset system generator (Earth & Moon, Binary Horizon, Alien Nebula, 4-World System), live planet/moon/star/asteroid-belt editor, one-click + New Biome Map or existing graph picker, and surface scene-object placement.",
                 "Starter graph: Assets/Standard Assets/BiomeGraph/PlanetBiomes.biomegraph.",
                 "Biome Graph panel: + Add Node ▾, Delete, Save, Load, Compile, New Default, Preview, Validate, Undo, Redo.",
                 "Inspector planet brushes: Dig, Build, Smooth, Flatten with Radius / Strength / Falloff. Releasing the mouse saves the voxel edits (.planetvox sidecar).",

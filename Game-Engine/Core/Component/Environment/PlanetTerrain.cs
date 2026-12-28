@@ -321,13 +321,18 @@ public sealed class PlanetTerrain : Behavior
         Log.Info($"[PlanetTerrain] Fresh world seed {seed}, weather {weather}.");
     }
 
-    void Initialize()
+    void Initialize() => Initialize(reloadPlanetAsset: true);
+
+    void Initialize(bool reloadPlanetAsset)
     {
         EnsurePlanetAssetPath();
         _voxelEditStore ??= new PlanetVoxelEditStore();
-        bool importVeg = !SceneService.DeferPlanetVegetationImport && !AsyncVegetationHydrationPending;
-        TryLoadPlanetAsset(importVegetation: importVeg);
-        ConsumeLaunchSeed();
+        if (reloadPlanetAsset)
+        {
+            bool importVeg = !SceneService.DeferPlanetVegetationImport && !AsyncVegetationHydrationPending;
+            TryLoadPlanetAsset(importVegetation: importVeg);
+            ConsumeLaunchSeed();
+        }
 
         var baseConfig = _config != null ? CloneConfig(_config) : new PlanetConfig();
         _config = baseConfig;
@@ -544,6 +549,58 @@ public sealed class PlanetTerrain : Behavior
         }
     }
 
+    /// <summary>When true, surface cubemap bakes run off-thread instead of blocking the UI thread (used by SolarSystemBuilder and interactive rebuilds).</summary>
+    internal static bool PreferAsyncSurfaceBake;
+
+    /// <summary>Push lightweight live tuning properties onto <see cref="Config"/> without a full surface rebake.</summary>
+    public void SyncLiveConfig(bool updateWater = false)
+    {
+        if (_config == null) return;
+        _config.MaxLodDepth = Math.Clamp(MaxLodDepth, 2, 12);
+        _config.LodDistanceMultiplier = Math.Clamp(LodDistanceMultiplier, 0.5f, 16f);
+        _config.MaxActiveChunks = Math.Max(16, MaxActiveChunks);
+        _config.EnableAdaptiveScheduling = EnableAdaptiveScheduling;
+        _config.EnableCaves = EnableCaves;
+
+        if (updateWater)
+        {
+            RecalcSeaLevel();
+            if (EnableWater)
+            {
+                RebuildWater();
+                if (WaterGO != null) WaterGO.Enabled = true;
+            }
+            else if (WaterGO != null)
+            {
+                WaterGO.Enabled = false;
+            }
+            _chunkManager?.RequestFullShellRebuild(8);
+        }
+        SceneService.RequestFrame();
+    }
+
+    /// <summary>Re-apply Inspector/Solar-System-Creator settings (Radius, Seed, LOD, BiomeGraph) and rebuild chunks asynchronously without reverting to stale .planet files.</summary>
+    public void RebuildFromSettings()
+    {
+        _chunkManager?.Dispose();
+        _chunkManager = null;
+        _biomeMap = null;
+        bool prev = PreferAsyncSurfaceBake;
+        PreferAsyncSurfaceBake = true;
+        try
+        {
+            Initialize(reloadPlanetAsset: false);
+            if (!EnableWater && WaterGO != null)
+                WaterGO.Enabled = false;
+        }
+        finally
+        {
+            PreferAsyncSurfaceBake = prev;
+        }
+        SceneRenderer.ResetBiomeTexDebug();
+        SceneService.RequestFrame();
+    }
+
     public void LoadPlanetAsset()
     {
         EnsurePlanetAssetPath();
@@ -587,7 +644,7 @@ public sealed class PlanetTerrain : Behavior
 
             // Scene load: bake off the UI thread so the project hub / editor stay responsive.
             // Chunk meshes start from live SampleHeight; cubemap swap remeshes when ready.
-            if (SceneService.DeferPlanetVegetationImport)
+            if (SceneService.DeferPlanetVegetationImport || PreferAsyncSurfaceBake)
             {
                 ScheduleSurfaceBakeAsync();
                 return;

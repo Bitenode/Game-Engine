@@ -918,6 +918,26 @@ Located in `Standard Assets/Shader/`:
 
 ---
 
+## Solar System Creator Panel
+
+The **Solar System Creator** (`SolarSystemCreatorPanel`) provides a dedicated floating world-building workspace for authoring multi-planet systems without manually wiring components.
+
+**How to open:** Click the **Solar System** button in the top bar (next to **Guide**), choose **Window → New ▸ New Solar System Tab**, or run **`Window: Solar System Creator`** in the Command Palette (`Ctrl+Shift+A`). The panel **auto-floats** (`1280 × 780`) so you can edit orbits and planet fields while watching the 3D Scene View update live.
+
+### Workspace layout
+- **Top Cosmic Command Bar** — live system summary (`Stars · Planets · Moons · Belts`), **Preset System Generator** (*Earth & Moon*, *Binary Horizon*, *Alien Nebula*, *Inner System (4 Worlds)* with optional **Replace** toggle), and one-click creation buttons: **`+ Planet`** (7 archetypes: *Temperate Ocean*, *Desert World*, *Frozen Tundra*, *Volcanic World*, *Alien Violet*, *Ringed Giant*, *Rocky Moon* placed on non-overlapping orbits), **`+ Moon`**, **`+ Star`**, **`+ Asteroid Belt`**, **`Ensure Playable`** (adds missing Space Skybox, Sun, Main Camera, and Player Spawner), and **`Refresh`**.
+- **Left Outliner** — categorized list of Stars, Planets & Moons (with parent/child moon hierarchy and Spawn World badges), Asteroid Belts, and **Scene Environment** (`Skybox & Main Camera`).
+- **Center Interactive 2D Orrery Map** (`SolarSystemMapCanvas`) — deep-space polar orbital grid showing star coronas, lit planet discs with atmosphere halos, tilted planetary rings, polar aurora arcs, orbital tracks, and dotted asteroid belts. **Click** to select (syncs with Hierarchy/Inspector), **drag** any body to move its orbit live in 3D, **double-click** to frame in the 3D Scene View, **scroll** to zoom, **right-drag** to pan, and use **Fit All** / **Frame in Scene** / **Scene Setup**.
+- **Right Live Inspector Drawer** — commits edits on **Enter**, **LostFocus**, or slider drag and redraws the Scene View immediately:
+  - **Biome Map card** — dropdown of all `.biomegraph` files in `Assets/`, **`+ New Biome Map`** (generates an archetype-tailored `.biomegraph` in `Assets/BiomeGraph/`, assigns & applies it, and opens it in the Biome Graph editor), **`Browse Existing…`**, **`Open in Biome Graph`** (auto-floats the Biome Graph window when opened from a floating Solar System window), and **`Apply / Rebuild`**.
+  - **Orbit & World Position** — live-linked `World X/Y/Z`, `Orbit Dist (m)`, and `Orbit Angle°` synced with 2D map dragging.
+  - **Planet Terrain & Water fields** — `Radius` (with `Moon 300`, `1×`, `2×`, `5×`, `10×` preset pills), `Seed` (+ **Random**), `SeaLevelFraction`, LOD/chunk budgets, caves/water, climate/geology biases, and water/underwater surface controls. Lightweight fields sync immediately via `PlanetTerrain.SyncLiveConfig`; geometry/climate changes trigger debounced async rebuilds via `PlanetTerrain.RebuildFromSettings` without blocking the UI thread.
+  - **Atmosphere, Clouds, Rings & Aurora** — toggle `PlanetAtmosphere`, pick presets, scrub `Time Of Day` live in Edit mode (`PlanetAtmosphere.RefreshPreviewState`), and tune clouds, rings, and polar auroras.
+  - **Ecosystem, Weather & Scene Objects** — toggle/configure `PlanetCollider`, `PlanetVegetationSystem`, `PlanetWeatherController`, `PlanetLifeStreaming`, `PlanetFaunaTableBehavior`, and `PlanetPlayerSpawner` (**Make Spawn World**), plus **Place Scene Object on Surface** to spawn primitives (`Cube`, `Sphere`, `Cylinder`, `Cone`, `Empty`) or any `.prefab`/3D model directly onto the planet crust at `(Lat°, Lon°)` aligned to local planet-up.
+  - **Stars, Asteroid Belts & Scene Setup** — Kelvin star quick-presets (`Red Dwarf`, `Yellow Sun`, `White Star`, `Blue Giant`), asteroid belt tuning with live debounced `Respawn()`, Space Skybox themes & HDRI picker, and Main Camera **Auto-Fit Far Clip to Solar System**.
+
+---
+
 ## Biome Graph Panel
 
 The Biome Graph panel provides a node-based biome authoring workflow for `PlanetTerrain`.
@@ -1119,7 +1139,7 @@ Custom bindings for registered commands live in `ProjectSettings/editor_shortcut
 |------|-------------|
 | **Reset Layout** | Restore default panel arrangement (floating panels are docked back first) |
 | **Layout Presets** | Save / load up to three custom layouts (Preset 1–3) |
-| **New ▸** | Open another tab: Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline, Profiler, Shader Editor, Biome Graph, Blueprint (`.blueprint` assets), Extensions Status, plus **Add-on panels** from extensions |
+| **New ▸** | Open another tab: Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline, Profiler, Shader Editor, Biome Graph, **Solar System** (auto-floats `SolarSystemCreatorPanel`), Blueprint (`.blueprint` assets), Extensions Status, plus **Add-on panels** from extensions |
 
 ### Settings Menu
 | Item | Description |
