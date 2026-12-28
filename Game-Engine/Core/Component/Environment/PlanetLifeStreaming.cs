@@ -70,6 +70,10 @@ public sealed class PlanetLifeStreaming : Behavior
     public int BoundWaterfallCount => _waterfallSprings.Length;
     /// <summary>Inspector readout — bound geyser recipes after biome graph apply.</summary>
     public int BoundGeyserCount => _geysers.Length;
+    /// <summary>Inspector readout — bound landmark POI recipes after biome graph apply.</summary>
+    public int BoundPoiCount => _landmarkPois.Length;
+    /// <summary>Inspector readout — live streamed landmark POIs near the camera.</summary>
+    public int ActivePoiCount => _activePois.Count;
     /// <summary>Inspector readout — live mist/steam emitters near the camera.</summary>
     public int ActiveMistCount => _activeEmitters.Count;
     /// <summary>Live waterfalls (visible under Waterfalls (Runtime) in hierarchy).</summary>
@@ -172,10 +176,23 @@ public sealed class PlanetLifeStreaming : Behavior
     const float StreamBandScale = 6f;
     const string WaterfallRootName = "Waterfalls (Runtime)";
 
+    sealed class StreamedPoi
+    {
+        public string Key = "";
+        public GameObject Go = null!;
+        public SN.Vector3 SeedDir;
+        public SN.Vector3 PlaceUp;
+        public float LastCrustRadius;
+    }
+
+    static readonly List<PlanetLifeStreaming> s_active = new();
+    static readonly HashSet<string> s_warnedPoiPaths = new(StringComparer.OrdinalIgnoreCase);
+
     readonly Dictionary<string, StreamedEmitter> _activeEmitters = new(StringComparer.Ordinal);
-    readonly Dictionary<string, GameObject> _activePois = new(StringComparer.Ordinal);
+    readonly Dictionary<string, StreamedPoi> _activePois = new(StringComparer.Ordinal);
     readonly List<string> _pruneBuf = new();
     float _streamTimer;
+    float _scenePoiTimer;
     GameObject? _waterfallRoot;
 
     // Waterfall search: walk the highland streams near the camera a few points per tick.
@@ -199,27 +216,47 @@ public sealed class PlanetLifeStreaming : Behavior
         for (int i = 0; i < behaviors.Count; i++)
         {
             if (behaviors[i] is not PlanetLifeStreaming existing) continue;
-            if (ReferenceEquals(existing, this)) return;
+            if (ReferenceEquals(existing, this)) break;
             gameObject.RemoveBehavior(this);
             return;
         }
+        if (!s_active.Contains(this))
+            s_active.Add(this);
+        SyncRecipesFromTerrain();
     }
 
     public override void OnDisable()
     {
+        s_active.Remove(this);
         base.OnDisable();
         ClearStreamedObjects();
     }
 
     public override void OnDestroy()
     {
+        s_active.Remove(this);
         ClearStreamedObjects();
         base.OnDestroy();
+    }
+
+    void SyncRecipesFromTerrain()
+    {
+        var cfg = GetComponent<PlanetTerrain>()?.Config;
+        if (cfg == null) return;
+        if (_landmarkPois.Length == 0 && cfg.LandmarkPois is { Length: > 0 })
+            _landmarkPois = cfg.LandmarkPois;
+        if (_geysers.Length == 0 && cfg.Geysers is { Length: > 0 })
+            _geysers = cfg.Geysers;
+        if (_waterfallSprings.Length == 0 && cfg.WaterfallSprings is { Length: > 0 })
+            _waterfallSprings = cfg.WaterfallSprings;
     }
 
     public void BindRecipe(PlanetRecipe? recipe)
     {
         ClearStreamedObjects();
+        s_warnedPoiPaths.Clear();
+        _streamTimer = 0f;
+        _scenePoiTimer = 0f;
         if (recipe == null)
         {
             _fauna = Array.Empty<FaunaLayerRecipe>();
@@ -238,9 +275,56 @@ public sealed class PlanetLifeStreaming : Behavior
         _landmarkPois = recipe.LandmarkPois ?? Array.Empty<LandmarkPoiRecipe>();
     }
 
+    /// <summary>
+    /// Stream landmark POIs in Edit-mode Scene View so authored landmarks appear when orbiting
+    /// or inspecting a planet without needing to enter Play mode. Spawned POIs are marked
+    /// <see cref="GameObject.IsRuntimeGenerated"/> so they are never saved into scene files.
+    /// </summary>
+    public static void TickSceneViewAll(SN.Vector3 cameraPos, float dt)
+    {
+        if (s_active.Count == 0) return;
+        float clampedDt = MathF.Min(0.25f, MathF.Max(0f, dt));
+        for (int i = 0; i < s_active.Count; i++)
+        {
+            var life = s_active[i];
+            if (life == null || !life.IsActiveAndEnabled || life.gameObject == null)
+                continue;
+            life.TickSceneViewPois(cameraPos, clampedDt);
+        }
+    }
+
+    void TickSceneViewPois(SN.Vector3 cameraPos, float dt)
+    {
+        var terrain = GetComponent<PlanetTerrain>();
+        if (terrain?.Config == null) return;
+        SyncRecipesFromTerrain();
+        if (_landmarkPois.Length == 0) return;
+
+        _scenePoiTimer -= dt;
+        if (_scenePoiTimer > 0f) return;
+        _scenePoiTimer = 0.5f;
+
+        var config = terrain.Config;
+        var worldCenter = SceneGraphUtil.AccumulateWorld(gameObject!).Translation;
+        var camVec = cameraPos - worldCenter;
+        float camDist = camVec.Length();
+        if (camDist < 1f) return;
+        var camDir = camVec / camDist;
+        float worldScale = MathF.Max(0.0001f, config.WorldRadiusScale);
+        float streamRadius = MathF.Max(140f, config.Radius * 0.18f);
+        float maxAng = Math.Clamp(streamRadius / MathF.Max(1f, config.Radius), 0.04f, 0.55f);
+
+        if (config.GeologyNoise == null)
+            config.GeologyNoise = new Game_Engine.Core.Noise.SimplexNoise(config.Seed + 11000);
+
+        float poiAng = Math.Clamp(maxAng * 2.2f, 0.12f, 0.85f);
+        UpdateLandmarkPois(terrain, config, camDir, poiAng, worldScale, maxSpawnsPerTick: 2);
+    }
+
     public override void Update()
     {
         if (gameObject == null) return;
+        SyncRecipesFromTerrain();
         bool hasEmitters = _geysers.Length > 0 || _waterfallSprings.Length > 0;
         bool hasPois = _landmarkPois.Length > 0;
         if (!hasEmitters && !hasPois) return;
@@ -290,8 +374,8 @@ public sealed class PlanetLifeStreaming : Behavior
         if (hasPois)
         {
             // Landmarks are sparse globe anchors — stream a wider cone than mist emitters.
-            float poiAng = Math.Clamp(maxAng * 1.85f, 0.08f, 0.75f);
-            UpdateLandmarkPois(terrain, config, camDir, poiAng, worldScale);
+            float poiAng = Math.Clamp(maxAng * 2.2f, 0.12f, 0.85f);
+            UpdateLandmarkPois(terrain, config, camDir, poiAng, worldScale, maxSpawnsPerTick: 3);
         }
     }
 
@@ -1123,7 +1207,13 @@ public sealed class PlanetLifeStreaming : Behavior
 
     // ───────────────────────────── landmark POIs ─────────────────────────────
 
-    void UpdateLandmarkPois(PlanetTerrain terrain, PlanetConfig config, SN.Vector3 camDir, float maxAng, float worldScale)
+    void UpdateLandmarkPois(
+        PlanetTerrain terrain,
+        PlanetConfig config,
+        SN.Vector3 camDir,
+        float maxAng,
+        float worldScale,
+        int maxSpawnsPerTick = 3)
     {
         float cosCut = MathF.Cos(maxAng * 1.4f);
         float cosDespawn = MathF.Cos(maxAng * 1.85f);
@@ -1131,31 +1221,47 @@ public sealed class PlanetLifeStreaming : Behavior
         _pruneBuf.Clear();
         foreach (var kv in _activePois)
         {
-            var localPos = new SN.Vector3((float)kv.Value.Transform.Position.X,
-                                          (float)kv.Value.Transform.Position.Y,
-                                          (float)kv.Value.Transform.Position.Z);
+            var sp = kv.Value;
+            var localPos = new SN.Vector3((float)sp.Go.Transform.Position.X,
+                                          (float)sp.Go.Transform.Position.Y,
+                                          (float)sp.Go.Transform.Position.Z);
             float len = localPos.Length();
             if (len < 1e-3f || SN.Vector3.Dot(localPos / len, camDir) < cosDespawn)
                 _pruneBuf.Add(kv.Key);
         }
         for (int i = 0; i < _pruneBuf.Count; i++)
         {
-            if (_activePois.Remove(_pruneBuf[i], out var go))
+            if (_activePois.Remove(_pruneBuf[i], out var sp))
             {
                 RemoveRoofShelter(_pruneBuf[i]);
-                go.RemoveFromParent();
+                sp.Go.RemoveFromParent();
+            }
+        }
+
+        // Re-seat already-spawned POIs when chunk LOD refines underneath them so
+        // buildings spawned at coarse LOD do not float or sink underground on approach.
+        foreach (var sp in _activePois.Values)
+        {
+            var fresh = terrain.SampleVegetationAnchorLocal(sp.SeedDir);
+            float freshR = fresh.Length();
+            if (freshR > 1f && MathF.Abs(freshR - sp.LastCrustRadius) > 0.15f)
+            {
+                SeatLandmarkOnCrust(sp.Go, fresh, sp.PlaceUp);
+                RegisterRoofShelter(sp.Key, sp.Go, sp.PlaceUp);
+                sp.LastCrustRadius = freshR;
             }
         }
 
         if (_activePois.Count >= MaxActivePois) return;
 
+        int spawnedThisTick = 0;
         var biomeMap = terrain.BiomeMap;
-        for (int i = 0; i < _landmarkPois.Length && _activePois.Count < MaxActivePois; i++)
+        for (int i = 0; i < _landmarkPois.Length && _activePois.Count < MaxActivePois && spawnedThisTick < maxSpawnsPerTick; i++)
         {
             var poi = _landmarkPois[i];
             if (string.IsNullOrWhiteSpace(poi.PrefabPath)) continue;
             var dirs = PlanetSurfaceUtility.GetLandmarkPoiAnchors(config, poi, i);
-            for (int k = 0; k < dirs.Length && _activePois.Count < MaxActivePois; k++)
+            for (int k = 0; k < dirs.Length && _activePois.Count < MaxActivePois && spawnedThisTick < maxSpawnsPerTick; k++)
             {
                 var seedDir = dirs[k];
                 if (SN.Vector3.Dot(seedDir, camDir) < cosCut) continue;
@@ -1169,6 +1275,7 @@ public sealed class PlanetLifeStreaming : Behavior
                 var spawned = TryInstantiatePoiAsset(poi.PrefabPath);
                 if (spawned == null) continue;
                 spawned.Name = $"{(string.IsNullOrWhiteSpace(poi.PoiId) ? "POI" : poi.PoiId)}_{i}_{k}";
+                spawned.IsRuntimeGenerated = true;
 
                 float sc = MathF.Max(0.05f, poi.Scale);
                 spawned.Transform.Scale = new Vector3(sc, sc, sc);
@@ -1183,7 +1290,16 @@ public sealed class PlanetLifeStreaming : Behavior
                 AttachLandmarkClearZone(spawned, placeUp);
                 RegisterRoofShelter(key, spawned, placeUp);
 
-                _activePois[key] = spawned;
+                _activePois[key] = new StreamedPoi
+                {
+                    Key = key,
+                    Go = spawned,
+                    SeedDir = SN.Vector3.Normalize(seedDir),
+                    PlaceUp = placeUp,
+                    LastCrustRadius = crustLocal.Length()
+                };
+                spawnedThisTick++;
+                Log.Info($"[LandmarkPOI] Spawned '{spawned.Name}' from '{poi.PrefabPath}' (active={_activePois.Count})");
             }
         }
     }
@@ -1227,7 +1343,8 @@ public sealed class PlanetLifeStreaming : Behavior
             crustLocal = dir * crustR;
 
         placeUp = dir;
-        if (poi.AlignToNormal && TrySampleLandmarkSlopeNormal(terrain, dir, out var surfN))
+        bool hasSlopeNormal = TrySampleLandmarkSlopeNormal(terrain, config, dir, out var surfN);
+        if (poi.AlignToNormal && hasSlopeNormal)
         {
             if (SN.Vector3.Dot(surfN, placeUp) < 0f) surfN = -surfN;
             placeUp = SN.Vector3.Normalize(SN.Vector3.Lerp(placeUp, surfN, 0.65f));
@@ -1235,9 +1352,9 @@ public sealed class PlanetLifeStreaming : Behavior
 
         float minSlope = MathF.Max(0f, poi.MinSlope);
         float maxSlope = poi.MaxSlope > 0.5f ? poi.MaxSlope : 32f;
-        if (TrySampleLandmarkSlopeNormal(terrain, dir, out var nForSlope))
+        if (hasSlopeNormal)
         {
-            float align = Math.Clamp(SN.Vector3.Dot(SN.Vector3.Normalize(nForSlope), dir), -1f, 1f);
+            float align = Math.Clamp(SN.Vector3.Dot(SN.Vector3.Normalize(surfN), dir), -1f, 1f);
             float slopeDeg = MathF.Acos(align) * (180f / MathF.PI);
             if (slopeDeg < minSlope || slopeDeg > maxSlope)
                 return false;
@@ -1274,7 +1391,7 @@ public sealed class PlanetLifeStreaming : Behavior
         return false;
     }
 
-    static bool TrySampleLandmarkSlopeNormal(PlanetTerrain terrain, SN.Vector3 dir, out SN.Vector3 normal)
+    static bool TrySampleLandmarkSlopeNormal(PlanetTerrain terrain, PlanetConfig config, SN.Vector3 dir, out SN.Vector3 normal)
     {
         normal = dir;
         dir = SN.Vector3.Normalize(dir);
@@ -1282,10 +1399,12 @@ public sealed class PlanetLifeStreaming : Behavior
         if (t.LengthSquared() < 1e-8f) t = SN.Vector3.UnitX;
         t = SN.Vector3.Normalize(t);
         var b = SN.Vector3.Normalize(SN.Vector3.Cross(dir, t));
-        const float eps = 0.0018f;
-        var p0 = terrain.SampleVegetationAnchorLocal(dir);
-        var pT = terrain.SampleVegetationAnchorLocal(SN.Vector3.Normalize(dir + t * eps));
-        var pB = terrain.SampleVegetationAnchorLocal(SN.Vector3.Normalize(dir + b * eps));
+        // Sample exact heightfield/cubemap with a meter-scaled ~4 m step rather than
+        // quantized coarse LOD chunk triangles (which obliterate flattened pads at long range).
+        float eps = Math.Clamp(4f / MathF.Max(1f, config.Radius), 0.00025f, 0.004f);
+        var p0 = terrain.SampleLocalCrustPoint(dir);
+        var pT = terrain.SampleLocalCrustPoint(SN.Vector3.Normalize(dir + t * eps));
+        var pB = terrain.SampleLocalCrustPoint(SN.Vector3.Normalize(dir + b * eps));
         var n = SN.Vector3.Cross(pT - p0, pB - p0);
         if (n.LengthSquared() < 1e-8f) return false;
         n = SN.Vector3.Normalize(n);
@@ -1461,22 +1580,40 @@ public sealed class PlanetLifeStreaming : Behavior
     {
         try
         {
-            string resolved = path;
+            string normalized = path.Trim().Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            string resolved = normalized;
             if (!Path.IsPathRooted(resolved))
             {
                 string? root = ProjectService.Current?.RootPath;
                 if (!string.IsNullOrEmpty(root))
-                    resolved = Path.Combine(root, resolved);
+                {
+                    string candidate = Path.Combine(root, normalized);
+                    if (File.Exists(candidate))
+                        resolved = candidate;
+                }
+                if (!File.Exists(resolved))
+                {
+                    string dataCandidate = Path.Combine(AppContext.BaseDirectory, "Data", normalized);
+                    if (File.Exists(dataCandidate))
+                        resolved = dataCandidate;
+                }
             }
-            if (!File.Exists(resolved)) return null;
+            if (!File.Exists(resolved))
+            {
+                if (s_warnedPoiPaths.Add(path))
+                    Log.Warning($"[LandmarkPOI] Asset not found: '{path}' (resolved='{resolved}')");
+                return null;
+            }
 
             string ext = Path.GetExtension(resolved);
             if (ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase))
                 return Prefab.Load(resolved)?.Instantiate();
             return ModelImporter.ImportModel(resolved);
         }
-        catch
+        catch (Exception ex)
         {
+            if (s_warnedPoiPaths.Add(path))
+                Log.Warning($"[LandmarkPOI] Failed to load '{path}': {ex.Message}");
             return null;
         }
     }
@@ -1520,8 +1657,8 @@ public sealed class PlanetLifeStreaming : Behavior
     {
         foreach (var se in _activeEmitters.Values)
             DestroyStreamed(se.Go);
-        foreach (var go in _activePois.Values)
-            go.RemoveFromParent();
+        foreach (var sp in _activePois.Values)
+            sp.Go.RemoveFromParent();
         _activeEmitters.Clear();
         _activePois.Clear();
         s_roofs.Clear();

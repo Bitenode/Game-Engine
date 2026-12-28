@@ -40,6 +40,36 @@ public sealed class PlanetTerrain : Behavior
     [Persist] public int Seed { get; set; } = 42;
     [Persist] public bool EnableCaves { get; set; } = true;
     [Persist] public bool EnableWater { get; set; } = true;
+
+    // ── Customizable planet water surface rendering ──
+    [Persist, Range(0f, 3f)] public float WaterWaveScale { get; set; } = 1.0f;
+    [Persist, Range(0f, 3f)] public float WaterWaveSpeed { get; set; } = 1.0f;
+    [Persist, Range(0f, 2f)] public float WaterRippleStrength { get; set; } = 1.0f;
+    [Persist, Range(0.25f, 4f)] public float WaterRippleScale { get; set; } = 1.0f;
+    [Persist, Range(0.02f, 0.8f)] public float WaterRoughness { get; set; } = 0.08f;
+    [Persist, Range(1f, 8f)] public float WaterFresnelPower { get; set; } = 4.2f;
+    [Persist, Range(0f, 1.5f)] public float WaterReflectivity { get; set; } = 0.72f;
+    [Persist, Range(0.15f, 1f)] public float WaterTransparency { get; set; } = 0.78f;
+    [Persist, Range(0f, 2f)] public float WaterScatterStrength { get; set; } = 0.55f;
+    [Persist] public bool WaterFoamEnabled { get; set; } = true;
+    [Persist, Range(0f, 2f)] public float WaterFoamIntensity { get; set; } = 0.55f;
+    [Persist, Range(0.05f, 1f)] public float WaterFoamThreshold { get; set; } = 0.45f;
+    [Persist] public SN.Vector3 WaterFoamColor { get; set; } = new(0.92f, 0.96f, 1.0f);
+
+    // ── Customizable underwater post-processing ──
+    /// <summary>When true, overrides the biome/water-body tint, fog density, caustic strength, and distortion below.</summary>
+    [Persist] public bool CustomizeUnderwater { get; set; } = false;
+    [Persist] public SN.Vector3 UnderwaterTint { get; set; } = new(0.06f, 0.22f, 0.34f);
+    [Persist, Range(0f, 0.5f)] public float UnderwaterFogDensity { get; set; } = 0.065f;
+    [Persist, Range(0f, 1.5f)] public float UnderwaterCausticStrength { get; set; } = 0.45f;
+    [Persist, Range(0.3f, 4f)] public float UnderwaterCausticScale { get; set; } = 1.0f;
+    [Persist, Range(0f, 3f)] public float UnderwaterCausticSpeed { get; set; } = 1.0f;
+    [Persist, Range(0f, 0.02f)] public float UnderwaterDistortion { get; set; } = 0.0035f;
+    [Persist, Range(0f, 2f)] public float UnderwaterAbsorption { get; set; } = 1.0f;
+    [Persist, Range(0f, 1.5f)] public float UnderwaterGodRays { get; set; } = 0.45f;
+    [Persist, Range(0f, 1.5f)] public float UnderwaterParticles { get; set; } = 0.35f;
+    [Persist, Range(0f, 1f)] public float UnderwaterVignette { get; set; } = 0.38f;
+    [Persist, Range(0f, 1f)] public float UnderwaterChromatic { get; set; } = 0.25f;
     [Persist] public int MaxActiveChunks { get; set; } = 120;
     [Persist] public float MacroFrequency { get; set; } = 0.0015f;
     [Persist] public float RidgeStrength { get; set; } = 0f;
@@ -4063,12 +4093,26 @@ public sealed class PlanetTerrain : Behavior
     /// <summary>A walk step that would enter dug air under the roof.</summary>
     public bool StepEntersTunnel(SN.Vector3 fromWorld, SN.Vector3 toWorld)
     {
-        if (ContainsTunnelAir(toWorld))
-            return true;
-        // Along the step only. A probe toward the planet center falls through the
-        // roof of any cave you walk over.
+        bool toTunnel = ContainsTunnelAir(toWorld);
         var mid = (fromWorld + toWorld) * 0.5f;
-        return ContainsTunnelAir(mid);
+        bool midTunnel = !toTunnel && ContainsTunnelAir(mid);
+        if (!toTunnel && !midTunnel)
+            return false;
+
+        // Sprinting at a cliff can step into a cave behind solid rock.
+        // Only enter a tunnel when the step stays in open air instead of crossing crust.
+        var sampler = CreateDensitySampler();
+        if (sampler != null)
+        {
+            var end = toTunnel ? toWorld : mid;
+            for (int i = 1; i <= 3; i++)
+            {
+                var p = SN.Vector3.Lerp(fromWorld, end, i * 0.25f);
+                if (sampler.SampleDensity(WorldToLocal(p)) <= 0.02f)
+                    return false;
+            }
+        }
+        return true;
     }
 
     void NotifyVegetationSurfaceEdit(SN.Vector3 worldCenter, float worldRadius)

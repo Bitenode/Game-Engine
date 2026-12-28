@@ -245,5 +245,94 @@ public sealed class ParticleWaterTests : IDisposable
         Assert.Contains("uOpaqueDepth", water);
 
         Assert.DoesNotContain("noise3(", Builtin("Planet/PlanetClouds.frag.glsl").Replace("cloudNoise3(", ""));
+
+        // Upgraded PlanetWater + customizable Underwater post-process (Desktop + OpenGL ES).
+        var pwVert = Builtin("Planet/PlanetWater.vert.glsl");
+        var pwFrag = Builtin("Planet/PlanetWater.frag.glsl");
+        Assert.Contains("uWaterWaveSpeed", pwVert);
+        Assert.Contains("vWaveCrest", pwVert);
+        Assert.Contains("evalWaterDetailNormal", pwFrag);
+        Assert.Contains("evalWaterGgxSpec", pwFrag);
+        Assert.Contains("evalWaterFoam", pwFrag);
+        Assert.Contains("uWaterRippleStrength", pwFrag);
+        Assert.Contains("uWaterRoughness", pwFrag);
+        Assert.Contains("uWaterScatterStrength", pwFrag);
+        Assert.DoesNotContain("43758.5453", pwFrag);
+        Assert.Contains("evalWaterDetailNormal", Builtin("Planet/PlanetWater.frag.glsl", es: true));
+
+        var postFrag = Builtin("PostProcess/PostProcess.frag.glsl");
+        Assert.Contains("UwVoronoiCaustic", postFrag);
+        Assert.Contains("UwGodRays", postFrag);
+        Assert.Contains("UwParticles", postFrag);
+        Assert.Contains("uUnderwaterCausticScale", postFrag);
+        Assert.Contains("uUnderwaterCausticSpeed", postFrag);
+        Assert.Contains("uUnderwaterAbsorption", postFrag);
+        Assert.Contains("uUnderwaterGodRays", postFrag);
+        Assert.Contains("uUnderwaterParticles", postFrag);
+        Assert.Contains("uUnderwaterVignette", postFrag);
+        Assert.Contains("uUnderwaterChromatic", postFrag);
+        Assert.Contains("UwVoronoiCaustic", Builtin("PostProcess/PostProcess.frag.glsl", es: true));
+    }
+
+    [Fact]
+    public void CustomizableWaterAndUnderwaterProperties_HaveSensibleDefaults()
+    {
+        var planet = new PlanetTerrain();
+        Assert.Equal(1.0f, planet.WaterWaveScale);
+        Assert.Equal(1.0f, planet.WaterWaveSpeed);
+        Assert.Equal(1.0f, planet.WaterRippleStrength);
+        Assert.Equal(0.08f, planet.WaterRoughness);
+        Assert.True(planet.WaterFoamEnabled);
+        Assert.False(planet.CustomizeUnderwater);
+        Assert.True(planet.UnderwaterGodRays > 0f);
+        Assert.True(planet.UnderwaterParticles > 0f);
+        Assert.True(planet.UnderwaterAbsorption > 0f);
+
+        var water = new Water();
+        Assert.Equal(1.0f, water.UnderwaterCausticScale);
+        Assert.Equal(1.0f, water.UnderwaterCausticSpeed);
+        Assert.Equal(1.0f, water.UnderwaterAbsorption);
+        Assert.True(water.UnderwaterGodRays > 0f);
+        Assert.True(water.UnderwaterParticles > 0f);
+        Assert.True(water.UnderwaterVignette > 0f);
+    }
+
+    [Fact]
+    public void WeatherPrecipitation_IsSuppressedWhileUnderwater()
+    {
+        var waterGo = new GameObject("TestPool");
+        waterGo.Transform.Position = new Vector3(0, 10, 0);
+        var water = waterGo.AddBehavior<Water>();
+        water.Width = 40f;
+        water.Length = 40f;
+        water.WaveAmplitude = 0f;
+        water.Wave2Amplitude = 0f;
+        water.OnEnable();
+        try
+        {
+            var weather = new PlanetWeatherController();
+            var sheltered = typeof(PlanetWeatherController).GetMethod(
+                "IsPrecipitationSheltered",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+            Assert.True((bool)sheltered.Invoke(weather, new object[] { new SN.Vector3(0f, 5f, 0f) })!);
+            Assert.False((bool)sheltered.Invoke(weather, new object[] { new SN.Vector3(0f, 15f, 0f) })!);
+        }
+        finally
+        {
+            water.OnDisable();
+        }
+    }
+
+    [Fact]
+    public void WeatherFogColor_TracksLocalDayAndNightOnThePlanet()
+    {
+        var day = PlanetWeatherController.ComputeWeatherFogColor(PlanetWeatherState.Snow, sunElevation: 0.7f, ambient: 0.35f);
+        var night = PlanetWeatherController.ComputeWeatherFogColor(PlanetWeatherState.Snow, sunElevation: -0.5f, ambient: 0.12f);
+
+        Assert.True(day.X > 0.5f && day.Z > 0.6f, $"Expected bright daytime snow mist, got {day}");
+        Assert.True(night.X < 0.05f && night.Y < 0.05f && night.Z < 0.08f,
+            $"Night fog should stay dark instead of glowing white against the night sky, got {night}");
+        Assert.True(night.Z > night.X, "Night fog should lean cool dark navy.");
     }
 }

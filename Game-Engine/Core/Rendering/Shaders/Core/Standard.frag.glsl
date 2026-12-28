@@ -1,4 +1,6 @@
 #version 330 core
+#pragma shader_feature MAT_UNTEXTURED MAT_ALBEDO MAT_MAPS
+#pragma multi_compile SHADOW_HARD SHADOW_PCF SHADOW_SOFT
 
 in vec3 vWorldPos;
 in vec3 vWorldNormal;
@@ -6,48 +8,18 @@ in vec2 vUV;
 in vec4 vShadowCoord;
 in vec4 vWorldTangent;
 
-// Material
-uniform vec4  uBaseColor;       // RGBA tint
-uniform float uRoughness;
-uniform float uMetallic;
-uniform float uAlphaCutoff;
-uniform int   uTransparent;
-uniform int   uDoubleSided;
+#include "Common/MaterialGlobals.glsl"
+#include "Common/ObjectGlobals.glsl"
 
 // Albedo texture
 uniform sampler2D uAlbedoTex;
-uniform int       uHasAlbedoTex;
-
 uniform sampler2D uOpacityTex;
-uniform int       uHasOpacityTex;
-uniform float     uLumaClip;
-
-// Normal map
 uniform sampler2D uNormalMap;
-uniform int       uHasNormalMap;
-uniform float     uNormalStrength;
-
-// Specular map
 uniform sampler2D uSpecularTex;
-uniform int       uHasSpecularTex;
-
-// Metallic map
 uniform sampler2D uMetallicTex;
-uniform int       uHasMetallicTex;
-
-// Roughness map
 uniform sampler2D uRoughnessTex;
-uniform int       uHasRoughnessTex;
-
-// Ambient occlusion map
 uniform sampler2D uAOTex;
-uniform int       uHasAOTex;
-
-// Emissive
 uniform sampler2D uEmissiveTex;
-uniform int       uHasEmissiveTex;
-uniform vec3      uEmissiveColor;
-uniform float     uEmissiveIntensity;
 
 // Global UBOs + Shadow (cascaded shadow maps) + Cook-Torrance PBR
 #include "Common/FrameGlobals.glsl"
@@ -84,12 +56,6 @@ uniform vec3  uPlanetCenter;
 uniform float uPlanetFillRadius;   // > 0: fill only inside this shell (per pixel); 0: everywhere
 uniform float uShadowBias;
 uniform vec3  uSunDir;          // direction FROM sun (for slope bias)
-uniform int   uNoReceiveShadows; // MeshRenderer.ReceiveShadows == false (default 0 = receive)
-uniform int   uIsVegetation;
-uniform float uSunIntensity;
-uniform float uWetness;
-uniform float uSnow;
-uniform float uCloudiness;
 
 // HDR output & rendering debug view
 uniform int   uHdrOutput;       // 0 = apply Reinhard in-shader (LDR target), 1 = linear HDR output
@@ -111,6 +77,7 @@ void main()
     vec3 geoN = N;
 
     // Normal mapping (vertex tangent TBN; screen-space derivative TBN when the mesh has no tangents)
+#if !defined(MAT_UNTEXTURED) && !defined(MAT_ALBEDO)
     if (uHasNormalMap == 1)
     {
         vec3 tnm = texture(uNormalMap, vUV).rgb;
@@ -127,9 +94,16 @@ void main()
         if (dot(N, geoN) < 0.1)
             N = normalize(mix(N, geoN, 0.5));
     }
+#endif
 
     // Albedo
     vec4 albedo = uBaseColor;
+#if defined(MAT_UNTEXTURED)
+    float maskA = albedo.a;
+#elif defined(MAT_ALBEDO)
+    albedo *= texture(uAlbedoTex, vUV);
+    float maskA = albedo.a;
+#else
     if (uHasAlbedoTex != 0)
         albedo *= texture(uAlbedoTex, vUV);
 
@@ -141,6 +115,7 @@ void main()
         float albedoA = albedo.a < 0.001 ? 1.0 : albedo.a;
         maskA = albedoA * texture(uOpacityTex, vUV).r;
     }
+#endif
 
     bool linearCs = uLinearColorSpace;
     if (linearCs) g_ShadowMinVisibility = 0.0;
@@ -154,30 +129,39 @@ void main()
     bool clipAlpha = false;
     if (uTransparent != 0)
         clipAlpha = maskA < uAlphaCutoff;
+#if defined(MAT_UNTEXTURED)
+    // Untextured opaque: no albedo/luma clip.
+#elif defined(MAT_ALBEDO)
+    else
+    {
+        bool byMask = (uAlphaCutoff > 0.0005) && (maskA < uAlphaCutoff);
+        clipAlpha = byMask || darkBackdrop;
+    }
+#else
     else if (uHasAlbedoTex != 0)
     {
         bool byMask = (uAlphaCutoff > 0.0005) && (maskA < uAlphaCutoff);
         clipAlpha = byMask || darkBackdrop;
     }
+#endif
     if (clipAlpha)
         discard;
 
     // Per-pixel PBR parameters from texture maps
     float roughness = clamp(uRoughness, 0.04, 1.0);
+    float metallic = clamp(uMetallic, 0.0, 1.0);
+    float aoFactor = 1.0;
+    float specMask = 1.0;
+#if !defined(MAT_UNTEXTURED) && !defined(MAT_ALBEDO)
     if (uHasRoughnessTex == 1)
         roughness = clamp(texture(uRoughnessTex, vUV).r, 0.04, 1.0);
-
-    float metallic = clamp(uMetallic, 0.0, 1.0);
     if (uHasMetallicTex == 1)
         metallic = clamp(texture(uMetallicTex, vUV).r, 0.0, 1.0);
-
-    float aoFactor = 1.0;
     if (uHasAOTex == 1)
         aoFactor = texture(uAOTex, vUV).r;
-
-    float specMask = 1.0;
     if (uHasSpecularTex == 1)
         specMask = clamp(texture(uSpecularTex, vUV).r, 0.0, 1.0);
+#endif
 
     // Primary light direction (uLightDir is FROM the light; negate for TOWARD the light)
     vec3 L;
@@ -367,8 +351,10 @@ void main()
 
     // Emissive (bypasses lighting & AO)
     vec3 emissive = uEmissiveColor * uEmissiveIntensity;
+#if !defined(MAT_UNTEXTURED) && !defined(MAT_ALBEDO)
     if (uHasEmissiveTex == 1)
         emissive *= texture(uEmissiveTex, vUV).rgb;
+#endif
     color += emissive;
 
     float alpha = (uTransparent != 0) ? maskA : 1.0;

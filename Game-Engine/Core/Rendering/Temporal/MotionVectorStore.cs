@@ -138,12 +138,20 @@ public sealed class MotionVectorStore
     /// Sets <c>uPrevModel</c> (and, for skinned draws, the previous bone palette) on a G-buffer draw.
     /// Without an active recording store the current transform is used, i.e. camera-only motion.
     /// </summary>
+    public static SN.Matrix4x4 PreviousModelOrCurrent(object key, in SN.Matrix4x4 world)
+    {
+        var store = s_active;
+        return store != null && store.Recording ? store.PreviousModel(key, world) : world;
+    }
+
     public static void BindPrevious(GlobalUniforms globals, ShaderProgram shader, object key, in SN.Matrix4x4 world,
         ReadOnlySpan<SN.Matrix4x4> currentBones)
     {
         var store = s_active;
         bool rec = store != null && store.Recording;
-        shader.SetMatrix4("uPrevModel", rec ? store!.PreviousModel(key, world) : world);
+        var prev = rec ? store!.PreviousModel(key, world) : world;
+        if (!shader.HasObjectUniformBlock)
+            shader.SetMatrix4("uPrevModel", prev);
         if (currentBones.IsEmpty) return;
         if (!s_blockBound.TryGetValue(shader, out _))
         {

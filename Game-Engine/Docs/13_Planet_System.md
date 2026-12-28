@@ -355,6 +355,7 @@ Grass registration comes from `PlanetVegetationSystem` (procedural carpet + prof
 When `PlanetVegetationSystem.UseGpuInstancedTrees` is true (default), imported tree meshes within the near ring (~**240 m**, up to **480–640** instances desktop / **48** on `XBOX_UWP`) are instanced instead of spawning a `GameObject` per tree:
 
 - **Batching** — `(PlanetVegetationSystem owner, Mesh, Material, DoubleSided)`; packed **48 bytes/instance** (`posScale`, `upYaw`, `tint`) at attributes **5–7**, `Standard.vert` `uInstanced = 1`
+- **ObjectGlobals UBO** — each instanced batch calls `ObjectDraw.Upload` into binding **5** so `uInstanced`, weather tint, and model state are not left over from the previous non-instanced draw (e.g. the player body)
 - **Slots** — O(1) swap-remove; visible instances are frustum-culled on CPU, then uploaded each frame
 - **Templates** — spawn waits until `GetOrLoadTreeTemplate` has a visual (`ImportedTreeTemplate.Source` hierarchy kept live so pine needle UVs are not lost in JSON bake); see [Imported models & template cache](#imported-models--template-cache)
 - **Play collision** — up to **20** invisible trunk `MeshCollider` + `TreeTrunk` proxies follow the closest instances for chop/collision without one GO per tree
@@ -583,7 +584,12 @@ Water pass state: double-sided (`CullFace` off), `DepthFunc.Lequal`, **depth wri
 
 Near the surface, wave amplitude in the vertex shader is reduced (~0.08 vs 0.4 orbit) to limit mesh swimming artifacts.
 
-Shader: `PlanetWaterVert` / `PlanetWaterFrag` — Gerstner-style radial waves, Fresnel sky/atmosphere reflection, per-body color arrays (`uBodyShallow/Deep/Deepest[8]`), shore biome tint from packed UV.x, mask discard when `waterMask < 0.02`. Slot **6** is lava (orange/black). Slot **7** is a reserved dark fallback. The renderer always binds **8** biome albedo slots (white texture + default tiling when a layer is missing) so unused indices do not sample garbage.
+**Vertex shader (`PlanetWater.vert.glsl`):** three Gerstner swells with crest factor for foam; sphere-seamless detail driven by `PlanetTerrain` **`WaterWaveScale`** / **`WaterWaveSpeed`**. Lava uses gentle upward **`planetLavaHeave`** (thermal heave) instead of ocean swells. **Flat varyings** `vBodyIdx` and `vShoreBiomeIdx` (not interpolated packed UV) so triangles spanning river→lake/ocean seams never classify as lava (body index **6**) mid-blend.
+
+**Fragment shader (`PlanetWater.frag.glsl`):**
+- **Open water** — procedural ripples (`evalWaterDetailNormal`), dual-lobe GGX sun glint, Schlick Fresnel, atmosphere reflection, turquoise subsurface scatter, organic crest foam (`evalWaterFoam`). Inspector-tunable via **`WaterRippleStrength/Scale`**, **`WaterRoughness`**, **`WaterFresnelPower`**, **`WaterReflectivity`**, **`WaterTransparency`**, **`WaterScatterStrength`**, **`WaterFoam*`** on `PlanetTerrain`.
+- **Lava (slot 6)** — 3D Voronoi basalt crust cells, domain-warped noise, blackbody heat color (`lavaBlackbody`: dark rock → cherry → molten orange → HDR core), rocky perturbed normals, glassy specular. **Rivers** use body index **7** on compiled `LavaRiver` paths; caldera pools share the lava shading path.
+- Per-body shallow/deep/deepest color arrays (`uBodyShallow/Deep/Deepest[8]`), shore biome tint from `vShoreBiomeIdx`, mask discard when `waterMask < 0.02`. The renderer always binds **8** biome albedo slots (white texture + default tiling when a layer is missing) so unused indices do not sample garbage.
 
 ### Underwater (`UnderwaterQuery`)
 
@@ -601,14 +607,25 @@ Used by post-processing, `Rigidbody`, and `RigidbodyPlayer`. Swim **physics** an
 
 **Submerged (`IsPlanetSubmerged`):** the first-person `LookEye` (or eye stand) is ≥ **0.30 m** under the water table (clears at ≤ **0.10 m**). Holding Ctrl on the surface is not enough.
 
-**Underwater post (`GetState` + Game View):**
+**Underwater post (`GetState` + `PostProcess.frag.glsl`):**
 1. Sample `SampleWaterSurface` along the camera radial; require `Mask ≥ 0.04`. Skip lava.
 2. Camera must be ≥ **0.28 m** under that table (not merely “in the swim volume”).
 3. Skip deep cave air (`camera < crust − 2.5 m`).
 4. If a live `RigidbodyPlayer` exists, require `IsPlanetSwimming && IsPlanetSubmerged`. Scene View with no player still uses the camera vs the water table.
-5. Weather wetness / snow / land fog do **not** run in this pass.
+5. Weather wetness / snow / land fog do **not** run in this pass. **`PlanetWeatherController`** also suppresses rain/snow emission and overlay draws while submerged.
 
-Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors when kind is ocean/lake/pond; rivers use the planet `OceanBiome` preset.
+**Post pass effects:** dual-layer Voronoi caustics, volumetric god rays toward the sun, marine snow / micro-bubbles, Beer-Lambert depth absorption, vertical tint gradient, dual-frequency liquid refraction wobble, edge chromatic dispersion, vignette.
+
+**Customization (`PlanetTerrain` + planar `Water`):**
+
+| When | Fields |
+|------|--------|
+| Biome defaults | Ocean/lake/pond `PlanetWaterBody` deep colors + `OceanBiome` underwater tables |
+| `PlanetTerrain.CustomizeUnderwater` = **true** | Overrides tint, fog density, caustic strength, distortion |
+| Always on planet | `UnderwaterCausticScale/Speed`, `UnderwaterAbsorption`, `UnderwaterGodRays`, `UnderwaterParticles`, `UnderwaterVignette`, `UnderwaterChromatic` |
+| Planar `Water` | Full set including caustic scale/speed and absorption (no separate customize toggle) |
+
+Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors when kind is ocean/lake/pond; rivers use the planet `OceanBiome` preset unless **`CustomizeUnderwater`** overrides.
 
 **Game View note:** Paused play mode still renders the last frame; only **Stopped** clears to the dark editor backdrop.
 
@@ -712,12 +729,14 @@ Additional runtime state:
 
 `RigidbodyPlayer` is planet-aware and uses `Rigidbody.LocalUp`:
 
+- **Tangent transport** — `_surfaceForward` is parallel-transported on the cube-sphere (`PlanetSurfaceFrame.Transport` / `RotateYaw`) instead of a fixed world-XZ yaw vector, so WASD and camera facing stay stable far from the spawn pole
 - Builds move axes from a tangent basis derived from `LocalUp`
 - Applies acceleration and drag in tangent space on planets
 - Jumps along `LocalUp` (not always world +Y)
+- **High-speed crust movement** — `StepSurfaceHorizontal` sub-steps horizontal displacement (~**0.25 m**, up to **16** steps) with slope gating (~**68°** max climb) and stand-gradient wall sliding; `PlanetTerrain.StepEntersTunnel` rejects steps that would cross solid rock into cave air
 - **Density grounding:** after tangent move, `ResolveDensityPenetration` then a short `SpherecastGameplay` / `RaycastDensityGameplay` probe along `-LocalUp` (capsule height + step-up + ground snap). On the outer crust, **surface mode** stands on `SampleStandWorldRadius` (height cubemap + dig deltas). **`MoveGroundedOnPlanet`** + **`TryStepOntoLandmark`** walk across streamed building floors and door sills on **`LandmarkSolid`** colliders (see [Landmark POI streaming](#landmark-poi-streaming-landmarkpoi)). **Stand easing** — when chunk LOD swaps or an unstitched seam moves the shell underfoot, `EaseStandHeight` folds the jump into a decaying radial offset instead of snapping every frame. **Smooth hills** are fitted with a local gradient — only samples that stick up above the fitted slope are pushed, so natural uphill terrain does not trigger dig-wall hops. **Dig depression** uses edited cubemap height vs undug baseline (valley shell below the cubemap is treated as terrain, not a pit). **`ResolveDigWallCapsule`** still clears steep dig walls and crater rims by lateral push using **`HeightfieldGap`**. **`ResolveHeightfieldEyeClearance`** applies the same heightfield tests to the first-person eye. **`InvalidateCollisionCache()`** clears the stand-radius cache after sculpt strokes
 - **Planet swimming:** `TryGetWaterColumn` on the body starts `SwimOnPlanet()` instead of crust walking. Surface float (chest on the table, head/camera dry), WASD tangent, **Space** up, **Ctrl** dive. Releasing Ctrl hovers; look-down + W does not dive. `IsPlanetSwimming` / `IsPlanetSubmerged` / `PlanetSubmergeDepth` expose the mode. `Rigidbody` keeps underwater state only while actually submerged
-- Avoids pole-specific movement mode switching to prevent axis flips/discontinuities
+- Avoids pole-specific movement mode switching; combined with `PlanetSurfaceFrame`, this prevents 180° camera snaps and inverted strafe axes when orbiting the planet
 - Smooths camera up-vector transitions to reduce horizon jitter
 - Writes smoothed up-vector into `Camera.WorldUp` and first-person `LookEye` (Game View must use the look override, not the nested camera transform)
 - Supports both first-person and third-person camera offsets on curved surfaces
@@ -855,7 +874,7 @@ Weather ↔ ground coupling:
 - Planet terrain shader (`PlanetTerrainFrag`) samples `uWetness` / `uSnowCoverage` / `uWeatherEnabled` for wet tint, **meter-scale FBM puddles** (`groundFlat = smoothstep(0.18, 0.58, slope)`), spec/Fresnel sheen, sky-tinted puddle reflections, and **snow whitening on flat crust** — it **scales the lit texel** and never replaces grass cards with a flat color. GPU grass (`PlanetGpuGrass.frag`) and forest canopy (`PlanetForestCanopy.frag`) mix toward snow using `uSnow` from the same runtime
 - **Atmosphere lighting stability:** keep `DriveAtmosphereLighting = false` when `PlanetAtmosphere` day/night auto-adjusts sun/ambient. Weather cloud targets are **damped** slowly; fog density steps use the same damping so snow storms do not strobe terrain/grass like lightning
 - **`ForceSnowWeather`** on `PlanetWeatherController` (default **off**) forces continuous snowfall + cover regardless of seasonal selection
-- While a player is planet-submerged (`UnderwaterQuery.AnyPlayerPlanetSubmerged`), weather overlay, weather-driven land fog, and atmosphere lighting attenuation are disabled so rain does not drive the underwater post pass. Weather land fog uses a grey color and **does not** enable volumetric fog
+- While a player is planet-submerged (`UnderwaterQuery.AnyPlayerPlanetSubmerged`), weather overlay, weather-driven land fog, and atmosphere lighting attenuation are disabled so rain does not drive the underwater post pass. **`IsPrecipitationSheltered`** also stops rain/snow when the camera is underwater (`UnderwaterQuery.GetState`). Weather land fog uses **`ComputeWeatherFogColor`** (local solar elevation on the planet: dark navy night mist vs daytime grey-blue, softened density, **`FogStart` ~22–44 m**) and **does not** enable volumetric fog
 
 ### SnowDrift (graph bake) vs runtime snow
 

@@ -85,6 +85,15 @@ public sealed class LocalShadowAtlas : IDisposable
     readonly List<CacheEntry> _rendered = new(MaxTileSlots);
     readonly SN.Vector4[] _planes = new SN.Vector4[6];
     readonly ShadowCasterTracker _casters = new();
+    bool _casterScanReady;
+
+    /// <summary>Scan shadow casters once and report whether any moved. <see cref="Render"/> reuses this scan.</summary>
+    public bool PrepareCasterScan()
+    {
+        _casters.Scan();
+        _casterScanReady = true;
+        return _casters.Overflow || _casters.MovedCount > 0;
+    }
 
     public LocalShadowAtlas(GL gl) => _gl = gl;
 
@@ -143,22 +152,26 @@ public sealed class LocalShadowAtlas : IDisposable
 #if XBOX_UWP
         budget = XboxRenderingRuntime.ClampLocalShadowBudget(budget);
 #endif
-        if (!budget.Enabled) { _cache.Clear(); return; }
+        if (!budget.Enabled) { _cache.Clear(); _casterScanReady = false; return; }
 
         GatherCandidates(view * proj, in view, in proj, camPos, viewportH, in budget);
         int n = _candLights.Count;
-        if (n == 0) { _cache.Clear(); return; }
+        if (n == 0) { _cache.Clear(); _casterScanReady = false; return; }
 
         int planned = LocalShadowPlanner.Plan(_cands.AsSpan(0, n), budget.MaxSpot, budget.MaxPoint, _planSlots.AsSpan(0, n), budget.MaxTiles);
-        if (planned <= 0) { _cache.Clear(); return; }
+        if (planned <= 0) { _cache.Clear(); _casterScanReady = false; return; }
 
         EnsureAtlas(budget.AtlasSize);
-        if (_fbo?.DepthTexture == null || _packer == null) return;
+        if (_fbo?.DepthTexture == null || _packer == null) { _casterScanReady = false; return; }
 
         bool caching = budget.Cache;
         if (!caching || missedMotion) InvalidateCache();
-        if (caching) _casters.Scan();
+        if (caching)
+        {
+            if (!_casterScanReady) _casters.Scan();
+        }
         else if (_casters.TrackedCount > 0) _casters.Clear();
+        _casterScanReady = false;
 
         int tiles = PackLights(n, caching, budget.Dynamic);
         if (tiles <= 0) { _cache.Clear(); return; }

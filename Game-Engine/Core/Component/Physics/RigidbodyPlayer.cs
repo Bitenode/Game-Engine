@@ -126,11 +126,14 @@ namespace Game_Engine.Core.Component
 
         float _yawDeg;
         float _pitchDeg;
+        float _surfaceYawDelta;
         SN.Vector2 _wishLocal;
         bool _sprintHeld;
         float _jumpBuf;
         SN.Vector3 _cameraUp = SN.Vector3.UnitY;
         SN.Vector3 _lastMoveForward = new(0f, 0f, -1f);
+        SN.Vector3 _surfaceForward = new(0f, 0f, -1f);
+        bool _surfaceFrameValid;
         bool _airborne;
         float _verticalVel;
         float _swimRadialVel;
@@ -247,11 +250,14 @@ namespace Game_Engine.Core.Component
             float dt = Math.Max(0.0001f, Time.deltaTime);
 
             // ── Look ──
+            _surfaceYawDelta = 0f;
             if (AllowLook)
             {
                 float lookX = GEInput.GetAxis("Mouse X");
                 float lookY = GEInput.GetAxis("Mouse Y");
+                float yawBefore = _yawDeg;
                 _yawDeg = Normalize180(_yawDeg - lookX * LookSensitivity * dt);
+                _surfaceYawDelta = Normalize180(_yawDeg - yawBefore);
                 float maxPitch = Clamp(MaxLookPitch, 10f, 89f);
                 _pitchDeg = Clamp(_pitchDeg - lookY * LookSensitivity * dt, -maxPitch, maxPitch);
             }
@@ -300,6 +306,11 @@ namespace Game_Engine.Core.Component
                 _planetSubmergedLatch = false;
                 _swimPlanarVel = SN.Vector3.Zero;
                 _surfaceMode = false;
+                _surfaceFrameValid = false;
+            }
+            else
+            {
+                UpdateSurfaceFrame(planetUp, _surfaceYawDelta);
             }
 
             if (AllowBodyFacing && (RotateBodyWithLook || (TurnBodyWhileMoving && m2 > 1e-6f) || onPlanet))
@@ -314,9 +325,7 @@ namespace Game_Engine.Core.Component
                     bool upMoved = _lastAlignUp.LengthSquared() < 1e-8f || SN.Vector3.Dot(_lastAlignUp, planetUp) < 0.9995f;
                     if (yawMoved || upMoved)
                     {
-                        float yawRad = Deg2Rad(_yawDeg);
-                        var yawForward = new SN.Vector3(-MathF.Sin(yawRad), 0f, -MathF.Cos(yawRad));
-                        TransformUtil.AlignLocalUp(Transform, planetUp, yawForward);
+                        TransformUtil.AlignLocalUp(Transform, planetUp, SurfaceForward(planetUp));
                         _lastAlignYaw = _yawDeg;
                         _lastAlignUp = planetUp;
                     }
@@ -334,11 +343,7 @@ namespace Game_Engine.Core.Component
         void ApplyPlanetSwimPose(SN.Vector3 radialUp, SN.Vector3 swimAxis, SN.Vector3 poseHint)
         {
             if (swimAxis.LengthSquared() < 1e-8f)
-            {
-                float yawRad = Deg2Rad(_yawDeg);
-                var yawForward = new SN.Vector3(-MathF.Sin(yawRad), 0f, -MathF.Cos(yawRad));
-                BuildTangentBasis(radialUp, yawForward, out swimAxis, out _);
-            }
+                BuildTangentBasis(radialUp, SurfaceForward(radialUp), out swimAxis, out _);
 
             TransformUtil.AlignLocalUp(Transform, SN.Vector3.Normalize(swimAxis), poseHint);
             _lastAlignYaw = _yawDeg;
@@ -436,9 +441,9 @@ namespace Game_Engine.Core.Component
                 if (FirstPerson)
                 {
                     _tpCamWorldValid = false;
-                    DriveCameraFirstPerson(_cameraUp, planet);
+                    DriveCameraFirstPerson(_cameraUp, planet, onPlanet);
                 }
-                else DriveCameraThirdPerson(Math.Max(dt, 0.0001f), _cameraUp);
+                else DriveCameraThirdPerson(Math.Max(dt, 0.0001f), _cameraUp, onPlanet);
             }
         }
 
@@ -454,9 +459,7 @@ namespace Game_Engine.Core.Component
             if (up.LengthSquared() < 1e-8f) up = planetUp;
             else up = SN.Vector3.Normalize(up);
 
-            float yawRad = Deg2Rad(_yawDeg);
-            var yawForward = new SN.Vector3(-MathF.Sin(yawRad), 0f, -MathF.Cos(yawRad));
-            BuildTangentBasis(up, yawForward, out var fwd, out var right);
+            BuildTangentBasis(up, SurfaceForward(up), out var fwd, out var right);
 
             var wish = right * _wishLocal.X + fwd * (-_wishLocal.Y);
             wish -= up * SN.Vector3.Dot(wish, up);
@@ -479,33 +482,44 @@ namespace Game_Engine.Core.Component
                 probeDist = MathF.Min(probeDist, neighborhood);
             }
 
+            bool hitTerrainWall = false;
+            float crustR = 0f;
+            bool haveStepCrust = false;
+
             if (wish.LengthSquared() > 1e-8f)
             {
                 wish = SN.Vector3.Normalize(wish);
-                float altBefore = (pos - center).Length();
-                var stepped = pos + wish * speed * dt;
-                // Shell walking is glued to one radius. A step into dug air keeps
-                // the real move so the body can enter a side tunnel.
-                bool intoTunnel = _surfaceMode && planet.StepEntersTunnel(pos, stepped);
-                if (_surfaceMode && !intoTunnel)
+                if (_surfaceMode)
                 {
-                    var toNew = stepped - center;
-                    float newDist = toNew.Length();
-                    if (newDist > 1e-6f)
-                        pos = center + (toNew / newDist) * altBefore;
-                }
-                else
-                {
-                    pos = stepped;
+                    hitTerrainWall = StepSurfaceHorizontal(
+                        center,
+                        ref pos,
+                        ref up,
+                        wish,
+                        speed * dt,
+                        radius,
+                        capsuleH,
+                        stepUp,
+                        _airborne,
+                        dir => planet.SampleStandWorldRadius(dir),
+                        (a, b) => planet.StepEntersTunnel(a, b),
+                        out bool intoTunnel,
+                        out crustR);
+                    haveStepCrust = true;
                     if (intoTunnel)
                         _surfaceMode = false;
                 }
-                var radialUp = pos - center;
-                if (radialUp.LengthSquared() > 1e-8f)
-                    up = SN.Vector3.Normalize(radialUp);
+                else
+                {
+                    pos += wish * speed * dt;
+                    RefreshRadialUp(pos, center, ref up);
+                }
             }
 
-            float crustR = SampleCollisionRadiusCached(planet, up);
+            if (!haveStepCrust)
+                crustR = SampleCollisionRadiusCached(planet, up);
+            else
+                WriteCollisionRadiusCache(up, crustR);
             UpdateSurfaceMode(planet, pos, crustR);
             var hit = default(PlanetDensityHit);
             bool densityHit = false;
@@ -646,6 +660,12 @@ namespace Game_Engine.Core.Component
 
             if (_surfaceMode && !_airborne && onContact)
             {
+                if (hitTerrainWall)
+                {
+                    MarkSteepSurface();
+                    if (_standEase < 0f)
+                        _standEase = 0f;
+                }
                 // A cave mouth is a real drop, not a mesh seam. The 2 m ease cap
                 // was holding the body on the deleted roof.
                 if (_easeValid && crustR < _easeCrustR - 3f)
@@ -689,7 +709,7 @@ namespace Game_Engine.Core.Component
                 float seam = MathF.Abs(walk) > plausible ? walk - MathF.CopySign(plausible, walk) : 0f;
                 float jump = swap + seam;
                 if (MathF.Abs(jump) > 0.015f)
-                    _standEase = Math.Clamp(_standEase - jump, -2f, 2f);
+                    _standEase = Math.Clamp(_standEase - jump, -0.55f, 0.85f);
             }
             _easeUp = up;
             _easeCrustR = crustR;
@@ -738,10 +758,19 @@ namespace Game_Engine.Core.Component
             return new UnderwaterState
             {
                 Depth = MathF.Max(0.05f, depth),
-                Tint = new SN.Vector3(b.UnderwaterTintR, b.UnderwaterTintG, b.UnderwaterTintB),
-                FogDensity = b.UnderwaterFogDensity,
-                CausticStrength = b.UnderwaterCausticStrength,
-                Distortion = b.UnderwaterDistortion,
+                Tint = planet.CustomizeUnderwater
+                    ? planet.UnderwaterTint
+                    : new SN.Vector3(b.UnderwaterTintR, b.UnderwaterTintG, b.UnderwaterTintB),
+                FogDensity = planet.CustomizeUnderwater ? planet.UnderwaterFogDensity : b.UnderwaterFogDensity,
+                CausticStrength = planet.CustomizeUnderwater ? planet.UnderwaterCausticStrength : b.UnderwaterCausticStrength,
+                CausticScale = planet.UnderwaterCausticScale,
+                CausticSpeed = planet.UnderwaterCausticSpeed,
+                Distortion = planet.CustomizeUnderwater ? planet.UnderwaterDistortion : b.UnderwaterDistortion,
+                Absorption = planet.UnderwaterAbsorption,
+                GodRays = planet.UnderwaterGodRays,
+                Particles = planet.UnderwaterParticles,
+                Vignette = planet.UnderwaterVignette,
+                Chromatic = planet.UnderwaterChromatic,
                 Buoyancy = b.UnderwaterBuoyancy,
                 Drag = b.UnderwaterDrag
             };
@@ -780,9 +809,7 @@ namespace Game_Engine.Core.Component
             // Chest on the water line, head above — default rest pose.
             float surfaceFloatR = waterSurfaceR - MathF.Max(0.12f, capsuleH * 0.22f);
 
-            float yawRad = Deg2Rad(_yawDeg);
-            var yawForward = new SN.Vector3(-MathF.Sin(yawRad), 0f, -MathF.Cos(yawRad));
-            BuildTangentBasis(up, yawForward, out var fwd, out var right);
+            BuildTangentBasis(up, SurfaceForward(up), out var fwd, out var right);
 
             float pitchRad = Deg2Rad(_pitchDeg);
             float cp = MathF.Cos(pitchRad), sp = MathF.Sin(pitchRad);
@@ -1344,6 +1371,158 @@ namespace Game_Engine.Core.Component
                 up = SN.Vector3.Normalize(radial);
         }
 
+        /// <summary>
+        /// Sub-steps horizontal planet-shell motion so sprinting at a sheer cliff or rock wall
+        /// blocks and slides along the wall face instead of leaping into the wall at the old
+        /// altitude and falsely tripping cave/density mode.
+        /// Hills and climbable mountain slopes (up to ~68 deg) pass straight through.
+        /// </summary>
+        internal static bool StepSurfaceHorizontal(
+            SN.Vector3 center,
+            ref SN.Vector3 pos,
+            ref SN.Vector3 up,
+            SN.Vector3 wishDir,
+            float moveDist,
+            float radius,
+            float capsuleH,
+            float stepUp,
+            bool airborne,
+            Func<SN.Vector3, float> sampleStandRadius,
+            Func<SN.Vector3, SN.Vector3, bool>? stepEntersTunnel,
+            out bool enteredTunnel,
+            out float finalStandR)
+        {
+            enteredTunnel = false;
+            RefreshRadialUp(pos, center, ref up);
+            float curStandR = sampleStandRadius(up);
+            float curDist = (pos - center).Length();
+            if (moveDist <= 1e-5f || wishDir.LengthSquared() <= 1e-8f)
+            {
+                finalStandR = curStandR;
+                return false;
+            }
+
+            float bodyR = MathF.Max(0.22f, radius);
+            float maxSub = MathF.Max(0.25f, bodyR * 0.65f);
+            int steps = Math.Clamp((int)MathF.Ceiling(moveDist / maxSub), 1, 16);
+            float subLen = moveDist / steps;
+            // tan(68 deg) ≈ 2.475 — steep mountains stay climbable; sheer walls/cliffs block.
+            const float maxClimbSlope = 2.45f;
+            float wallStepUp = MathF.Max(0.35f, stepUp);
+            bool hitAnyWall = false;
+            var moveDir = wishDir;
+
+            bool TryAdvance(SN.Vector3 curPos, SN.Vector3 curUp, SN.Vector3 dir, float dist, out SN.Vector3 nextUp, out float nextR)
+            {
+                var stepped = curPos + dir * dist;
+                var toNext = stepped - center;
+                nextUp = toNext.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(toNext) : curUp;
+                nextR = sampleStandRadius(nextUp);
+
+                float leadAng = bodyR / MathF.Max(curStandR, 1f);
+                var leadDir = SN.Vector3.Normalize(nextUp + dir * leadAng);
+                float leadR = sampleStandRadius(leadDir);
+
+                if (airborne)
+                {
+                    float feetR = curDist - capsuleH;
+                    float stepOver = nextR - feetR;
+                    float leadOver = leadR - feetR;
+                    bool blocked = (stepOver > wallStepUp && stepOver > dist * maxClimbSlope)
+                        || (leadOver > wallStepUp + 0.35f && leadOver > (dist + bodyR) * maxClimbSlope);
+                    return !blocked;
+                }
+                else
+                {
+                    float stepRise = nextR - curStandR;
+                    float leadRise = leadR - curStandR;
+                    float stepAllow = MathF.Max(wallStepUp, dist * maxClimbSlope);
+                    float leadAllow = MathF.Max(wallStepUp + 0.35f, (dist + bodyR) * maxClimbSlope);
+                    bool blocked = (stepRise > stepAllow && stepRise > wallStepUp)
+                        || (leadRise > leadAllow && leadRise > capsuleH * 0.95f);
+                    return !blocked;
+                }
+            }
+
+            for (int s = 0; s < steps; s++)
+            {
+                moveDir -= up * SN.Vector3.Dot(moveDir, up);
+                if (moveDir.LengthSquared() <= 1e-8f)
+                    break;
+                moveDir = SN.Vector3.Normalize(moveDir);
+
+                var candidate = pos + moveDir * subLen;
+                if (!airborne && stepEntersTunnel != null && stepEntersTunnel(pos, candidate))
+                {
+                    pos = candidate;
+                    RefreshRadialUp(pos, center, ref up);
+                    enteredTunnel = true;
+                    finalStandR = sampleStandRadius(up);
+                    return hitAnyWall;
+                }
+
+                if (TryAdvance(pos, up, moveDir, subLen, out var nextUp, out float nextR))
+                {
+                    up = nextUp;
+                    curStandR = nextR;
+                    if (airborne)
+                    {
+                        pos = center + up * curDist;
+                    }
+                    else
+                    {
+                        curDist = curStandR + capsuleH;
+                        pos = center + up * curDist;
+                    }
+                    continue;
+                }
+
+                hitAnyWall = true;
+
+                // Estimate outward wall normal from local stand gradient and slide along it.
+                var seed = MathF.Abs(up.Y) < 0.95f ? SN.Vector3.UnitY : SN.Vector3.UnitX;
+                var t0 = SN.Vector3.Normalize(SN.Vector3.Cross(seed, up));
+                var t1 = SN.Vector3.Cross(up, t0);
+                float probeAng = MathF.Max(bodyR, 0.55f) / MathF.Max(curStandR, 1f);
+                float rPos0 = sampleStandRadius(SN.Vector3.Normalize(up + t0 * probeAng));
+                float rNeg0 = sampleStandRadius(SN.Vector3.Normalize(up - t0 * probeAng));
+                float rPos1 = sampleStandRadius(SN.Vector3.Normalize(up + t1 * probeAng));
+                float rNeg1 = sampleStandRadius(SN.Vector3.Normalize(up - t1 * probeAng));
+                var grad = t0 * (rPos0 - rNeg0) + t1 * (rPos1 - rNeg1);
+                if (grad.LengthSquared() > 1e-8f)
+                {
+                    var wallOut = -SN.Vector3.Normalize(grad);
+                    float into = SN.Vector3.Dot(moveDir, wallOut);
+                    if (into < 0f)
+                    {
+                        var slide = moveDir - wallOut * into;
+                        float slideFrac = slide.Length();
+                        if (slideFrac > 0.08f)
+                        {
+                            var slideDir = slide / slideFrac;
+                            if (TryAdvance(pos, up, slideDir, subLen * slideFrac, out nextUp, out nextR))
+                            {
+                                up = nextUp;
+                                curStandR = nextR;
+                                if (airborne)
+                                    pos = center + up * curDist;
+                                else
+                                {
+                                    curDist = curStandR + capsuleH;
+                                    pos = center + up * curDist;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+
+            finalStandR = curStandR;
+            return hitAnyWall;
+        }
+
         public override void FixedUpdate()
         {
             _rb ??= GetComponent<Rigidbody>();
@@ -1543,12 +1722,11 @@ namespace Game_Engine.Core.Component
 
         // ── Camera helpers ──
 
-        void DriveCameraFirstPerson(SN.Vector3 localUp, PlanetTerrain? planet)
+        void DriveCameraFirstPerson(SN.Vector3 localUp, PlanetTerrain? planet, bool onPlanet)
         {
             var pos = new SN.Vector3((float)Transform.Position.X, (float)Transform.Position.Y, (float)Transform.Position.Z);
-            float yawRad = Deg2Rad(_yawDeg);
-            var yawForward = new SN.Vector3(-MathF.Sin(yawRad), 0f, -MathF.Cos(yawRad));
-            BuildTangentBasis(localUp, yawForward, out var fwd, out var right);
+            var heading = onPlanet ? SurfaceForward(localUp) : PlanetSurfaceFrame.WorldYawForward(_yawDeg);
+            BuildTangentBasis(localUp, heading, out var fwd, out var right);
 
             bool nested = _cam.gameObject?.Parent == gameObject;
             var authored = nested && PreserveCameraLocalPosition
@@ -1561,8 +1739,8 @@ namespace Game_Engine.Core.Component
             if (lookFwd.LengthSquared() > 1e-8f)
                 lookFwd = SN.Vector3.Normalize(lookFwd);
             var eye = pos + right * off.X + localUp * off.Y + fwd * off.Z;
-            if (AvoidCameraGroundClip && !PreserveCameraLocalPosition)
-                eye = ResolveFirstPersonEye(eye, pos, localUp, fwd, lookFwd, planet);
+            if (AvoidCameraGroundClip)
+                eye = ResolveFirstPersonEye(eye, pos, localUp, fwd, lookFwd, planet, PreserveCameraLocalPosition);
 
             if (nested)
             {
@@ -1597,11 +1775,10 @@ namespace Game_Engine.Core.Component
             _cam.LookUp = localUp;
         }
 
-        void DriveCameraThirdPerson(float dt, SN.Vector3 localUp)
+        void DriveCameraThirdPerson(float dt, SN.Vector3 localUp, bool onPlanet)
         {
-            float yawRad = Deg2Rad(_yawDeg);
-            var yawForward = new SN.Vector3(-MathF.Sin(yawRad), 0f, -MathF.Cos(yawRad));
-            BuildTangentBasis(localUp, yawForward, out var fwd, out var right);
+            var heading = onPlanet ? SurfaceForward(localUp) : PlanetSurfaceFrame.WorldYawForward(_yawDeg);
+            BuildTangentBasis(localUp, heading, out var fwd, out var right);
 
             var off = new SN.Vector3((float)ThirdPersonOffset.X, (float)ThirdPersonOffset.Y, (float)ThirdPersonOffset.Z);
             var desired = right * off.X + localUp * off.Y + (-fwd) * MathF.Abs(off.Z);
@@ -1670,6 +1847,34 @@ namespace Game_Engine.Core.Component
             float lenSq = v.LengthSquared();
             if (lenSq <= 1e-10f) return fallback;
             return v / MathF.Sqrt(lenSq);
+        }
+
+        void UpdateSurfaceFrame(SN.Vector3 up, float yawDelta)
+        {
+            up = SafeNormalize(up, SN.Vector3.UnitY);
+            if (!_surfaceFrameValid)
+            {
+                var hint = TransformUtil.ForwardFrom(Transform);
+                if (!PlanetSurfaceFrame.TryProject(hint, up, out _surfaceForward)
+                    && !PlanetSurfaceFrame.TryProject(_lastMoveForward, up, out _surfaceForward))
+                    _surfaceForward = PlanetSurfaceFrame.Transport(PlanetSurfaceFrame.WorldYawForward(_yawDeg), up);
+                _surfaceFrameValid = true;
+            }
+            else
+            {
+                _surfaceForward = PlanetSurfaceFrame.Transport(_surfaceForward, up);
+            }
+
+            if (MathF.Abs(yawDelta) > 1e-6f)
+                _surfaceForward = PlanetSurfaceFrame.RotateYaw(_surfaceForward, up, yawDelta);
+
+            _lastMoveForward = _surfaceForward;
+        }
+
+        SN.Vector3 SurfaceForward(SN.Vector3 up)
+        {
+            UpdateSurfaceFrame(up, 0f);
+            return _surfaceForward;
         }
 
         void BuildTangentBasis(SN.Vector3 localUp, SN.Vector3 preferredForward, out SN.Vector3 forward, out SN.Vector3 right)
@@ -1842,7 +2047,8 @@ namespace Game_Engine.Core.Component
             SN.Vector3 up,
             SN.Vector3 fwd,
             SN.Vector3 lookFwd,
-            PlanetTerrain? planet)
+            PlanetTerrain? planet,
+            bool preserveAuthoredHeight = false)
         {
             if (planet == null)
                 return eye;
@@ -1873,7 +2079,7 @@ namespace Game_Engine.Core.Component
                 float radial = SN.Vector3.Dot(eye - _planetCenter, up);
                 if (radial < standEyeR)
                     eye = _planetCenter + up * standEyeR;
-                else if (radial > standEyeR + 0.35f && !_airborne)
+                else if (!preserveAuthoredHeight && radial > standEyeR + 0.35f && !_airborne)
                     eye = _planetCenter + up * standEyeR + (eye - _planetCenter - up * radial);
 
                 // Bake pending: each heightfield sample is a full live-noise evaluation, so

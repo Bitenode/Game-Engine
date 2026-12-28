@@ -81,9 +81,17 @@ float SampleShadowSoft(sampler2DShadow shadowMap, vec2 uv, float compareDepth, f
 
 float SampleShadowFiltered(sampler2DShadow shadowMap, vec2 uv, float compareDepth, int mode, float radiusTexels)
 {
+#if defined(SHADOW_SOFT)
+    return SampleShadowSoft(shadowMap, uv, compareDepth, radiusTexels);
+#elif defined(SHADOW_PCF)
+    return SampleShadowPCF(shadowMap, uv, compareDepth);
+#elif defined(SHADOW_HARD)
+    return SampleShadowHard(shadowMap, uv, compareDepth);
+#else
     if (mode == SHADOW_FILTER_SOFT) return SampleShadowSoft(shadowMap, uv, compareDepth, radiusTexels);
     if (mode == SHADOW_FILTER_PCF) return SampleShadowPCF(shadowMap, uv, compareDepth);
     return SampleShadowHard(shadowMap, uv, compareDepth);
+#endif
 }
 
 // Legacy 3x3 compare on a single shadow map (minimum visibility g_ShadowMinVisibility).

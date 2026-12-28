@@ -2148,6 +2148,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                         planet.LastCameraPosition = camPos;
                 }
                 PlanetVegetationSystem.TickAllStreaming(camPos, sceneDt);
+                PlanetLifeStreaming.TickSceneViewAll(camPos, sceneDt);
             }
 
             var sceneLightDir = SN.Vector3.Normalize(-L);
@@ -2156,7 +2157,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 sceneLightDir, DiffuseK, Ambient,
                 lightIsPoint, lightPosW, lightRange,
                 shadowFBO, shadowVP, camPos, sunSD,
-                terrainShader: res.Terrain,
+                terrainShader: res.Terrain == null ? null : Game_Engine.Core.Rendering.GPU.ShadowSampling.SelectLit(g, res.Terrain, Game_Engine.Core.Rendering.GPU.ShaderSources.Paths.TerrainVert, Game_Engine.Core.Rendering.GPU.ShaderSources.Paths.TerrainFrag, res.TerrainVariant),
                 isES: res.IsES,
                 lightColor: lightColorNorm,
                 cascadedShadow: activeCsm,
@@ -2176,7 +2177,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                     SN.Vector3.Normalize(-L), Ambient, DiffuseK, camPos, skyC);
             }
 
-            if (res.PlanetAtmosphere != null)
+            var skyScene = presentViaPost ? res.SceneFbo : null;
+            bool halfAtmo = PlanetSkyPass.TryRenderAtmosphere(g, res, skyScene, in view, in proj, camPos, light, fallbackPlanetSunDir, Ambient);
+            if (!halfAtmo && res.PlanetAtmosphere != null)
             {
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
@@ -2186,13 +2189,23 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetAtmosphere(g, res.PlanetAtmosphere, res.Cache,
                         view, proj, planet, atmo, camPos, pc);
-                    if (res.PlanetRings != null)
-                        SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache,
-                            view, proj, planet, atmo, camPos, pc);
+                }
+            }
+            if (res.PlanetRings != null)
+            {
+                foreach (var planet in PlanetTerrain.ActivePlanets)
+                {
+                    if (planet?.Config == null) continue;
+                    var tp = planet.gameObject?.Transform?.Position;
+                    var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                    var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
+                    SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache,
+                        view, proj, planet, atmo, camPos, pc);
                 }
             }
 
-            if (res.PlanetCloud != null)
+            bool halfClouds = PlanetSkyPass.TryRenderClouds(g, res, skyScene, in view, in proj, camPos, light, fallbackPlanetSunDir, Ambient);
+            if (!halfClouds && res.PlanetCloud != null)
             {
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {

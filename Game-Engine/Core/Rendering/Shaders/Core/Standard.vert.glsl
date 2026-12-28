@@ -10,17 +10,11 @@ layout(location = 8) in vec4 aInstMat3;
 
 #include "Common/FrameGlobals.glsl"
 #include "Common/LightingGlobals.glsl"
+#include "Common/ObjectGlobals.glsl"
 #include "Common/Skinning.glsl"
 #include "Common/VertexTangent.glsl"
 
-uniform mat4 uModel;
-uniform mat4 uNormalMatrix;   // transpose(inverse(model))
-uniform int  uInstanced;      // 0 = single, 1 = planet-aligned (posScale/upYaw), 2 = full mat4 (loc 5..8)
-
-// Wind / vegetation animation
-uniform float uWindStrength;
-uniform int   uIsVegetation;  // 1 = apply wind displacement
-uniform float uRain;
+// uInstanced: 0 = single, 1 = planet-aligned (posScale/upYaw), 2 = full mat4 (loc 5..8)
 
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
@@ -29,8 +23,6 @@ out vec4 vShadowCoord;
 out vec4 vWorldTangent;     // xyz unit tangent, w bitangent sign; vec4(0) when the mesh has no tangents
 
 #ifdef MOTION_VECTORS
-uniform mat4  uPrevModel;     // previous frame's uModel (== uModel when unknown)
-uniform float uPrevWindTime;  // previous frame's wind time (vegetation)
 out vec3 vPrevWorldPos;
 #endif
 

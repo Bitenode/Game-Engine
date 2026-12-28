@@ -1,4 +1,5 @@
 #version 330 core
+#pragma multi_compile SHADOW_HARD SHADOW_PCF SHADOW_SOFT
 #ifdef GL_ES
 precision highp sampler2DArray;
 #endif

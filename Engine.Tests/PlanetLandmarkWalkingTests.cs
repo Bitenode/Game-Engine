@@ -122,4 +122,91 @@ public sealed class PlanetLandmarkWalkingTests : IDisposable
         var world = SceneGraphUtil.AccumulateWorld(house);
         return (world, V.Transform(new V(0, -5000, 0), world));
     }
+
+    [Fact]
+    public void LandmarkPoiAnchors_FillInlandSlotsWhenContinentsExist()
+    {
+        var poi = new Game_Engine.Core.Biome.Graph.LandmarkPoiRecipe
+        {
+            PoiId = "TestHouse",
+            MaxCount = 24,
+            MinSpacing = 120f,
+            FlattenRadius = 60f,
+            Seed = 1001
+        };
+
+        // Without continents: exact deterministic count
+        var cfgNoCont = new Game_Engine.Core.Planet.PlanetConfig
+        {
+            Radius = 1000f,
+            Seed = 42,
+            GeologyNoise = new Game_Engine.Core.Noise.SimplexNoise(42 + 11000)
+        };
+        var plainAnchors = Game_Engine.Core.Planet.PlanetSurfaceUtility.GetLandmarkPoiAnchors(cfgNoCont, poi, 0);
+        Assert.Equal(24, plainAnchors.Length);
+
+        // With continents: ocean anchors are replaced with inland anchors so authored MaxCount lands on continents
+        var cfgCont = new Game_Engine.Core.Planet.PlanetConfig
+        {
+            Radius = 1000f,
+            Seed = 42,
+            GeologyNoise = new Game_Engine.Core.Noise.SimplexNoise(42 + 11000),
+            Continents =
+            [
+                new Game_Engine.Core.Biome.Graph.ContinentRecipe
+                {
+                    Frequency = 1.6f,
+                    Threshold = 0.45f,
+                    Strength = 1.0f,
+                    Seed = 7
+                }
+            ]
+        };
+        var inlandAnchors = Game_Engine.Core.Planet.PlanetSurfaceUtility.GetLandmarkPoiAnchors(cfgCont, poi, 0);
+        Assert.Equal(24, inlandAnchors.Length);
+        int inlandCount = inlandAnchors.Count(d => !Game_Engine.Core.Planet.PlanetSurfaceUtility.IsOceanBasinColumn(cfgCont, d));
+        Assert.Equal(24, inlandCount);
+
+        // Every original inland anchor from the primary scatter is preserved so existing baked pads remain aligned
+        var primaryInland = plainAnchors.Where(d => !Game_Engine.Core.Planet.PlanetSurfaceUtility.IsOceanBasinColumn(cfgCont, d)).ToArray();
+        Assert.NotEmpty(primaryInland);
+        for (int i = 0; i < primaryInland.Length; i++)
+            Assert.True(V.Distance(primaryInland[i], inlandAnchors[i]) < 1e-5f);
+    }
+
+    [Fact]
+    public void LandmarkPoi_SelfHealsRecipeFromPlanetConfigAndMarksRuntimeGenerated()
+    {
+        var poi = new Game_Engine.Core.Biome.Graph.LandmarkPoiRecipe
+        {
+            PoiId = "TestPoi",
+            PrefabPath = "nonexistent_poi_test.fbx",
+            MaxCount = 8,
+            Seed = 42
+        };
+        var planetGo = new GameObject("TestPlanet");
+        var pt = new PlanetTerrain { Radius = 500f, Seed = 42, EnableWater = false };
+        planetGo.AddBehaviorForDeserialization(pt);
+        // Set up minimal Config on PlanetTerrain without baking a cubemap
+        var cfgField = typeof(PlanetTerrain).GetField("_config", Hidden)!;
+        var cfg = new Game_Engine.Core.Planet.PlanetConfig
+        {
+            Radius = 500f,
+            Seed = 42,
+            LandmarkPois = [poi],
+            GeologyNoise = new Game_Engine.Core.Noise.SimplexNoise(42 + 11000)
+        };
+        cfgField.SetValue(pt, cfg);
+
+        var life = new PlanetLifeStreaming();
+        planetGo.AddBehavior(life);
+        // OnEnable should self-sync _landmarkPois from PlanetTerrain.Config even when BindRecipe was never called
+        Assert.Equal(1, life.BoundPoiCount);
+        Assert.Equal(0, life.ActivePoiCount);
+
+        // Scene serialization must always skip IsRuntimeGenerated children (used for streamed POIs)
+        var runtimePoi = new GameObject("TestPoi_0_0") { IsRuntimeGenerated = true };
+        planetGo.AddChild(runtimePoi);
+        Assert.True(SceneSerialization.IsGeneratedChild(runtimePoi));
+    }
 }

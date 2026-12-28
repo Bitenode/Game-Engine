@@ -16,7 +16,14 @@ namespace Game_Engine.Core.Component
         public SN.Vector3 Tint { get; init; }
         public float FogDensity { get; init; }
         public float CausticStrength { get; init; }
+        public float CausticScale { get; init; }
+        public float CausticSpeed { get; init; }
         public float Distortion { get; init; }
+        public float Absorption { get; init; }
+        public float GodRays { get; init; }
+        public float Particles { get; init; }
+        public float Vignette { get; init; }
+        public float Chromatic { get; init; }
         public float Buoyancy { get; init; }
         public float Drag { get; init; }
     }
@@ -56,7 +63,14 @@ namespace Game_Engine.Core.Component
                         Tint = planarWater.UnderwaterTint,
                         FogDensity = planarWater.UnderwaterFogDensity,
                         CausticStrength = planarWater.UnderwaterCausticStrength,
+                        CausticScale = planarWater.UnderwaterCausticScale,
+                        CausticSpeed = planarWater.UnderwaterCausticSpeed,
                         Distortion = planarWater.UnderwaterDistortion,
+                        Absorption = planarWater.UnderwaterAbsorption,
+                        GodRays = planarWater.UnderwaterGodRays,
+                        Particles = planarWater.UnderwaterParticles,
+                        Vignette = planarWater.UnderwaterVignette,
+                        Chromatic = planarWater.UnderwaterChromatic,
                         Buoyancy = planarWater.UnderwaterBuoyancy,
                         Drag = planarWater.UnderwaterDrag
                     };
@@ -97,10 +111,19 @@ namespace Game_Engine.Core.Component
                 best = new UnderwaterState
                 {
                     Depth = depth,
-                    Tint = new SN.Vector3(tintSource.UnderwaterTintR, tintSource.UnderwaterTintG, tintSource.UnderwaterTintB),
-                    FogDensity = tintSource.UnderwaterFogDensity,
-                    CausticStrength = tintSource.UnderwaterCausticStrength,
-                    Distortion = tintSource.UnderwaterDistortion,
+                    Tint = planet.CustomizeUnderwater
+                        ? planet.UnderwaterTint
+                        : new SN.Vector3(tintSource.UnderwaterTintR, tintSource.UnderwaterTintG, tintSource.UnderwaterTintB),
+                    FogDensity = planet.CustomizeUnderwater ? planet.UnderwaterFogDensity : tintSource.UnderwaterFogDensity,
+                    CausticStrength = planet.CustomizeUnderwater ? planet.UnderwaterCausticStrength : tintSource.UnderwaterCausticStrength,
+                    CausticScale = planet.UnderwaterCausticScale,
+                    CausticSpeed = planet.UnderwaterCausticSpeed,
+                    Distortion = planet.CustomizeUnderwater ? planet.UnderwaterDistortion : tintSource.UnderwaterDistortion,
+                    Absorption = planet.UnderwaterAbsorption,
+                    GodRays = planet.UnderwaterGodRays,
+                    Particles = planet.UnderwaterParticles,
+                    Vignette = planet.UnderwaterVignette,
+                    Chromatic = planet.UnderwaterChromatic,
                     Buoyancy = tintSource.UnderwaterBuoyancy,
                     Drag = tintSource.UnderwaterDrag
                 };

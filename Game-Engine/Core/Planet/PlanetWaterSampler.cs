@@ -387,7 +387,8 @@ public static class PlanetWaterSampler
         if (channelLand && config.LavaRivers is { Length: > 0 })
         {
             float lavaMask = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out float lavaDepth, out _);
-            if (lavaMask > 0.005f)
+            if (lavaMask > 0.005f
+                && !FreshWaterColumn(sphereDir, config, biomeMap, config.Radius + baseHeight, riverPrimary, riverMeander, climateAtlas))
                 height -= MathF.Max(0.5f, lavaDepth) * Smooth01(0f, 1f, lavaMask);
         }
 
@@ -469,6 +470,56 @@ public static class PlanetWaterSampler
         return sample;
     }
 
+    static bool FreshWaterColumn(
+        SN.Vector3 sphereDir,
+        PlanetConfig config,
+        BiomeMap biomeMap,
+        float terrainRadius,
+        SimplexNoise? riverPrimary,
+        SimplexNoise? riverMeander,
+        PlanetClimateAtlas? climateAtlas)
+    {
+        if (IsBelowOcean(config, terrainRadius, 1.5f))
+            return true;
+
+        float alt = biomeMap.NormalizeAltitude(terrainRadius - config.Radius);
+        var paths = config.WaterPaths;
+        if (paths is { Length: > 0 })
+        {
+            for (int i = 0; i < paths.Length && i < MaxWaterPaths; i++)
+            {
+                if (SampleRiverMask(sphereDir, paths[i], riverPrimary, riverMeander, biomeMap, -1f, alt, config.Radius) > 0.02f)
+                    return true;
+            }
+        }
+        else if (config.HasRiver && SampleLegacyRiverMask(sphereDir, config, riverPrimary, riverMeander, biomeMap) > 0.02f)
+            return true;
+
+        if (config.UseFlowAccumulationRivers && climateAtlas is { HasFlowRivers: true }
+            && climateAtlas.SampleFlowRiver(sphereDir) > 0.02f)
+            return true;
+
+        var bodies = config.WaterBodies;
+        if (bodies is not { Length: > 0 })
+            return false;
+
+        float oceanFillR = GetOceanFillRadius(config);
+        var blends = biomeMap.GetBiomes(sphereDir, alt);
+        for (int i = 0; i < bodies.Length && i < MaxWaterBodies; i++)
+        {
+            var body = bodies[i];
+            if (body.Kind == PlanetWaterBodyKind.Ocean)
+                continue;
+            if (BodyMatchWeight(body, blends) <= 0.05f)
+                continue;
+            float hole = oceanFillR - terrainRadius;
+            if (hole < body.MinBasinDepth || terrainRadius >= oceanFillR)
+                continue;
+            return true;
+        }
+        return false;
+    }
+
     static PlanetWaterSurfaceSample SampleWaterSurfaceCore(
         SN.Vector3 sphereDir,
         PlanetConfig config,
@@ -505,15 +556,24 @@ public static class PlanetWaterSampler
         if (!belowOcean && lavaCoastClear && !onVolcanoSkirt && config.LavaRivers is { Length: > 0 })
         {
             float lavaMask = PlanetSurfaceUtility.SampleLavaRiverMask(config, sphereDir, biomeMap, out float lavaDepth, out string lavaTargetBiome);
-            if (lavaMask > 0.12f)
+            if (lavaMask > 0.12f
+                && !FreshWaterColumn(sphereDir, config, biomeMap, terrainRadius, riverPrimary, riverMeander, climateAtlas))
             {
-                int shoreIdx = resolveBiomeIndex(lavaTargetBiome);
-                if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Volcanic");
-                if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Mountains");
-                if (shoreIdx < 0) shoreIdx = 0;
-                float lavaSurfR = terrainRadius + MathF.Max(0.65f, MathF.Max(0.5f, lavaDepth) * 0.65f * Smooth01(0f, 1f, lavaMask));
-                return new PlanetWaterSurfaceSample(
-                    lavaSurfR, Math.Clamp(lavaMask, 0.35f, 1f), shoreIdx, PlanetWaterKind.Lava, 6);
+                // The bed is already carved by depth * mask. Fill most of that
+                // trench, but stay under the bank lip. A 0.65 m skin was buried
+                // by the shell and only showed where the channel met water.
+                float carved = MathF.Max(0.5f, lavaDepth) * Smooth01(0f, 1f, lavaMask);
+                float lavaFill = MathF.Min(MathF.Max(0.9f, carved * 0.62f), carved - 0.25f);
+                if (lavaFill >= 0.55f)
+                {
+                    int shoreIdx = resolveBiomeIndex(lavaTargetBiome);
+                    if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Volcanic");
+                    if (shoreIdx < 0) shoreIdx = resolveBiomeIndex("Mountains");
+                    if (shoreIdx < 0) shoreIdx = 0;
+                    float lavaSurfR = terrainRadius + lavaFill;
+                    return new PlanetWaterSurfaceSample(
+                        lavaSurfR, Math.Clamp(lavaMask, 0.35f, 1f), shoreIdx, PlanetWaterKind.Lava, 6);
+                }
             }
         }
 

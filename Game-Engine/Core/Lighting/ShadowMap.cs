@@ -127,6 +127,49 @@ public sealed class CascadedShadowMap : IDisposable
     public static int ForceFullUpdateFrames { get; set; }
 
     int _staggerFrame;
+    SN.Vector3 _reuseSun;
+    SN.Vector3 _reuseCam;
+    SN.Matrix4x4 _reuseView;
+    int _reuseCasterVersion = -1;
+    int _reuseAgeFrames;
+    bool _reuseValid;
+
+    /// <summary>
+    /// True when the cached cascades still match this sun, camera, and caster set.
+    /// A full redraw is forced after <paramref name="maxAgeFrames"/> so streamed terrain catches up.
+    /// </summary>
+    public bool CanReuse(SN.Vector3 sunDir, SN.Vector3 camPos, in SN.Matrix4x4 view, int casterVersion, bool castersMoved, int maxAgeFrames)
+    {
+        if (!_reuseValid || ForceFullUpdateFrames > 0) return false;
+        int fullMask = (1 << CascadeCount) - 1;
+        if ((InitializedCascadeMask & fullMask) != fullMask) return false;
+        if (castersMoved || casterVersion != _reuseCasterVersion) return false;
+        if (_reuseAgeFrames >= Math.Max(1, maxAgeFrames)) return false;
+        if ((sunDir - _reuseSun).LengthSquared() > 1e-8f) return false;
+        if ((camPos - _reuseCam).LengthSquared() > 1e-4f) return false;
+        return SameView(in view, in _reuseView);
+    }
+
+    /// <summary>Record the inputs of the cascade maps just rendered, or age a reused frame.</summary>
+    public void NoteRendered(SN.Vector3 sunDir, SN.Vector3 camPos, in SN.Matrix4x4 view, int casterVersion)
+    {
+        _reuseSun = sunDir;
+        _reuseCam = camPos;
+        _reuseView = view;
+        _reuseCasterVersion = casterVersion;
+        _reuseAgeFrames = 0;
+        _reuseValid = true;
+    }
+
+    public void NoteReused() => _reuseAgeFrames++;
+
+    static bool SameView(in SN.Matrix4x4 a, in SN.Matrix4x4 b)
+    {
+        return MathF.Abs(a.M11 - b.M11) < 1e-5f && MathF.Abs(a.M12 - b.M12) < 1e-5f && MathF.Abs(a.M13 - b.M13) < 1e-5f
+            && MathF.Abs(a.M21 - b.M21) < 1e-5f && MathF.Abs(a.M22 - b.M22) < 1e-5f && MathF.Abs(a.M23 - b.M23) < 1e-5f
+            && MathF.Abs(a.M31 - b.M31) < 1e-5f && MathF.Abs(a.M32 - b.M32) < 1e-5f && MathF.Abs(a.M33 - b.M33) < 1e-5f
+            && MathF.Abs(a.M41 - b.M41) < 1e-4f && MathF.Abs(a.M42 - b.M42) < 1e-4f && MathF.Abs(a.M43 - b.M43) < 1e-4f;
+    }
 
     /// <summary>
     /// Pick which cascades to update this frame: always updates all cascades until initialized,

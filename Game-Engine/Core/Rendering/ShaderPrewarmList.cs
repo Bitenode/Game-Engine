@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Game_Engine.Core;
 using Game_Engine.Core.Component;
 using Game_Engine.Core.Rendering.GPU;
 
@@ -15,7 +16,10 @@ public readonly record struct ScenePrewarmFeatures(
     bool HalfResParticles = false,
     bool Taa = false,
     bool Ssao = false,
-    bool Ssr = false)
+    bool Ssr = false,
+    bool MatUntextured = false,
+    bool MatAlbedo = false,
+    bool MatMaps = false)
 {
     public static ScenePrewarmFeatures Unknown => new(false);
 
@@ -25,12 +29,14 @@ public readonly record struct ScenePrewarmFeatures(
         if (roots == null) return Unknown;
         var acc = new Accumulator();
         foreach (var go in roots) Visit(go, ref acc);
-        return acc.Any ? new ScenePrewarmFeatures(true, acc.Terrain, acc.Planets, acc.Decals, acc.HalfRes, acc.Taa, acc.Ssao, acc.Ssr) : Unknown;
+        return acc.Any ? new ScenePrewarmFeatures(true, acc.Terrain, acc.Planets, acc.Decals, acc.HalfRes, acc.Taa, acc.Ssao, acc.Ssr,
+            acc.MatUntextured, acc.MatAlbedo, acc.MatMaps) : Unknown;
     }
 
     struct Accumulator
     {
         public bool Any, Terrain, Planets, Decals, HalfRes, Taa, Ssao, Ssr;
+        public bool MatUntextured, MatAlbedo, MatMaps;
     }
 
     static void Visit(GameObject go, ref Accumulator acc)
@@ -50,10 +56,29 @@ public readonly record struct ScenePrewarmFeatures(
                     acc.Ssao |= v.SSAOEnabled;
                     acc.Ssr |= v.SSREnabled;
                     break;
+                case MeshRenderer mr:
+                    NoteMaterial(mr.Material, ref acc);
+                    if (mr.ResolvedMaterials != null)
+                    {
+                        for (int m = 0; m < mr.ResolvedMaterials.Count; m++)
+                            NoteMaterial(mr.ResolvedMaterials[m], ref acc);
+                    }
+                    break;
             }
         }
         var children = go.Children;
         for (int i = 0; i < children.Count; i++) Visit(children[i], ref acc);
+    }
+
+    static void NoteMaterial(Material? mat, ref Accumulator acc)
+    {
+        if (mat == null || !string.IsNullOrWhiteSpace(mat.ShaderAssetPath)) return;
+        switch (StandardMaterialMath.Classify(mat))
+        {
+            case StandardMaterialKind.Untextured: acc.MatUntextured = true; break;
+            case StandardMaterialKind.AlbedoOnly: acc.MatAlbedo = true; break;
+            default: acc.MatMaps = true; break;
+        }
     }
 }
 
@@ -138,6 +163,110 @@ public static class ShaderPrewarmList
         if (scene.Planets)
             list.Add(new(ShaderSources.Paths.PlanetGpuGrassVert, ShaderSources.Paths.PlanetGpuGrassFrag));
         list.Add(new(fs, EnvironmentLighting.FilterFragPath));
+        AddStandardMaterialVariants(list, deferred, scene, q);
         return list;
+    }
+
+    /// <summary>
+    /// Specialized Standard / G-buffer programs the scene can draw. Unknown scenes get the three
+    /// material kinds; a scanned scene only queues kinds its materials actually use.
+    /// The un-keyworded full program is compiled at view startup and remains the fallback.
+    /// </summary>
+    public static void AddStandardMaterialVariants(
+        List<ShaderPrewarmRequest> list,
+        bool deferred,
+        ScenePrewarmFeatures scene,
+        ProjectQualitySettings q)
+    {
+        bool mv = q.AllowPostProcessing && q.AllowTaa && q.TemporalAA == TaaMode.MotionVectors;
+        void AddKind(StandardMaterialKind kind)
+        {
+            var key = StandardMaterialMath.VariantKey(kind, motionVectors: false);
+            list.Add(new(ShaderSources.Paths.StandardVert, ShaderSources.Paths.StandardFrag, ShadowSampling.WithFilter(key, ShadowSampling.ModeHard)));
+            list.Add(new(ShaderSources.Paths.StandardVert, ShaderSources.Paths.StandardFrag, ShadowSampling.WithFilter(key, ShadowSampling.ModePcf)));
+            list.Add(new(ShaderSources.Paths.StandardVert, ShaderSources.Paths.StandardFrag, ShadowSampling.WithFilter(key, ShadowSampling.ModeSoft)));
+            if (deferred)
+            {
+                list.Add(new(ShaderSources.Paths.GBufferVert, ShaderSources.Paths.GBufferFrag, key));
+                if (mv)
+                    list.Add(new(ShaderSources.Paths.GBufferVert, ShaderSources.Paths.GBufferFrag,
+                        StandardMaterialMath.VariantKey(kind, motionVectors: true)));
+            }
+            if (mv && (!deferred || q.TaaForwardPath))
+                list.Add(new(ShaderSources.Paths.StandardVert, ShaderSources.Paths.ForwardVelocityFrag,
+                    StandardMaterialMath.VariantKey(kind, motionVectors: true)));
+        }
+
+        if (!scene.Known)
+        {
+            AddKind(StandardMaterialKind.Untextured);
+            AddKind(StandardMaterialKind.AlbedoOnly);
+            AddKind(StandardMaterialKind.FullMaps);
+            return;
+        }
+        if (scene.MatUntextured) AddKind(StandardMaterialKind.Untextured);
+        if (scene.MatAlbedo) AddKind(StandardMaterialKind.AlbedoOnly);
+        if (scene.MatMaps) AddKind(StandardMaterialKind.FullMaps);
+    }
+
+    /// <summary>
+    /// Custom <c>.shader</c> programs the current scene can draw. Forward is always queued;
+    /// GBuffer when the view is deferred; ShadowCaster for every custom shader in the scene
+    /// (the pass is cheap to skip later if the file has no caster). Unused keyword variants are not listed.
+    /// </summary>
+    public static List<CustomShaderPrewarmRequest> CollectCustomShaders(IEnumerable<GameObject>? roots, bool deferred)
+    {
+        var list = new List<CustomShaderPrewarmRequest>();
+        if (roots == null) return list;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var go in roots) CollectCustomVisit(go, deferred, seen, list);
+        return list;
+    }
+
+    static void CollectCustomVisit(GameObject go, bool deferred, HashSet<string> seen, List<CustomShaderPrewarmRequest> list)
+    {
+        var behaviors = go.Behaviors;
+        for (int i = 0; i < behaviors.Count; i++)
+        {
+            if (behaviors[i] is not MeshRenderer mr) continue;
+            QueueCustom(mr.Material, deferred, seen, list);
+            var resolved = mr.ResolvedMaterials;
+            if (resolved == null) continue;
+            for (int m = 0; m < resolved.Count; m++)
+                QueueCustom(resolved[m], deferred, seen, list);
+        }
+        var children = go.Children;
+        for (int i = 0; i < children.Count; i++)
+            CollectCustomVisit(children[i], deferred, seen, list);
+    }
+
+    static void QueueCustom(Material? mat, bool deferred, HashSet<string> seen, List<CustomShaderPrewarmRequest> list)
+    {
+        if (mat == null || string.IsNullOrWhiteSpace(mat.ShaderAssetPath)) return;
+        string? abs = ResolveShaderPath(mat.ShaderAssetPath);
+        if (string.IsNullOrWhiteSpace(abs) || !seen.Add(abs)) return;
+        list.Add(new(abs, ShaderPassType.Forward));
+        if (deferred) list.Add(new(abs, ShaderPassType.GBuffer));
+        list.Add(new(abs, ShaderPassType.ShadowCaster));
+    }
+
+    static string? ResolveShaderPath(string shaderPath)
+    {
+        try
+        {
+            if (System.IO.Path.IsPathRooted(shaderPath))
+            {
+                var abs = System.IO.Path.GetFullPath(shaderPath);
+                return System.IO.File.Exists(abs) ? abs : (AssetPathRemap.FindExisting(shaderPath) ?? abs);
+            }
+            var proj = ProjectService.Current;
+            if (proj != null)
+            {
+                var abs = System.IO.Path.GetFullPath(System.IO.Path.Combine(proj.RootPath, shaderPath));
+                if (System.IO.File.Exists(abs)) return abs;
+            }
+            return AssetPathRemap.FindExisting(shaderPath) ?? shaderPath;
+        }
+        catch { return shaderPath; }
     }
 }

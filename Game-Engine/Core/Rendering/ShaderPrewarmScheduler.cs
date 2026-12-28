@@ -65,6 +65,11 @@ public sealed class ShaderPrewarmScheduler
             var features = sceneKnown ? ScenePrewarmFeatures.Scan(SceneService.Root) : ScenePrewarmFeatures.Unknown;
             var list = ShaderPrewarmList.Build(quality, deferred, features, res.TerrainVariant);
             LastScheduled = lib.BeginPrewarm(list);
+            if (sceneKnown)
+            {
+                var custom = ShaderPrewarmList.CollectCustomShaders(SceneService.Root, deferred);
+                LastScheduled += lib.BeginPrewarmCustom(custom);
+            }
             if (LastScheduled > 0)
             {
                 _delay = StartDelayFrames;

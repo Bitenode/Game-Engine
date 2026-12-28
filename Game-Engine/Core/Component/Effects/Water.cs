@@ -63,9 +63,16 @@ namespace Game_Engine.Core.Component
 
         // ── Underwater ──
         [Persist] public SN.Vector3 UnderwaterTint { get; set; } = new SN.Vector3(0.1f, 0.3f, 0.5f);
-        [Persist] public float UnderwaterFogDensity { get; set; } = 0.05f;
-        [Persist] public float UnderwaterCausticStrength { get; set; } = 0.3f;
-        [Persist] public float UnderwaterDistortion { get; set; } = 0.003f;
+        [Persist, Range(0f, 0.5f)] public float UnderwaterFogDensity { get; set; } = 0.05f;
+        [Persist, Range(0f, 1.5f)] public float UnderwaterCausticStrength { get; set; } = 0.4f;
+        [Persist, Range(0.3f, 4f)] public float UnderwaterCausticScale { get; set; } = 1.0f;
+        [Persist, Range(0f, 3f)] public float UnderwaterCausticSpeed { get; set; } = 1.0f;
+        [Persist, Range(0f, 0.02f)] public float UnderwaterDistortion { get; set; } = 0.003f;
+        [Persist, Range(0f, 2f)] public float UnderwaterAbsorption { get; set; } = 1.0f;
+        [Persist, Range(0f, 1.5f)] public float UnderwaterGodRays { get; set; } = 0.45f;
+        [Persist, Range(0f, 1.5f)] public float UnderwaterParticles { get; set; } = 0.35f;
+        [Persist, Range(0f, 1f)] public float UnderwaterVignette { get; set; } = 0.38f;
+        [Persist, Range(0f, 1f)] public float UnderwaterChromatic { get; set; } = 0.25f;
         [Persist] public float UnderwaterBuoyancy { get; set; } = 6f;
         [Persist] public float UnderwaterDrag { get; set; } = 3f;
         [Persist] public float SwimSpeed { get; set; } = 0.6f;

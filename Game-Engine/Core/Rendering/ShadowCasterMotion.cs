@@ -58,6 +58,16 @@ public static class ShadowCasterMotion
         }
     }
 
+    /// <summary>True when any caster reported movement this frame or the previous one.</summary>
+    public static bool AnyMoved()
+    {
+        lock (s_lock)
+        {
+            if (s_currentOverflow || s_previousOverflow) return true;
+            return s_current.Count > 0 || s_previous.Count > 0;
+        }
+    }
+
     /// <summary>True when a caster reported this or the previous frame overlaps the sphere.</summary>
     public static bool AnyMovedNear(SN.Vector3 center, float radius)
     {

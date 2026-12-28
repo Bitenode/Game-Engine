@@ -12,7 +12,7 @@ namespace Game_Engine.Core.Rendering.GPU;
 /// <summary>
 /// Compiles and links a GLSL vertex + fragment shader pair.
 /// Caches uniform locations for efficient per-frame updates, automatically binds
-/// standard UBO blocks (<c>FrameGlobals</c>, <c>LightingGlobals</c>, <c>BoneGlobals</c>),
+/// standard UBO blocks (<c>FrameGlobals</c>, <c>LightingGlobals</c>, <c>BoneGlobals</c>, <c>MaterialGlobals</c>),
 /// and tracks the currently bound program per <see cref="GL"/> context to skip redundant <c>glUseProgram</c> calls.
 /// </summary>
 public sealed class ShaderProgram : IDisposable
@@ -41,6 +41,12 @@ public sealed class ShaderProgram : IDisposable
     /// <summary>True when this program declares the <c>BoneGlobals</c> UBO block (binding 2).</summary>
     public bool HasBoneUniformBlock { get; private set; }
 
+    /// <summary>True when this program declares the <c>MaterialGlobals</c> UBO block (binding 4).</summary>
+    public bool HasMaterialUniformBlock { get; private set; }
+
+    /// <summary>True when this program declares the <c>ObjectGlobals</c> UBO block (binding 5).</summary>
+    public bool HasObjectUniformBlock { get; private set; }
+
     /// <summary>
     /// Notify the per-context program tracker that raw <c>glUseProgram(0)</c> (or external GL code
     /// such as Avalonia's compositor) unbound the active program.
@@ -62,7 +68,7 @@ public sealed class ShaderProgram : IDisposable
     /// Prefix of every cached binary file name, also hashed into the key. Bump it when shader sources or the
     /// G-buffer layout change in ways the source hash might not capture; files with another prefix are deleted.
     /// </summary>
-    internal const string BinaryCacheVersion = "v2";
+    internal const string BinaryCacheVersion = "v4";
 
     static string? s_driverTag;
     static string? s_angleStamp;
@@ -335,6 +341,20 @@ public sealed class ShaderProgram : IDisposable
         {
             _gl.UniformBlockBinding(Handle, boneIdx, GlobalUniforms.BoneBindingPoint);
             HasBoneUniformBlock = true;
+        }
+
+        uint matIdx = _gl.GetUniformBlockIndex(Handle, "MaterialGlobals");
+        if (matIdx != InvalidIndex)
+        {
+            _gl.UniformBlockBinding(Handle, matIdx, MaterialUniforms.BindingPoint);
+            HasMaterialUniformBlock = true;
+        }
+
+        uint objIdx = _gl.GetUniformBlockIndex(Handle, "ObjectGlobals");
+        if (objIdx != InvalidIndex)
+        {
+            _gl.UniformBlockBinding(Handle, objIdx, ObjectUniforms.BindingPoint);
+            HasObjectUniformBlock = true;
         }
 
         AssignDefaultShadowSamplerUnits();

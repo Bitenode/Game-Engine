@@ -485,7 +485,25 @@ public sealed class PlanetMeshGenerator
                 // one flat corner sitting on the nearby water river.
                 if (PlanetSurfaceUtility.LavaRiverSurface(_config, dir, _biomeMap))
                 {
-                    if (terrainRAt[idx] <= oceanFillR + 1.5f)
+                    // Keep the inland channel, including sloped banks. Drop samples
+                    // that touch the sea or another water body.
+                    bool dropRiver = terrainRAt[idx] <= oceanFillR + lavaCoastClear;
+                    for (int dy = -1; dy <= 1 && !dropRiver; dy++)
+                    {
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (dx == 0 && dy == 0) continue;
+                            int nx = ix + dx, ny = iy + dy;
+                            if ((uint)nx >= (uint)n || (uint)ny >= (uint)n) continue;
+                            int nidx = ny * n + nx;
+                            if (terrainRAt[nidx] <= oceanFillR + lavaCoastClear)
+                                dropRiver = true;
+                            if (!wet[nidx] || waterRAt[nidx] <= 1e-4f) continue;
+                            if ((int)(uvs[nidx].X / 8f) != 6)
+                                dropRiver = true;
+                        }
+                    }
+                    if (dropRiver)
                         ClearOrOceanizeLava(idx);
                     continue;
                 }
@@ -677,10 +695,14 @@ public sealed class PlanetMeshGenerator
             // Caldera lava stays nearly flat. Lava rivers follow a downhill bed, so
             // they use the same span allowance as water rivers. The old flat cull
             // dropped every sloped channel face and left a single corner.
+            // Shore vertices are slid toward the bank, so requiring every corner
+            // to stay inside the channel culled the ribbon and left shoreline scraps.
+            var lavaMid = (pa + pb + pc) * (1f / 3f);
             bool lavaRiverFace = lavaA
-                && LavaRiverCorner(pa)
-                && LavaRiverCorner(pb)
-                && LavaRiverCorner(pc);
+                && (LavaRiverCorner(lavaMid)
+                    || LavaRiverCorner(pa)
+                    || LavaRiverCorner(pb)
+                    || LavaRiverCorner(pc));
             float faceMax = lavaA && !lavaRiverFace
                 ? MathF.Max(10f, vertexSpacing * 2.5f)
                 : maxSpan;
@@ -696,6 +718,16 @@ public sealed class PlanetMeshGenerator
                 float floor = lavaRiverFace ? 0f : faceMax * 0.35f;
                 if (span > MathF.Max(floor, footprint * steep))
                     return;
+                // A channel lies on the bed, so its face points outward. A slab
+                // stuck on a cliff beside the water points sideways.
+                var faceN = SN.Vector3.Cross(pb - pa, pc - pa);
+                if (faceN.LengthSquared() > 1e-8f)
+                {
+                    faceN = SN.Vector3.Normalize(faceN);
+                    var radial = pa.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(pa) : SN.Vector3.UnitY;
+                    if (MathF.Abs(SN.Vector3.Dot(faceN, radial)) < 0.38f)
+                        return;
+                }
             }
             var nrm = SN.Vector3.Cross(pb - pa, pc - pa);
             if (SN.Vector3.Dot(nrm, pa) < 0f)

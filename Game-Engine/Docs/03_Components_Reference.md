@@ -549,6 +549,17 @@ Planet terrain component for cube-sphere worlds with a **height-cubemap shell**,
 | `Seed`                  | `int`   | `42`    | Planet generation seed |
 | `EnableCaves`           | `bool`  | `true`  | Enable interior cave carving (per-biome `CavesEnabled` still applies) |
 | `EnableWater`           | `bool`  | `true`  | Enable planet water (orbit shell + per-chunk patches) |
+| `WaterWaveScale` / `WaterWaveSpeed` | `float` | `1` | Gerstner swell size and animation (0–3) |
+| `WaterRippleStrength` / `WaterRippleScale` | `float` | `1` / `1` | Procedural surface ripple normal strength and scale |
+| `WaterRoughness` | `float` | `0.08` | GGX sun-glint roughness |
+| `WaterFresnelPower` / `WaterReflectivity` / `WaterTransparency` | `float` | `4.2` / `0.72` / `0.78` | Fresnel and reflection/transparency |
+| `WaterScatterStrength` | `float` | `0.55` | Turquoise subsurface scatter |
+| `WaterFoamEnabled` / `WaterFoamIntensity` / `WaterFoamThreshold` / `WaterFoamColor` | — | on / `0.55` / `0.45` / near-white | Crest and shore foam |
+| `CustomizeUnderwater` | `bool` | `false` | When **true**, overrides biome tint, fog density, caustic strength, distortion |
+| `UnderwaterTint`, `UnderwaterFogDensity`, `UnderwaterCausticStrength`, `UnderwaterDistortion` | — | see Inspector | Used when `CustomizeUnderwater` or as fallbacks from compile tables |
+| `UnderwaterCausticScale` / `UnderwaterCausticSpeed` | `float` | `1` | Caustic UV scale and scroll |
+| `UnderwaterAbsorption` / `UnderwaterGodRays` / `UnderwaterParticles` | `float` | `1` / `0.45` / `0.35` | Depth absorption, god rays, marine snow |
+| `UnderwaterVignette` / `UnderwaterChromatic` | `float` | `0.38` / `0.25` | Edge vignette and chromatic aberration |
 | `MaxActiveChunks`       | `int`   | `120`   | Hard cap of active runtime chunk meshes |
 | `PlanetAssetPath`       | `string`| `""`    | `.planet` path for loading/saving planet config + style references |
 | `BiomeGraphPath`        | `string`| `""`    | `.biomegraph` path to load/auto-apply |
@@ -837,7 +848,16 @@ Water surface rendering with Gerstner wave displacement, Fresnel-based transpare
 - **Foam rendering** — white foam on wave crests and shore boundaries
 - **Sky reflection** — reflects the skybox for realistic water surface appearance
 - **Specular highlights** — sun specular on the water surface
-- **Underwater post-processing** — color absorption, distance fog, caustic patterns, and wave distortion when the camera is below the water surface
+- **Underwater post-processing** — when the camera is below the surface, `PostProcess.frag` applies Voronoi caustics, god rays, marine snow, Beer-Lambert absorption, refraction wobble, chromatic edges, and vignette (see `UnderwaterQuery`)
+
+| Property group | Fields |
+|----------------|--------|
+| Geometry | `Width`, `Length`, `Resolution` |
+| Waves | `WaveAmplitude/Frequency/Speed/Direction/Steepness`, second layer `Wave2*` |
+| Appearance | `ShallowColor`, `DeepColor`, `FresnelPower`, `Reflectivity`, `Transparency`, `FoamEnabled`, `FoamDepthThreshold`, `FoamIntensity`, `FoamColor` |
+| Underwater | `UnderwaterTint`, `UnderwaterFogDensity`, `UnderwaterCausticStrength`, `UnderwaterCausticScale`, `UnderwaterCausticSpeed`, `UnderwaterDistortion`, `UnderwaterAbsorption`, `UnderwaterGodRays`, `UnderwaterParticles`, `UnderwaterVignette`, `UnderwaterChromatic`, `UnderwaterBuoyancy`, `UnderwaterDrag`, swim speeds on `Rigidbody` / player |
+
+Planet chunk water uses the same underwater uniforms when diving on a `PlanetTerrain` world; tune the matching fields on **`PlanetTerrain`** (see above).
 
 The Water shader computes wave normals per-vertex and passes them to the fragment shader for realistic specular and Fresnel calculations.
 
@@ -917,7 +937,7 @@ Post-processing effects applied as a full-screen pass after scene rendering. Sup
 | **Film Grain** | `FilmGrainEnabled`, `FilmGrainIntensity` 0.2. Off by default |
 | **FXAA** | Fast approximate anti-aliasing |
 | **Depth of Field** | 2-pass separable bokeh DoF (`DepthOfField.frag.glsl`) with focus distance, aperture, focal length, and near/far blur scales |
-| **Underwater** | Distortion, fog, caustics, and color absorption when camera is below water |
+| **Underwater** | Voronoi caustics, god rays, marine snow, Beer-Lambert absorption, dual-frequency refraction wobble, chromatic aberration, vignette, and tint/fog when the camera is below water (tune on `Water` or `PlanetTerrain`) |
 
 **Typical usage:** add to a camera GameObject, or let `PlanetPlayerSpawner` attach one at play spawn when `AttachPostProcess` is enabled.
 
@@ -1672,7 +1692,7 @@ Physics-based player movement using Rigidbody dynamics (momentum, sliding, inert
 **Features:**
 - **Swimming** — flat-world swim via `Rigidbody` underwater state; **planet swim** via `SwimOnPlanet()` when `TryGetWaterColumn` hits a basin. Surface float (head/camera dry), **Ctrl** dive, **Space** rise, release Ctrl to hover. Underwater post only after the head is ≥ **0.30 m** under the water table
 - **Momentum-based** — natural sliding, pushing, and inertia
-- **Planet movement** — tangent-basis movement projected onto the local surface plane; **`MoveGroundedOnPlanet`** + landmark **`TryStepOntoLandmark`** for building floors and door sills on the crust
+- **Planet movement** — tangent-basis movement projected onto the local surface plane with **`PlanetSurfaceFrame`** parallel transport (stable WASD/camera away from spawn); **`StepSurfaceHorizontal`** sub-steps into cliffs and slides along sheer faces; **`MoveGroundedOnPlanet`** + landmark **`TryStepOntoLandmark`** for building floors and door sills on the crust
 - **Planet jumping** — jump impulse applied along `Rigidbody.LocalUp`
 - **Density grounding on planets** — `ResolveDensityPenetration`, short `SpherecastGameplay` / `RaycastDensityGameplay` along `-LocalUp` for cave floors/ceilings; outer crust uses **surface mode** + `SampleStandWorldRadius`
 - **Heightfield body/camera clearance** — `ResolveDigWallCapsule`, `HeightfieldGap`, `ResolveHeightfieldEyeClearance`; `InvalidateCollisionCache()` after sculpt edits
@@ -2525,7 +2545,8 @@ Primary responsibilities:
 - biome-blended weather target selection and transition timing, including **seasonal winter** bias (`Winterness` from the graph `Season` node + an internal year clock)
 - camera-anchored precipitation with **frustum spawn** (`SetCameraFrustumSpawn` from inverted `Camera.GetViewMatrix()` + `Input.ViewportSize` aspect) and visibility polling/culling (volumes within `PrecipitationHeight` of the camera are always visible — a FOV test treated “straight up” as off-screen and killed rain)
 - precipitation renders in Game View / PlayerView **after post-processing** as a full-viewport particle overlay (avoids half-width viewport clipping from deferred SSAO/shadow passes)
-- optional driving of atmosphere, post-process fog, and wind systems (land fog/lighting **off** while `UnderwaterQuery.AnyPlayerPlanetSubmerged`)
+- optional driving of atmosphere, post-process fog, and wind systems (land fog/lighting **off** while `UnderwaterQuery.AnyPlayerPlanetSubmerged`; rain/snow suppressed when submerged or camera underwater via `IsPrecipitationSheltered`)
+- land fog tint from **`ComputeWeatherFogColor`** (local sun elevation on the planet); softened density and **`FogStart` ~22–44 m** to avoid bright night haze
 - weather coupling output for vegetation and the terrain shader: `ApplyHeldWeatherIntensities` + `ApplyVegetationCoupling` + `PublishRuntimeWeather` run **every frame** (wetness/snow track live state between `StepWeather` ticks). Rain/storm holds wetness ≥ 0.9; snow holds coverage ≥ 0.85. `ApplyVegetationCoupling` pushes wetness/snow onto **every** entry in `PlanetVegetationSystem.ActiveSystems` so GPU grass and forest batches do not miss cover when multiple planet systems exist
 - publishes `BiomeWeatherRuntime` (`Wetness`, `SnowCoverage`, `SnowIntensity`, `CloudTint`). Render passes use `BiomeWeatherRuntime.EffectiveSnowCover` (`max(SnowCoverage, active snowfall)`) for terrain `uSnowCoverage` and vegetation `uSnow`
 

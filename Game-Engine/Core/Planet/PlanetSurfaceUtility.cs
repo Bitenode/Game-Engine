@@ -903,7 +903,14 @@ public static class PlanetSurfaceUtility
             float n2 = n.Noise3D(sphereDir.X * freq * 1.85f + 31.4f + sOff, sphereDir.Y * freq * 1.85f + 17.2f, sphereDir.Z * freq * 1.85f);
             float n3 = n.Noise3D(sphereDir.X * freq * 0.41f + 7.3f + sOff, sphereDir.Y * freq * 0.41f + 21.9f, sphereDir.Z * freq * 0.41f + 13.6f);
             float line = MathF.Abs(n1 + n2 * Math.Clamp(lr.Meander, 0f, 2f) * 0.65f + n3 * 0.35f);
-            float wEff = MathF.Max(0.004f, lr.Width * MathF.Max(0.1f, widthMultiplier));
+            float widthMul = MathF.Max(0.1f, widthMultiplier);
+            // Width is a noise threshold. The summed channel noise changes about
+            // three times faster than one octave, so the authored 0.018 river
+            // measured only ~3 m across and the mesh lost the inland channel.
+            float metersPerNoise = 1f / MathF.Max(0.0002f, lr.Frequency);
+            float authoredHalfM = lr.Width * metersPerNoise / 3f;
+            float halfWidthM = MathF.Max(authoredHalfM, 7f);
+            float wEff = MathF.Max(0.004f, halfWidthM * 3f * lr.Frequency * widthMul);
             float m = (1f - Math.Clamp(line / wEff, 0f, 1f)) * mask * biomeW;
             if (m > best)
             {
@@ -996,7 +1003,10 @@ public static class PlanetSurfaceUtility
         if (n == null) return Array.Empty<SN.Vector3>();
         int count = Math.Clamp(poi.MaxCount, 1, 64);
         float offset = (poi.Seed & 1023) * 0.29f + 419.1f + index * 31.3f;
-        return FeatureDirs(n, count, offset);
+        if (config.Continents is not { Length: > 0 })
+            return FeatureDirs(n, count, offset);
+        float minSpacingAng = Math.Clamp(poi.MinSpacing / MathF.Max(1f, config.Radius), 0f, 0.35f);
+        return InlandLandmarkScatter(config, n, count, offset, minSpacingAng);
     }
 
     /// <summary>
@@ -1786,6 +1796,9 @@ public static class PlanetSurfaceUtility
         public float Offset;
         /// <summary>Volcano centres only: the entries below are part of the key.</summary>
         public bool InlandOnly;
+        /// <summary>Inland landmark POI anchors (preserves original land anchors, fills ocean slots with extra land anchors).</summary>
+        public bool LandmarkInland;
+        public float MinSpacingAng;
         public float AngRadius;
         public float CalderaRadius;
         public float VolcanoRadius;
@@ -1807,7 +1820,7 @@ public static class PlanetSurfaceUtility
         for (int i = 0; i < sets.Length; i++)
         {
             var s = sets[i];
-            if (!s.InlandOnly && ReferenceEquals(s.Noise, n) && s.Count == count && s.Offset == offset)
+            if (!s.InlandOnly && !s.LandmarkInland && ReferenceEquals(s.Noise, n) && s.Count == count && s.Offset == offset)
                 return s.Dirs;
         }
 
@@ -1908,6 +1921,83 @@ public static class PlanetSurfaceUtility
         };
         PublishScatter(scatter);
         return scatter;
+    }
+
+    /// <summary>
+    /// Deterministic inland anchors for a <see cref="LandmarkPoiRecipe"/>.
+    /// Keeps every inland anchor from the primary <see cref="FeatureDirs"/> pass (preserving
+    /// any previously baked terrain pads) and refills slots lost to ocean basins from an
+    /// oversampled candidate ring so authored <c>MaxCount</c> actually lands on continents.
+    /// </summary>
+    static SN.Vector3[] InlandLandmarkScatter(
+        PlanetConfig config,
+        SimplexNoise n,
+        int count,
+        float offset,
+        float minSpacingAng)
+    {
+        var continents = config.Continents;
+        var sets = System.Threading.Volatile.Read(ref s_scatters);
+        for (int i = 0; i < sets.Length; i++)
+        {
+            var s = sets[i];
+            if (s.LandmarkInland
+                && ReferenceEquals(s.Noise, n)
+                && s.Count == count
+                && s.Offset == offset
+                && s.MinSpacingAng == minSpacingAng
+                && SameContinents(s.Continents, continents))
+                return s.Dirs;
+        }
+
+        var fit = new System.Collections.Generic.List<SN.Vector3>(count);
+        var primary = FeatureDirs(n, count, offset);
+        for (int i = 0; i < primary.Length && fit.Count < count; i++)
+        {
+            if (!IsOceanBasinColumn(config, primary[i]))
+                fit.Add(primary[i]);
+        }
+
+        if (fit.Count < count)
+        {
+            int poolCount = Math.Clamp(count * 5, 64, 256);
+            var pool = FeatureDirs(n, poolCount, offset + 73.7f);
+            float cosStrict = MathF.Cos(MathF.Max(0.002f, minSpacingAng));
+            for (int pass = 0; pass < 2 && fit.Count < count; pass++)
+            {
+                float cosLimit = pass == 0 ? cosStrict : MathF.Cos(MathF.Max(0.001f, minSpacingAng * 0.5f));
+                for (int i = 0; i < pool.Length && fit.Count < count; i++)
+                {
+                    var cand = pool[i];
+                    if (IsOceanBasinColumn(config, cand))
+                        continue;
+                    bool tooClose = false;
+                    for (int j = 0; j < fit.Count; j++)
+                    {
+                        if (SN.Vector3.Dot(cand, fit[j]) > cosLimit)
+                        {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                    if (!tooClose)
+                        fit.Add(cand);
+                }
+            }
+        }
+
+        var dirs = fit.Count > 0 ? fit.ToArray() : primary;
+        PublishScatter(new FeatureScatter
+        {
+            Noise = n,
+            Count = count,
+            Offset = offset,
+            LandmarkInland = true,
+            MinSpacingAng = minSpacingAng,
+            Continents = SnapshotContinents(continents),
+            Dirs = dirs
+        });
+        return dirs;
     }
 
     /// <summary>Everything <see cref="SampleContinentLand"/> reads from the continent list.</summary>

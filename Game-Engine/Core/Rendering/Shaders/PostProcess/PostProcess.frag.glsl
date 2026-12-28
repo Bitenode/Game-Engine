@@ -70,7 +70,14 @@ uniform int   uUnderwaterEnabled;
 uniform vec3  uUnderwaterTint;
 uniform float uUnderwaterFogDensity;
 uniform float uUnderwaterCausticStr;
+uniform float uUnderwaterCausticScale;
+uniform float uUnderwaterCausticSpeed;
 uniform float uUnderwaterDistortion;
+uniform float uUnderwaterAbsorption;
+uniform float uUnderwaterGodRays;
+uniform float uUnderwaterParticles;
+uniform float uUnderwaterVignette;
+uniform float uUnderwaterChromatic;
 uniform float uUnderwaterTime;
 uniform float uUnderwaterDepth;    // how far below the surface (0 = at surface)
 
@@ -208,6 +215,76 @@ vec3 SunShafts()
     return uSunShaftColor * (open / total * falloff * uSunShafts);
 }
 
+vec2 UwHash2(vec2 p)
+{
+    p = fract(mod(p, 256.0) * vec2(0.1031, 0.1030));
+    p += dot(p, p.yx + 33.33);
+    return fract((p.xx + p.yx) * p.xy);
+}
+
+// Cellular Voronoi ridge network for crisp branching underwater caustics.
+float UwVoronoiCaustic(vec2 uv, float t)
+{
+    vec2 cell = floor(uv);
+    vec2 f = fract(uv);
+    float d1 = 8.0;
+    float d2 = 8.0;
+    for (int y = -1; y <= 1; y++)
+    {
+        for (int x = -1; x <= 1; x++)
+        {
+            vec2 off = vec2(float(x), float(y));
+            vec2 rnd = UwHash2(cell + off);
+            vec2 pt = 0.5 + 0.42 * sin(t + 6.2831853 * rnd);
+            vec2 diff = off + pt - f;
+            float d = dot(diff, diff);
+            if (d < d1) { d2 = d1; d1 = d; }
+            else if (d < d2) { d2 = d; }
+        }
+    }
+    float edge = sqrt(d2) - sqrt(d1);
+    return pow(clamp(1.0 - smoothstep(0.0, 0.34, edge), 0.0, 1.0), 2.4);
+}
+
+// Volumetric crepuscular sun shafts filtering down from the water surface.
+float UwGodRays(vec2 uv, float t)
+{
+    vec2 sunTop = (uSunUv.y > 0.0 && uSunUv.x > -0.5 && uSunUv.x < 1.5)
+        ? vec2(clamp(uSunUv.x, 0.05, 0.95), max(uSunUv.y, 1.05))
+        : vec2(0.58, 1.18);
+    vec2 toSun = uv - sunTop;
+    float angle = atan(toSun.x, -toSun.y);
+    float b1 = sin(angle * 16.0 + t * 0.55) * 0.5 + 0.5;
+    float b2 = sin(angle * 29.0 - t * 0.42 + 1.7) * 0.5 + 0.5;
+    float b3 = sin(angle * 43.0 + t * 0.78 - 0.9) * 0.5 + 0.5;
+    float beams = pow(b1 * 0.50 + b2 * 0.32 + b3 * 0.18, 2.6);
+    float vertical = smoothstep(0.05, 0.95, uv.y) * (1.0 - smoothstep(0.92, 1.02, uv.y) * 0.35);
+    return beams * vertical;
+}
+
+// Soft drifting marine snow & rising micro-bubbles.
+float UwParticles(vec2 uv, float t)
+{
+    float total = 0.0;
+    for (int layer = 0; layer < 2; layer++)
+    {
+        float scale = (layer == 0) ? 14.0 : 24.0;
+        vec2 drift = (layer == 0)
+            ? vec2(sin(t * 0.25) * 0.35, -t * 0.22)
+            : vec2(-cos(t * 0.19) * 0.25, -t * 0.34);
+        vec2 p = uv * scale + drift;
+        vec2 cell = floor(p);
+        vec2 f = fract(p);
+        vec2 rnd = UwHash2(cell + vec2(float(layer) * 37.0, 19.0));
+        vec2 center = 0.2 + 0.6 * rnd + 0.08 * vec2(sin(t * 1.4 + rnd.x * 6.28), cos(t * 1.1 + rnd.y * 6.28));
+        float dist = length(f - center);
+        float radius = mix(0.035, 0.075, rnd.y);
+        float bright = step(0.58, rnd.x) * smoothstep(radius, radius * 0.15, dist);
+        total += bright * ((layer == 0) ? 0.65 : 0.45);
+    }
+    return clamp(total, 0.0, 1.0);
+}
+
 void main()
 {
     vec3 color = texture(uScene, vUV).rgb;
@@ -312,59 +389,110 @@ void main()
         color *= 1.0 - vig * uVignetteIntensity;
     }
 
-    // Underwater effect
+    // Underwater effect (customizable optics, Voronoi caustics, god rays, marine snow, Beer-Lambert absorption)
     if (uUnderwaterEnabled != 0)
     {
-        // Screen-space distortion (wavy wobble)
-        float wobbleX = sin(vUV.y * 25.0 + uUnderwaterTime * 2.3) * uUnderwaterDistortion;
-        float wobbleY = cos(vUV.x * 20.0 + uUnderwaterTime * 1.7) * uUnderwaterDistortion;
-        vec2 distortedUV = vUV + vec2(wobbleX, wobbleY);
-        distortedUV = clamp(distortedUV, 0.001, 0.999);
-        color = texture(uScene, distortedUV).rgb;
+        float uwT = uUnderwaterTime;
+        float distAmt = max(uUnderwaterDistortion, 0.0);
 
-        // Re-apply exposure, tone mapping, and color grading on distorted sample
-        color = GradeAndEncode(color);
+        // Dual-frequency organic liquid refraction wobble.
+        float wobbleX = (sin(vUV.y * 19.0 + uwT * 1.9) * 0.65 + sin(vUV.y * 37.0 - uwT * 2.8 + vUV.x * 9.0) * 0.35) * distAmt;
+        float wobbleY = (cos(vUV.x * 16.0 + uwT * 1.5) * 0.65 + cos(vUV.x * 31.0 + uwT * 2.4 - vUV.y * 8.0) * 0.35) * distAmt;
+        vec2 distortedUV = clamp(vUV + vec2(wobbleX, wobbleY), 0.001, 0.999);
 
-        // Underwater fog (depth-based tinting — stronger further below surface)
-        float depthFactor = clamp(uUnderwaterDepth * uUnderwaterFogDensity, 0.0, 0.85);
-        float screenFog = 0.0;
-        if (uHasDepthTex != 0)
+        // Optional subtle dive-mask edge chromatic dispersion.
+        float uwChrom = clamp(uUnderwaterChromatic, 0.0, 1.0);
+        if (uwChrom > 0.001)
         {
-            float uwRawDepth = texture(uDepthTex, distortedUV).r;
-            float zNear = max(uNearPlane, 0.01);
-            float zFar = max(uFarPlane, zNear + 1.0);
-            float uwLin = (uwRawDepth >= 0.9999)
-                ? zFar
-                : (2.0 * zNear * zFar) / max(zFar + zNear - (uwRawDepth * 2.0 - 1.0) * (zFar - zNear), 0.001);
-            screenFog = 1.0 - exp(-uUnderwaterFogDensity * 0.25 * uwLin);
+            vec2 radial = vUV - vec2(0.5);
+            vec2 disp = radial * (dot(radial, radial) * 0.014 * uwChrom);
+            float rC = texture(uScene, clamp(distortedUV + disp, 0.001, 0.999)).r;
+            float gC = texture(uScene, distortedUV).g;
+            float bC = texture(uScene, clamp(distortedUV - disp, 0.001, 0.999)).b;
+            color = vec3(rC, gC, bC);
         }
         else
         {
-            float screenDepth = dot(color, vec3(0.299, 0.587, 0.114));
-            screenFog = 1.0 - exp(-uUnderwaterFogDensity * 8.0 * screenDepth);
+            color = texture(uScene, distortedUV).rgb;
         }
-        float totalFog = clamp(depthFactor + screenFog * 0.6, 0.0, 0.9);
-        color = mix(color, uUnderwaterTint, totalFog);
 
-        // Caustic light patterns (animated)
-        vec2 cUV = vUV * 8.0;
-        float c1 = sin(cUV.x * 3.0 + uUnderwaterTime * 1.1) * cos(cUV.y * 2.7 + uUnderwaterTime * 0.9);
-        float c2 = sin(cUV.x * 2.1 - uUnderwaterTime * 0.7) * cos(cUV.y * 3.3 + uUnderwaterTime * 1.3);
-        float caustic = (c1 + c2) * 0.5 + 0.5;
-        caustic = caustic <= 0.0001 ? 0.0 : exp2(3.0 * log2(caustic));
-        // Caustics are brighter near the surface
-        float causticFade = clamp(1.0 - uUnderwaterDepth * 0.15, 0.1, 1.0);
-        color += vec3(caustic) * uUnderwaterCausticStr * causticFade;
+        // Re-apply exposure, tone mapping, and color grading on distorted sample.
+        color = GradeAndEncode(color);
 
-        // Color absorption (reds fade first, then greens, leaving blues)
-        float absorption = clamp(uUnderwaterDepth * 0.08, 0.0, 0.7);
-        color.r *= 1.0 - absorption;
-        color.g *= 1.0 - absorption * 0.5;
+        float uwLin = 12.0;
+        float uwRawDepth = 0.95;
+        if (uHasDepthTex != 0)
+        {
+            uwRawDepth = texture(uDepthTex, distortedUV).r;
+            float zNear = max(uNearPlane, 0.01);
+            float zFar = max(uFarPlane, zNear + 1.0);
+            uwLin = (uwRawDepth >= 0.9999)
+                ? zFar
+                : (2.0 * zNear * zFar) / max(zFar + zNear - (uwRawDepth * 2.0 - 1.0) * (zFar - zNear), 0.001);
+        }
 
-        // Underwater vignette (stronger than normal)
-        float uwDist = distance(vUV, vec2(0.5));
-        float uwVig = smoothstep(0.3, 0.7, uwDist);
-        color *= 1.0 - uwVig * 0.4;
+        // Beer-Lambert wavelength absorption (red attenuates first, then green, leaving deep cyan/blue).
+        float absStrength = max(uUnderwaterAbsorption, 0.0);
+        float opticalPath = uUnderwaterDepth * 0.22 + min(uwLin, 35.0) * 0.045;
+        vec3 transmittance = exp(-opticalPath * absStrength * vec3(0.42, 0.14, 0.045));
+        color *= mix(vec3(1.0), transmittance, 0.85);
+
+        // Depth-layered underwater fog with brighter sunlit upper column & deeper abyss below.
+        float fogDensity = max(uUnderwaterFogDensity, 0.0);
+        float depthFactor = clamp(1.0 - exp(-uUnderwaterDepth * fogDensity * 0.9), 0.0, 0.82);
+        float screenFog = (uHasDepthTex != 0)
+            ? (1.0 - exp(-fogDensity * 0.30 * min(uwLin, 120.0)))
+            : (1.0 - exp(-fogDensity * 6.0 * dot(color, vec3(0.299, 0.587, 0.114))));
+        float totalFog = clamp(depthFactor * 0.55 + screenFog * 0.72, 0.0, 0.93);
+        vec3 upperTint = uUnderwaterTint * vec3(1.22, 1.32, 1.35) + vec3(0.02, 0.06, 0.08);
+        vec3 deepTint  = uUnderwaterTint * vec3(0.42, 0.55, 0.68);
+        vec3 gradTint = mix(deepTint, upperTint, smoothstep(0.0, 1.0, vUV.y) * clamp(1.0 - uUnderwaterDepth * 0.035, 0.2, 1.0));
+        color = mix(color, gradTint, totalFog);
+
+        // Animated dual-layer Voronoi caustics (strongest near surface & on nearby geometry).
+        float cStr = max(uUnderwaterCausticStr, 0.0);
+        if (cStr > 0.001)
+        {
+            float cScale = max(uUnderwaterCausticScale, 0.25);
+            float cSpeed = max(uUnderwaterCausticSpeed, 0.0);
+            float ct = uwT * cSpeed;
+            vec2 cUV = distortedUV * (5.5 * cScale);
+            float ca = UwVoronoiCaustic(cUV + vec2(ct * 0.12, -ct * 0.09), ct * 1.15);
+            float cb = UwVoronoiCaustic(cUV * 1.45 - vec2(ct * 0.16, ct * 0.11) + vec2(7.3, 4.1), ct * 0.85 + 2.1);
+            float caustic = clamp(ca * 0.62 + cb * 0.48, 0.0, 1.0);
+            float depthFade = exp(-uUnderwaterDepth * 0.095);
+            float geomMask = (uHasDepthTex != 0) ? (1.0 - smoothstep(18.0, 55.0, uwLin)) : 0.85;
+            vec3 causticTint = mix(vec3(0.62, 0.94, 1.0), vec3(0.95, 0.98, 0.88), caustic);
+            color += causticTint * (caustic * cStr * 0.52 * depthFade * (0.25 + 0.75 * geomMask));
+        }
+
+        // Volumetric underwater sun shafts / god rays.
+        float raysStr = max(uUnderwaterGodRays, 0.0);
+        if (raysStr > 0.001)
+        {
+            float rays = UwGodRays(distortedUV, uwT);
+            float rayFade = exp(-uUnderwaterDepth * 0.075);
+            vec3 rayTint = mix(upperTint + vec3(0.18, 0.34, 0.38), vec3(0.55, 0.88, 0.95), 0.55);
+            color += rayTint * (rays * raysStr * 0.36 * rayFade);
+        }
+
+        // Subtle drifting marine snow / micro-bubbles.
+        float partStr = max(uUnderwaterParticles, 0.0);
+        if (partStr > 0.001)
+        {
+            float specks = UwParticles(distortedUV, uwT);
+            float speckFade = clamp(1.0 - uUnderwaterDepth * 0.04, 0.25, 1.0);
+            color += mix(upperTint, vec3(0.75, 0.92, 0.98), 0.6) * (specks * partStr * 0.22 * speckFade);
+        }
+
+        // Customizable deep-water vignette.
+        float uwVigStr = clamp(uUnderwaterVignette, 0.0, 1.0);
+        if (uwVigStr > 0.001)
+        {
+            float uwDist = distance(vUV, vec2(0.5));
+            float uwVig = smoothstep(0.28, 0.78, uwDist);
+            color = mix(color, deepTint * 0.35, uwVig * uwVigStr);
+        }
     }
 
     if (uGrain > 0.0)

@@ -323,23 +323,29 @@ public static class PlanetGpuTrees
         var normalMatrix = SN.Matrix4x4.Transpose(invWorld);
 
         standardShader.Use();
-        standardShader.SetInt("uInstanced", 1);
-        standardShader.SetInt("uHasBones", 0);
         standardShader.SetInt("uHdrOutput", hdrOutput ? 1 : 0);
         standardShader.SetInt("uDebugViewMode", debugViewMode);
-        standardShader.SetMatrix4("uModel", planetWorld);
-        standardShader.SetMatrix4("uNormalMatrix", normalMatrix);
 
-        standardShader.SetInt("uIsVegetation", 1);
-        standardShader.SetFloat("uWindStrength", Math.Clamp(wind * 4.2f, 0.04f, 0.38f));
-        standardShader.SetFloat("uRain", rain);
-        standardShader.SetFloat("uWetness", wetness);
-        standardShader.SetFloat("uSnow", snow);
-        standardShader.SetFloat("uCloudiness", cloudiness);
-        standardShader.SetFloat("uSunIntensity", Math.Clamp(sunIntensity, 0.02f, 2f));
-        standardShader.SetInt("uTransparent", 0);
-        standardShader.SetVector3("uEmissiveColor", SN.Vector3.Zero);
-        standardShader.SetFloat("uEmissiveIntensity", 0f);
+        float resolvedPrevWind = motionVectors
+            ? (float.IsNaN(prevWindTime)
+                ? TemporalMath.GpuTreeWindTime(MotionVectorStore.Active?.PreviousWindTime ?? WindSystem.Time)
+                : prevWindTime)
+            : 0f;
+        var treeObject = ObjectDraw.Pack(
+            in planetWorld,
+            in normalMatrix,
+            in planetWorld,
+            instanced: 1,
+            hasBones: 0,
+            vegetation: 1,
+            rain: rain,
+            windStrength: Math.Clamp(wind * 4.2f, 0.04f, 0.38f),
+            wetness: wetness,
+            snow: snow,
+            cloudiness: cloudiness,
+            sunIntensity: Math.Clamp(sunIntensity, 0.02f, 2f),
+            prevWindTime: resolvedPrevWind);
+        ObjectDraw.Upload(gl, standardShader, in treeObject);
 
         if (hasShadow)
         {
@@ -358,16 +364,6 @@ public static class PlanetGpuTrees
         gl.Enable(EnableCap.DepthTest);
         gl.DepthMask(!motionVectors);
         gl.Disable(EnableCap.Blend);
-        if (motionVectors)
-        {
-            standardShader.SetMatrix4("uPrevModel", planetWorld);
-            standardShader.SetFloat("uPrevWindTime", float.IsNaN(prevWindTime)
-                ? TemporalMath.GpuTreeWindTime(MotionVectorStore.Active?.PreviousWindTime ?? WindSystem.Time)
-                : prevWindTime);
-            standardShader.SetInt("uHasAlbedoTex", 0);
-            standardShader.SetInt("uHasOpacityTex", 0);
-            standardShader.SetFloat("uLumaClip", 0f);
-        }
 
         try
         {
@@ -400,8 +396,12 @@ public static class PlanetGpuTrees
         }
         finally
         {
-            standardShader.SetInt("uInstanced", 0);
-            standardShader.SetInt("uIsVegetation", 0);
+            var identity = SN.Matrix4x4.Identity;
+            var reset = ObjectDraw.Pack(
+                in identity, in identity, in identity,
+                instanced: 0, hasBones: 0, vegetation: 0,
+                rain: 0f, windStrength: 0f, wetness: 0f, snow: 0f, cloudiness: 0f, sunIntensity: 1f, prevWindTime: 0f);
+            ObjectDraw.Upload(gl, standardShader, in reset);
             if (motionVectors) gl.DepthMask(true);
             if (prevCull) gl.Enable(EnableCap.CullFace); else gl.Disable(EnableCap.CullFace);
             if (prevBlend) gl.Enable(EnableCap.Blend); else gl.Disable(EnableCap.Blend);
@@ -654,23 +654,22 @@ public static class PlanetGpuTrees
         }
 
         shader.SetTexture("uAlbedoTex", 0);
-        shader.SetInt("uHasAlbedoTex", hasAlbedo ? 1 : 0);
         shader.SetTexture("uNormalMap", 1);
-        shader.SetInt("uHasNormalMap", hasNormal ? 1 : 0);
-        shader.SetFloat("uNormalStrength", mat?.NormalStrength ?? 1f);
         shader.SetTexture("uSpecularTex", 2);
-        shader.SetInt("uHasSpecularTex", hasSpec ? 1 : 0);
         shader.SetTexture("uMetallicTex", 3);
-        shader.SetInt("uHasMetallicTex", hasMetal ? 1 : 0);
         shader.SetTexture("uRoughnessTex", 4);
-        shader.SetInt("uHasRoughnessTex", hasRough ? 1 : 0);
         shader.SetTexture("uAOTex", 5);
-        shader.SetInt("uHasAOTex", hasAO ? 1 : 0);
         shader.SetTexture("uEmissiveTex", 6);
-        shader.SetInt("uHasEmissiveTex", 0);
         shader.SetTexture("uOpacityTex", opacityTexUnit);
-        shader.SetInt("uHasOpacityTex", hasOpacity ? 1 : 0);
-        shader.SetFloat("uLumaClip", mat?.LumaClip ?? 0f);
+
+        var packed = StandardMaterialDraw.Pack(
+            r, g, b, a, roughness, metallic, alphaCutoff, mat?.LumaClip ?? 0f,
+            transparent: false, doubleSided,
+            hasAlbedo, hasOpacity, hasNormal, mat?.NormalStrength ?? 1f,
+            hasSpec, hasMetal, hasRough, hasAO, hasEmissive: false,
+            noReceiveShadows: false,
+            0f, 0f, 0f, 0f);
+        StandardMaterialDraw.Upload(gl, shader, in packed);
     }
 
     public static void ReleaseGpuFor(object gpuKey)

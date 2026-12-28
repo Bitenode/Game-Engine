@@ -357,23 +357,12 @@ public sealed class PlanetScatterRenderer : Behavior
         var prevBlend = gl.IsEnabled(EnableCap.Blend);
 
         standardShader.Use();
-        standardShader.SetInt("uInstanced", 1);
-        standardShader.SetInt("uHasBones", 0);
         standardShader.SetInt("uHdrOutput", hdrOutput ? 1 : 0);
         standardShader.SetInt("uDebugViewMode", debugViewMode);
         float scatterSnow = BiomeWeatherRuntime.EffectiveSnowCover;
         float scatterWet = BiomeWeatherRuntime.Wetness;
         // Treat scatter props as foliage when snowing so Standard.frag applies cover.
-        standardShader.SetInt("uIsVegetation", scatterSnow > 0.02f || scatterWet > 0.02f ? 1 : 0);
-        standardShader.SetFloat("uWindStrength", 0f);
-        standardShader.SetFloat("uRain", 0f);
-        standardShader.SetFloat("uWetness", scatterWet);
-        standardShader.SetFloat("uSnow", scatterSnow);
-        standardShader.SetFloat("uCloudiness", 0f);
-        standardShader.SetFloat("uSunIntensity", 1f);
-        standardShader.SetInt("uTransparent", 0);
-        standardShader.SetVector3("uEmissiveColor", SN.Vector3.Zero);
-        standardShader.SetFloat("uEmissiveIntensity", 0f);
+        int scatterVeg = scatterSnow > 0.02f || scatterWet > 0.02f ? 1 : 0;
 
         if (hasShadow)
         {
@@ -402,8 +391,21 @@ public sealed class PlanetScatterRenderer : Behavior
                 SN.Matrix4x4.Invert(planetWorld, out var invWorld);
                 var normalMatrix = SN.Matrix4x4.Transpose(invWorld);
 
-                standardShader.SetMatrix4("uModel", planetWorld);
-                standardShader.SetMatrix4("uNormalMatrix", normalMatrix);
+                var rockObject = ObjectDraw.Pack(
+                    in planetWorld,
+                    in normalMatrix,
+                    in planetWorld,
+                    instanced: 1,
+                    hasBones: 0,
+                    vegetation: scatterVeg,
+                    rain: 0f,
+                    windStrength: 0f,
+                    wetness: scatterWet,
+                    snow: scatterSnow,
+                    cloudiness: 0f,
+                    sunIntensity: 1f,
+                    prevWindTime: 0f);
+                ObjectDraw.Upload(gl, standardShader, in rockObject);
 
                 var localViewProj = planetWorld * view * proj;
                 ExtractFrustumPlanes(in localViewProj, planes);
@@ -439,7 +441,12 @@ public sealed class PlanetScatterRenderer : Behavior
         }
         finally
         {
-            standardShader.SetInt("uInstanced", 0);
+            var identity = SN.Matrix4x4.Identity;
+            var reset = ObjectDraw.Pack(
+                in identity, in identity, in identity,
+                instanced: 0, hasBones: 0, vegetation: 0,
+                rain: 0f, windStrength: 0f, wetness: 0f, snow: 0f, cloudiness: 0f, sunIntensity: 1f, prevWindTime: 0f);
+            ObjectDraw.Upload(gl, standardShader, in reset);
             if (prevCull) gl.Enable(EnableCap.CullFace); else gl.Disable(EnableCap.CullFace);
             if (prevBlend) gl.Enable(EnableCap.Blend); else gl.Disable(EnableCap.Blend);
         }
@@ -681,23 +688,30 @@ public sealed class PlanetScatterRenderer : Behavior
             cache.GetWhiteTexture().Bind(TextureUnit.Texture0 + opacityTexUnit);
 
         shader.SetTexture("uAlbedoTex", 0);
-        shader.SetInt("uHasAlbedoTex", hasAlbedo ? 1 : 0);
         shader.SetTexture("uNormalMap", 1);
-        shader.SetInt("uHasNormalMap", hasNormal ? 1 : 0);
-        shader.SetFloat("uNormalStrength", mat?.NormalStrength ?? 1f);
         shader.SetTexture("uSpecularTex", 2);
-        shader.SetInt("uHasSpecularTex", hasSpec ? 1 : 0);
         shader.SetTexture("uMetallicTex", 3);
-        shader.SetInt("uHasMetallicTex", hasMetal ? 1 : 0);
         shader.SetTexture("uRoughnessTex", 4);
-        shader.SetInt("uHasRoughnessTex", hasRough ? 1 : 0);
         shader.SetTexture("uAOTex", 5);
-        shader.SetInt("uHasAOTex", hasAO ? 1 : 0);
         shader.SetTexture("uEmissiveTex", 6);
-        shader.SetInt("uHasEmissiveTex", hasEmissive ? 1 : 0);
         shader.SetTexture("uOpacityTex", opacityTexUnit);
-        shader.SetInt("uHasOpacityTex", hasOpacity ? 1 : 0);
-        shader.SetFloat("uLumaClip", mat?.LumaClip ?? 0f);
+
+        float emR = 0f, emG = 0f, emB = 0f, emI = 0f;
+        if (mat != null && (mat.EmissiveIntensity > 0f || hasEmissive))
+        {
+            emR = mat.EmissiveColor.R / 255f;
+            emG = mat.EmissiveColor.G / 255f;
+            emB = mat.EmissiveColor.B / 255f;
+            emI = mat.EmissiveIntensity > 0f ? mat.EmissiveIntensity : 1f;
+        }
+        var packed = StandardMaterialDraw.Pack(
+            r, g, b, a, roughness, metallic, alphaCutoff, mat?.LumaClip ?? 0f,
+            transparent: false, doubleSided,
+            hasAlbedo, hasOpacity, hasNormal, mat?.NormalStrength ?? 1f,
+            hasSpec, hasMetal, hasRough, hasAO, hasEmissive,
+            noReceiveShadows: false,
+            emR, emG, emB, emI);
+        StandardMaterialDraw.Upload(gl, shader, in packed);
     }
 
     public static void ReleaseGpuFor(object gpuKey)
