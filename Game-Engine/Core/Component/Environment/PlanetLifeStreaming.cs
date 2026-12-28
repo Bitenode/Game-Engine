@@ -23,6 +23,8 @@ public sealed class PlanetLifeStreaming : Behavior
     const int MaxActivePois = 24;
 
     [Persist] public int CellsPerEdge { get; set; } = CellsPerFaceEdge;
+    /// <summary>Comma-separated node name tokens skipped when auto-adding solid MeshColliders on streamed landmarks (e.g. "door, gate, archway").</summary>
+    [Persist] public string PassThroughNodeTokens { get; set; } = "door";
 
     FaunaLayerRecipe[] _fauna = Array.Empty<FaunaLayerRecipe>();
     UnderwaterLifeRecipe[] _underwater = Array.Empty<UnderwaterLifeRecipe>();
@@ -1285,7 +1287,7 @@ public sealed class PlanetLifeStreaming : Behavior
                 float yawDeg = ((poi.Seed * 17 + k * 47) & 1023) * (360f / 1024f);
                 AlignLandmarkUp(spawned, placeUp, yawDeg);
                 SeatLandmarkOnCrust(spawned, crustLocal, placeUp);
-                EnsureLandmarkColliders(spawned);
+                EnsureLandmarkCollidersForTokens(spawned, PassThroughNodeTokens);
                 gameObject?.AddChild(spawned);
                 AttachLandmarkClearZone(spawned, placeUp);
                 RegisterRoofShelter(key, spawned, placeUp);
@@ -1367,16 +1369,15 @@ public sealed class PlanetLifeStreaming : Behavior
     {
         if (blends == null || blends.Length == 0) return true;
 
-        // Reject only when ocean dominates the blend (partial beach mix near coasts is OK if dry).
-        float oceanW = 0f;
+        // Reject only when water biomes dominate the blend (partial coastal mix is OK if dry).
+        float waterW = 0f;
         for (int i = 0; i < blends.Length; i++)
         {
             if (blends[i].Weight < 0.15f) continue;
-            string name = blends[i].Biome?.Name ?? "";
-            if (name.Equals("Ocean", StringComparison.OrdinalIgnoreCase))
-                oceanW += blends[i].Weight;
+            if (blends[i].Biome?.SpawnWater == true)
+                waterW += blends[i].Weight;
         }
-        if (oceanW >= 0.45f)
+        if (waterW >= 0.45f)
             return false;
 
         if (string.IsNullOrWhiteSpace(targetBiome))
@@ -1623,12 +1624,37 @@ public sealed class PlanetLifeStreaming : Behavior
     /// but still need collision so the player cannot walk through windows.
     /// </summary>
     static void EnsureLandmarkColliders(GameObject root)
+        => EnsureLandmarkCollidersForTokens(root, "door");
+
+    static void EnsureLandmarkCollidersForTokens(GameObject root, string? passThroughTokens)
     {
+        string[] skipTokens = string.IsNullOrWhiteSpace(passThroughTokens)
+            ? Array.Empty<string>()
+            : passThroughTokens.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        bool IsPassThrough(GameObject node)
+        {
+            for (int i = 0; i < node.Behaviors.Count; i++)
+            {
+                if (node.Behaviors[i] is TriggerVolume) return true;
+                if (node.Behaviors[i] is Collider col && col.IsTrigger) return true;
+            }
+            if (!string.IsNullOrEmpty(node.Name))
+            {
+                for (int i = 0; i < skipTokens.Length; i++)
+                {
+                    if (node.Name.Contains(skipTokens[i], StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
         void Walk(GameObject node)
         {
             // With no explicit targets, MeshCollider uses every enabled mesh on its
             // node. Binding only the last filter drops the wall/floor layer of multi-part FBXs.
-            if (!node.Name.Contains("door", StringComparison.OrdinalIgnoreCase)
+            if (!IsPassThrough(node)
                 && node.Behaviors.Any(b => b is MeshFilter { Mesh: not null })
                 && !node.Behaviors.Any(b => b is MeshCollider))
             {

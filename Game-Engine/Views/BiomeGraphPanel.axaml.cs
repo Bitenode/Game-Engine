@@ -1701,6 +1701,21 @@ public partial class BiomeGraphPanel : UserControl
                 break;
             case BiomeFaunaLayerNode n:
                 AddPropText("Species Id", n.SpeciesId, v => n.SpeciesId = v);
+                AddPropFilePicker(
+                    "Model / Prefab",
+                    n.ModelPath,
+                    v => n.ModelPath = v,
+                    "Select Fauna Model or Prefab (optional)",
+                    new[]
+                    {
+                        new Avalonia.Platform.Storage.FilePickerFileType("Fauna Assets")
+                        {
+                            Patterns = new[] { "*.fbx", "*.prefab", "*.obj", "*.gltf", "*.glb", "*.dae" }
+                        }
+                    });
+                AddPropCombo("Habitat", new[] { "Auto", "Land", "Aquatic" },
+                    string.IsNullOrWhiteSpace(n.Habitat) ? "Auto" : n.Habitat,
+                    v => n.Habitat = string.Equals(v, "Auto", StringComparison.OrdinalIgnoreCase) ? "" : v);
                 AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
                 AddPropFloat("Herd Spacing", n.HerdSpacing, v => n.HerdSpacing = v);
                 AddPropFloat("Density", n.Density, v => n.Density = v);

@@ -209,4 +209,100 @@ public sealed class PlanetLandmarkWalkingTests : IDisposable
         planetGo.AddChild(runtimePoi);
         Assert.True(SceneSerialization.IsGeneratedChild(runtimePoi));
     }
+
+    [Fact]
+    public void FaunaCapsule_IsMeasuredDynamicallyFromMeshBoundsWithoutSpeciesNames()
+    {
+        static GameObject MakeBoxModel(string name, float sx, float sy, float sz, float scale = 1f)
+        {
+            var go = new GameObject(name);
+            go.Transform.Scale = new Vector3(scale, scale, scale);
+            float hx = sx * 0.5f, hz = sz * 0.5f;
+            var verts = new[]
+            {
+                new V(-hx, 0f, -hz), new V(hx, 0f, -hz), new V(hx, sy, -hz), new V(-hx, sy, -hz),
+                new V(-hx, 0f,  hz), new V(hx, 0f,  hz), new V(hx, sy,  hz), new V(-hx, sy,  hz),
+            };
+            go.AddBehavior(new MeshFilter { Mesh = new Mesh(verts, [], [0, 1, 2, 4, 5, 6]) });
+            return go;
+        }
+
+        // Small custom creature vs large custom creature — both use non-real species names.
+        var small = MakeBoxModel("Zorgling", 0.4f, 0.5f, 0.6f);
+        Assert.True(PlanetFaunaTableBehavior.MeasureModelCapsule(small, out float sr, out float sh, out float sc));
+        Assert.InRange(sr, 0.15f, 0.35f);
+        Assert.InRange(sh, 0.45f, 0.7f);
+        Assert.InRange(sc, 0.2f, 0.4f);
+
+        var large = MakeBoxModel("GoliathBeast", 1.8f, 3.0f, 2.4f);
+        Assert.True(PlanetFaunaTableBehavior.MeasureModelCapsule(large, out float lr, out float lh, out float lc));
+        Assert.True(lr > sr * 3f, $"Expected large creature radius ({lr}) >> small ({sr})");
+        Assert.InRange(lh, 2.8f, 3.2f);
+        Assert.InRange(lc, 1.3f, 1.7f);
+
+        // Scaling the model scales the fitted capsule automatically.
+        var scaled = MakeBoxModel("ScaledCritter", 0.5f, 0.8f, 0.5f, scale: 3f);
+        Assert.True(PlanetFaunaTableBehavior.MeasureModelCapsule(scaled, out float xr, out float xh, out _));
+        Assert.InRange(xr, 0.7f, 0.9f);
+        Assert.InRange(xh, 2.2f, 2.6f);
+    }
+
+    [Fact]
+    public void FaunaAquaticHabitat_ResolvesDynamicallyFromBiomeSpawnWaterAndOverride()
+    {
+        var customBiomes = new[]
+        {
+            new Game_Engine.Core.Biome.BiomeDefinition { Name = "AlienSea", SpawnWater = true },
+            new Game_Engine.Core.Biome.BiomeDefinition { Name = "PurpleSteppe", SpawnWater = false },
+        };
+
+        // Custom creature targeting a custom water biome is automatically aquatic (no hardcoded species names)
+        var seaLayer = new Game_Engine.Core.Biome.Graph.FaunaLayerRecipe
+        {
+            SpeciesId = "SpaceLeviathan",
+            TargetBiome = "AlienSea",
+            BiomeMask = "AlienSea"
+        };
+        Assert.True(PlanetFaunaTableBehavior.ResolveIsAquatic(seaLayer, ["AlienSea"], customBiomes));
+
+        // Same creature with explicit Land override stays land
+        seaLayer.Habitat = "Land";
+        Assert.False(PlanetFaunaTableBehavior.ResolveIsAquatic(seaLayer, ["AlienSea"], customBiomes));
+
+        // Custom creature on land biome is not aquatic unless Habitat = "Aquatic"
+        var landLayer = new Game_Engine.Core.Biome.Graph.FaunaLayerRecipe
+        {
+            SpeciesId = "SharkWalker", // contains "shark", but lives on a land biome -> must NOT be forced aquatic!
+            TargetBiome = "PurpleSteppe",
+            BiomeMask = "PurpleSteppe"
+        };
+        Assert.False(PlanetFaunaTableBehavior.ResolveIsAquatic(landLayer, ["PurpleSteppe"], customBiomes));
+        landLayer.Habitat = "Aquatic";
+        Assert.True(PlanetFaunaTableBehavior.ResolveIsAquatic(landLayer, ["PurpleSteppe"], customBiomes));
+    }
+
+    [Fact]
+    public void LandmarkColliders_RespectDynamicPassThroughTokensAndTriggers()
+    {
+        var bindTokens = typeof(PlanetLifeStreaming).GetMethod("EnsureLandmarkCollidersForTokens", Hidden)!;
+        var root = new GameObject("Ruins");
+        var wall = new GameObject("Wall");
+        wall.AddBehavior(new MeshFilter { Mesh = Mesh.CreateCube() });
+        var archway = new GameObject("StoneArchway");
+        archway.AddBehavior(new MeshFilter { Mesh = Mesh.CreateCube() });
+        var triggerZone = new GameObject("PortalFrame");
+        triggerZone.AddBehavior(new MeshFilter { Mesh = Mesh.CreateCube() });
+        triggerZone.AddBehavior(new BoxCollider { IsTrigger = true });
+        root.AddChild(wall);
+        root.AddChild(archway);
+        root.AddChild(triggerZone);
+        SceneService.Add(root);
+
+        bindTokens.Invoke(null, [root, "door, archway"]);
+
+        Assert.Contains(wall.Behaviors, b => b is MeshCollider);
+        Assert.DoesNotContain(archway.Behaviors, b => b is MeshCollider);
+        Assert.DoesNotContain(triggerZone.Behaviors, b => b is MeshCollider);
+        Assert.True(LandmarkSolid.IsOn(root));
+    }
 }

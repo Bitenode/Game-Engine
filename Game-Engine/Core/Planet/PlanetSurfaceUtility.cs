@@ -196,13 +196,14 @@ public static class PlanetSurfaceUtility
             float flood = Math.Clamp(wet.FloodDepth, 0f, 8f);
             if (flood <= 0.01f) continue;
             string target = wet.TargetBiome ?? "";
+            bool hasTarget = !string.IsNullOrWhiteSpace(target);
             for (int b = 0; b < blends.Length && b < 4; b++)
             {
                 var biome = blends[b].Biome;
                 string name = biome.Name ?? "";
-                bool match = string.Equals(name, "Wetlands", StringComparison.OrdinalIgnoreCase)
-                    || (!string.IsNullOrWhiteSpace(target)
-                        && string.Equals(name, target, StringComparison.OrdinalIgnoreCase));
+                bool match = hasTarget
+                    ? string.Equals(name, target, StringComparison.OrdinalIgnoreCase)
+                    : (!biome.SpawnWater && biome.MaxMoisture >= 0.7f);
                 if (!match) continue;
                 dip = MathF.Max(dip, flood * blends[b].Weight);
             }

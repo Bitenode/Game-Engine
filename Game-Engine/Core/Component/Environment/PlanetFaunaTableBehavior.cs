@@ -58,29 +58,38 @@ public sealed class PlanetFaunaTableBehavior : Behavior
 #endif
     /// <summary>World distance from the player/camera beyond which active fauna despawn to free slots.</summary>
     [Persist] public float DespawnRadius { get; set; } = 120f;
+    /// <summary>Subfolder under Assets/ searched when a FaunaLayer does not specify an explicit ModelPath.</summary>
+    [Persist] public string FaunaAssetsFolder { get; set; } = "Animals";
 
     public FaunaLayerRecipe[] Layers => _layers;
+    bool _habitatResolvedFromPlanet;
 
     public void Bind(FaunaLayerRecipe[]? layers)
     {
         _layers = layers ?? Array.Empty<FaunaLayerRecipe>();
         _layerInfo = new LayerInfo[_layers.Length];
+        var planetBiomes = GetComponent<PlanetTerrain>()?.Config?.Biomes;
+        _habitatResolvedFromPlanet = planetBiomes is { Length: > 0 };
         for (int i = 0; i < _layers.Length; i++)
         {
             var layer = _layers[i];
             string species = (layer?.SpeciesId ?? "").Trim();
+            var mask = string.IsNullOrWhiteSpace(layer?.BiomeMask)
+                ? Array.Empty<string>()
+                : layer!.BiomeMask.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             _layerInfo[i] = new LayerInfo
             {
                 Species = species,
-                Aquatic = IsAquaticSpecies(species),
-                Mask = string.IsNullOrWhiteSpace(layer?.BiomeMask)
-                    ? Array.Empty<string>()
-                    : layer!.BiomeMask.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                ModelPath = (layer?.ModelPath ?? "").Trim(),
+                Aquatic = ResolveIsAquatic(layer, mask, planetBiomes),
+                Mask = mask
             };
         }
         _nextLayer = 0;
         // A new bind looks at the asset folders afresh.
         _dirFiles.Clear();
+        _species.Clear();
+        _missing.Clear();
         ClearHerd();
 #if XBOX_UWP
         // Biome streaming already holds the first frames. A long extra wait
@@ -137,6 +146,12 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         }
         var terrain = _terrain;
         if (terrain == null || terrain.Config == null) return;
+        if (!_habitatResolvedFromPlanet && terrain.Config.Biomes is { Length: > 0 } liveBiomes)
+        {
+            for (int i = 0; i < _layers.Length && i < _layerInfo.Length; i++)
+                _layerInfo[i].Aquatic = ResolveIsAquatic(_layers[i], _layerInfo[i].Mask, liveBiomes);
+            _habitatResolvedFromPlanet = true;
+        }
 
         float dt = Math.Max(0f, Time.deltaTime);
 #if XBOX_UWP
@@ -273,7 +288,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                 if (string.Equals(_herd[i].Species, species, StringComparison.OrdinalIgnoreCase))
                     have++;
             if (have >= want) continue;
-            var assets = ResolveSpecies(species);
+            var assets = ResolveSpecies(species, info.ModelPath);
             if (assets == null) continue;
 
             // The rig imports on a worker. Until it lands there is nothing to place.
@@ -546,6 +561,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         model.Transform.Scale = new Vector3(scale, scale, scale);
         model.Transform.Position = new Vector3(0, 0, 0);
         PlantFeet(model);
+        MeasureModelCapsule(model, out float capRadius, out float capHeight, out float capCenterY);
         // The prototype already has the species maps, and the copy shares that material.
         // Applying them again re-reads the images on the game thread.
         if (!usedPrototype)
@@ -565,11 +581,19 @@ public sealed class PlanetFaunaTableBehavior : Behavior
 
         var anim = model.Behaviors.OfType<Animator>().FirstOrDefault()
             ?? model.Children.SelectMany(c => c.Behaviors.OfType<Animator>()).FirstOrDefault();
+        bool aquatic = info.Aquatic;
         if (anim != null)
         {
             anim.EnsureBuilt();
+            if (string.IsNullOrWhiteSpace(layer.Habitat)
+                && anim.States.ContainsKey("Swim")
+                && !anim.States.ContainsKey("Walk"))
+            {
+                aquatic = true;
+            }
             if (anim.States.ContainsKey("Idle")) anim.Play("Idle");
             else if (anim.States.ContainsKey("Walk")) anim.Play("Walk");
+            else if (anim.States.ContainsKey("Swim")) anim.Play("Swim");
         }
 
         var animal = new HerdAnimal
@@ -578,14 +602,18 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             Model = model,
             Anim = anim,
             Species = species,
-            Aquatic = info.Aquatic,
+            Aquatic = aquatic,
             Dir = dir,
             Heading = Hash01(species, _herd.Count + 3) * MathF.Tau,
             Spacing = layer.HerdSpacing,
             Diurnal = layer.Diurnal,
             IdleLeft = 1.5f + Hash01(species, 4) * 3f,
             Cell = CellFor(dir, StreamingCellsPerEdge()),
-            CellDir = dir
+            CellDir = dir,
+            CapsuleRadius = capRadius,
+            CapsuleHeight = capHeight,
+            CapsuleCenterHeight = capCenterY,
+            HasMeasuredCapsule = true
         };
         Seat(terrain, animal, SN.Vector3.Zero);
         _herd.Add(animal);
@@ -821,34 +849,114 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         radius = 0.4f;
         height = 1.1f;
         centerHeight = 0.5f;
-        var behaviors = animal.Go?.Behaviors;
-        if (behaviors != null)
+
+        if (TryReadColliderCapsule(animal.Go, out radius, out height, out centerHeight)
+            || TryReadColliderCapsule(animal.Model, out radius, out height, out centerHeight))
+            return;
+
+        if (animal.HasMeasuredCapsule)
         {
-            for (int i = 0; i < behaviors.Count; i++)
+            radius = animal.CapsuleRadius;
+            height = animal.CapsuleHeight;
+            centerHeight = animal.CapsuleCenterHeight;
+            return;
+        }
+
+        if (animal.Model != null && MeasureModelCapsule(animal.Model, out radius, out height, out centerHeight))
+        {
+            animal.CapsuleRadius = radius;
+            animal.CapsuleHeight = height;
+            animal.CapsuleCenterHeight = centerHeight;
+            animal.HasMeasuredCapsule = true;
+        }
+    }
+
+    static bool TryReadColliderCapsule(GameObject? go, out float radius, out float height, out float centerHeight)
+    {
+        radius = 0.4f;
+        height = 1.1f;
+        centerHeight = 0.5f;
+        var behaviors = go?.Behaviors;
+        if (behaviors == null) return false;
+        for (int i = 0; i < behaviors.Count; i++)
+        {
+            if (behaviors[i] is CapsuleCollider cap && cap.Enabled)
             {
-                if (behaviors[i] is not CapsuleCollider cap || !cap.Enabled) continue;
                 radius = MathF.Max(0.12f, cap.Radius);
                 height = MathF.Max(radius * 2f, cap.Height);
                 centerHeight = (float)cap.Center.Y;
-                return;
+                return true;
+            }
+            if (behaviors[i] is BoxCollider box && box.Enabled)
+            {
+                float sx = MathF.Abs((float)box.Size.X);
+                float sy = MathF.Abs((float)box.Size.Y);
+                float sz = MathF.Abs((float)box.Size.Z);
+                radius = Math.Clamp(MathF.Min(sx, sz) * 0.42f + MathF.Max(sx, sz) * 0.12f, 0.12f, 1.6f);
+                height = Math.Clamp(sy, radius * 2f, 4.5f);
+                centerHeight = Math.Clamp((float)box.Center.Y, radius * 0.65f, height);
+                return true;
             }
         }
+        return false;
+    }
 
-        switch (animal.Species.ToLowerInvariant())
+    /// <summary>
+    /// Dynamically fit a collision capsule from the spawned animal's transformed mesh bounds
+    /// in host space (no hardcoded species-name size tables).
+    /// </summary>
+    internal static bool MeasureModelCapsule(GameObject model, out float radius, out float height, out float centerHeight)
+    {
+        var min = new SN.Vector3(float.PositiveInfinity);
+        var max = new SN.Vector3(float.NegativeInfinity);
+        bool any = false;
+        ScanBounds(model, SN.Matrix4x4.Identity, ref min, ref max, ref any);
+        if (!any || !float.IsFinite(min.X) || !float.IsFinite(max.X))
         {
-            case "bear":
-            case "cattle":
-                radius = 1.1f; height = 3.2f; centerHeight = 1.4f; break;
-            case "deer":
-            case "ibex":
-            case "wolf":
-            case "wildboar":
-            case "pig":
-            case "goat":
-                radius = 0.75f; height = 2.4f; centerHeight = 1.1f; break;
-            case "crocodile":
-            case "shark":
-                radius = 0.9f; height = 1.6f; centerHeight = 0.55f; break;
+            radius = 0.4f;
+            height = 1.1f;
+            centerHeight = 0.5f;
+            return false;
+        }
+        float sx = MathF.Max(0f, max.X - min.X);
+        float sy = MathF.Max(0f, max.Y - min.Y);
+        float sz = MathF.Max(0f, max.Z - min.Z);
+        float horizMin = MathF.Min(sx, sz);
+        float horizMax = MathF.Max(sx, sz);
+        radius = Math.Clamp(horizMin * 0.42f + horizMax * 0.12f, 0.12f, 1.6f);
+        height = Math.Clamp(sy, radius * 2f, 4.5f);
+        centerHeight = Math.Clamp(MathF.Max(0f, min.Y) + height * 0.5f, radius * 0.65f, height);
+        return true;
+    }
+
+    static void ScanBounds(GameObject go, SN.Matrix4x4 parentToHost, ref SN.Vector3 min, ref SN.Vector3 max, ref bool any)
+    {
+        var toHost = TransformUtil.WorldFromTransform(go.Transform) * parentToHost;
+        var behaviors = go.Behaviors;
+        if (behaviors != null)
+        {
+            for (int b = 0; b < behaviors.Count; b++)
+            {
+                if (behaviors[b] is not MeshFilter mf || mf.Mesh == null) continue;
+                mf.Mesh.GetLocalBounds(out var bmin, out var bmax);
+                for (int i = 0; i < 8; i++)
+                {
+                    var corner = new SN.Vector3(
+                        (i & 1) == 0 ? bmin.X : bmax.X,
+                        (i & 2) == 0 ? bmin.Y : bmax.Y,
+                        (i & 4) == 0 ? bmin.Z : bmax.Z);
+                    var p = SN.Vector3.Transform(corner, toHost);
+                    min = SN.Vector3.Min(min, p);
+                    max = SN.Vector3.Max(max, p);
+                    any = true;
+                }
+            }
+        }
+        if (go.Children == null) return;
+        for (int i = 0; i < go.Children.Count; i++)
+        {
+            var child = go.Children[i];
+            if (child != null) ScanBounds(child, toHost, ref min, ref max, ref any);
         }
     }
 
@@ -1081,13 +1189,33 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         return d > 0.92f;
     }
 
-    /// <summary>Fish and other swimmers. They stay under the water surface, not on dry shore.</summary>
-    static bool IsAquaticSpecies(string species)
+    /// <summary>
+    /// Dynamically determine whether a fauna layer is aquatic from its explicit Habitat setting
+    /// or from the planet's compiled biome definitions (every allowed biome has <c>SpawnWater</c>).
+    /// </summary>
+    internal static bool ResolveIsAquatic(FaunaLayerRecipe? layer, string[] mask, BiomeDefinition[]? planetBiomes)
     {
-        var s = species.ToLowerInvariant();
-        return s.Contains("shark") || s.Contains("octopus") || s.Contains("perch")
-            || s.Contains("pike") || s.Contains("salmon") || s.Contains("crab")
-            || s.Contains("croc");
+        if (layer == null) return false;
+        string habitat = (layer.Habitat ?? "").Trim();
+        if (habitat.Equals("Aquatic", StringComparison.OrdinalIgnoreCase)
+            || habitat.Equals("Water", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (habitat.Equals("Land", StringComparison.OrdinalIgnoreCase)
+            || habitat.Equals("Terrestrial", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var biomes = planetBiomes is { Length: > 0 } ? planetBiomes : BiomeDefinition.AllPresets;
+        int matched = 0;
+        int matchedWater = 0;
+        for (int i = 0; i < biomes.Length; i++)
+        {
+            var b = biomes[i];
+            if (b == null) continue;
+            if (!AllowsBiome(layer, mask, b)) continue;
+            matched++;
+            if (b.SpawnWater) matchedWater++;
+        }
+        return matched > 0 && matchedWater == matched;
     }
 
     /// <summary>True when the crust at <paramref name="dir"/> is at least <paramref name="minDepth"/> under the water surface.</summary>
@@ -1101,18 +1229,6 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         float worldR = knownWorldRadius > 1f ? knownWorldRadius : terrain.SampleStandWorldRadius(dir);
         float crust = terrain.WorldToLocalLength(worldR);
         return water.Radius - crust >= minDepth;
-    }
-
-    static bool IsWaterBiome(BiomeDefinition biome)
-    {
-        var n = biome.Name ?? "";
-        // "water" as a substring also matches Wetlands. Only real water bodies.
-        if (n.Contains("ocean", StringComparison.OrdinalIgnoreCase)
-            || n.Contains("sea", StringComparison.OrdinalIgnoreCase)
-            || n.Contains("lake", StringComparison.OrdinalIgnoreCase)
-            || n.Contains("river", StringComparison.OrdinalIgnoreCase))
-            return true;
-        return biome.SpawnWater && n.Contains("water", StringComparison.OrdinalIgnoreCase);
     }
 
     static bool NameHit(string biome, string? token)
@@ -1141,38 +1257,73 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         return false;
     }
 
-    SpeciesAssets? ResolveSpecies(string species)
+    SpeciesAssets? ResolveSpecies(string species, string? explicitModelPath = null)
     {
-        if (_species.TryGetValue(species, out var cached)) return cached;
-        if (_missing.Contains(species)) return null;
-        var assetsRoot = ProjectService.Current?.AssetsPath;
-        if (string.IsNullOrWhiteSpace(assetsRoot))
+        string cacheKey = string.IsNullOrWhiteSpace(explicitModelPath) ? species : $"{species}|{explicitModelPath}";
+        if (_species.TryGetValue(cacheKey, out var cached)) return cached;
+        if (_missing.Contains(cacheKey)) return null;
+
+        string? projectRoot = ProjectService.Current?.RootPath;
+        string? assetsRoot = ProjectService.Current?.AssetsPath;
+        string dataAssetsRoot = Path.Combine(AppContext.BaseDirectory, "Data", "Assets");
+        string? resolvedAssets = !string.IsNullOrWhiteSpace(assetsRoot) && Directory.Exists(assetsRoot)
+            ? assetsRoot
+            : (Directory.Exists(dataAssetsRoot) ? dataAssetsRoot : null);
+
+        string? model = null;
+        if (!string.IsNullOrWhiteSpace(explicitModelPath))
         {
-            LogIdle("project assets path is not set");
-            return null;
+            string norm = explicitModelPath.Trim().Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(norm) && File.Exists(norm))
+                model = norm;
+            else if (!string.IsNullOrWhiteSpace(projectRoot) && File.Exists(Path.Combine(projectRoot, norm)))
+                model = Path.Combine(projectRoot, norm);
+            else if (File.Exists(Path.Combine(AppContext.BaseDirectory, "Data", norm)))
+                model = Path.Combine(AppContext.BaseDirectory, "Data", norm);
         }
-        string? model = FindFile(Path.Combine(assetsRoot, "Animals", "Models"), species, "_Rig", ".fbx")
-            ?? FindFile(Path.Combine(assetsRoot, "Animals", "Models"), species, "", ".fbx");
+
+        string folder = string.IsNullOrWhiteSpace(FaunaAssetsFolder) ? "Animals" : FaunaAssetsFolder.Trim();
+        string? faunaRoot = resolvedAssets != null ? Path.Combine(resolvedAssets, folder) : null;
+        if (model == null && faunaRoot != null)
+        {
+            string modelsDir = Path.Combine(faunaRoot, "Models");
+            model = FindFile(modelsDir, species, "_Rig", ".fbx")
+                ?? FindFile(modelsDir, species, "", ".fbx")
+                ?? FindFile(modelsDir, species, "", ".prefab")
+                ?? FindFile(faunaRoot, species, "_Rig", ".fbx")
+                ?? FindFile(faunaRoot, species, "", ".fbx")
+                ?? FindFile(faunaRoot, species, "", ".prefab");
+        }
+
         if (model == null)
         {
-            _missing.Add(species);
-            Log.Warning($"[Fauna] No model for species '{species}' under Assets/Animals/Models.");
+            _missing.Add(cacheKey);
+            Log.Warning($"[Fauna] No model for species '{species}' (ModelPath='{explicitModelPath ?? ""}', folder='{folder}').");
             return null;
         }
-        string animDir = Path.Combine(assetsRoot, "Animals", "Animations");
-        string texDir = Path.Combine(assetsRoot, "Animals", "Textures");
+
+        // Look for sibling Animations / Textures folders relative to the model first, then the configured fauna folder.
+        string? modelParent = Path.GetDirectoryName(model);
+        string? modelGrandparent = modelParent != null ? Path.GetDirectoryName(modelParent) : null;
+        string animDir = modelGrandparent != null && Directory.Exists(Path.Combine(modelGrandparent, "Animations"))
+            ? Path.Combine(modelGrandparent, "Animations")
+            : (faunaRoot != null ? Path.Combine(faunaRoot, "Animations") : "");
+        string texDir = modelGrandparent != null && Directory.Exists(Path.Combine(modelGrandparent, "Textures"))
+            ? Path.Combine(modelGrandparent, "Textures")
+            : (faunaRoot != null ? Path.Combine(faunaRoot, "Textures") : "");
+
         var assets = new SpeciesAssets
         {
             ModelPath = model,
-            IdlePath = FindFile(animDir, species, "_Idle", ".fbx"),
-            WalkPath = FindFile(animDir, species, "_Walk", ".fbx"),
-            RunPath = FindFile(animDir, species, "_Run", ".fbx"),
+            IdlePath = string.IsNullOrEmpty(animDir) ? null : FindFile(animDir, species, "_Idle", ".fbx"),
+            WalkPath = string.IsNullOrEmpty(animDir) ? null : FindFile(animDir, species, "_Walk", ".fbx"),
+            RunPath = string.IsNullOrEmpty(animDir) ? null : FindFile(animDir, species, "_Run", ".fbx"),
             // Looked up once. Every spawn used to list the texture folder three times.
-            AlbedoPath = FindSpeciesMap(texDir, species, "col", "albedo", "diffuse"),
-            NormalPath = FindSpeciesMap(texDir, species, "nrm", "normal"),
-            AoPath = FindSpeciesMap(texDir, species, "ao", "occl")
+            AlbedoPath = string.IsNullOrEmpty(texDir) ? null : FindSpeciesMap(texDir, species, "col", "albedo", "diffuse"),
+            NormalPath = string.IsNullOrEmpty(texDir) ? null : FindSpeciesMap(texDir, species, "nrm", "normal"),
+            AoPath = string.IsNullOrEmpty(texDir) ? null : FindSpeciesMap(texDir, species, "ao", "occl")
         };
-        _species[species] = assets;
+        _species[cacheKey] = assets;
         return assets;
     }
 
@@ -1300,7 +1451,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
-                    var imported = ModelImporter.ImportModel(rig.ModelPath);
+                    var imported = ImportFaunaAsset(rig.ModelPath);
                     PruneEmptyRigNodes(imported);
                     // First use of a clip or map decodes it. Do that here, not on the first spawn.
                     WarmClips(imported);
@@ -1558,10 +1709,22 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         throw new InvalidOperationException("rig was not ready to copy");
 #else
         // The restore did not line up with the rig. Import it the slow way so the animal still appears.
-        var imported = ModelImporter.ImportModel(modelPath);
+        var imported = ImportFaunaAsset(modelPath);
         PruneEmptyRigNodes(imported);
         return imported;
 #endif
+    }
+
+    static GameObject ImportFaunaAsset(string path)
+    {
+        if (Path.GetExtension(path).Equals(".prefab", StringComparison.OrdinalIgnoreCase))
+        {
+            var inst = Prefab.Load(path)?.Instantiate();
+            if (inst == null)
+                throw new InvalidDataException($"Could not instantiate fauna prefab '{path}'.");
+            return inst;
+        }
+        return ModelImporter.ImportModel(path);
     }
 
     /// <summary>
@@ -1929,6 +2092,10 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         public float CombatCd;
         public float AvoidTime;
         public float AvoidSign = 1f;
+        public float CapsuleRadius;
+        public float CapsuleHeight;
+        public float CapsuleCenterHeight;
+        public bool HasMeasuredCapsule;
     }
 
     sealed class SpeciesAssets
@@ -1946,6 +2113,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     sealed class LayerInfo
     {
         public string Species = "";
+        public string ModelPath = "";
         public bool Aquatic;
         public string[] Mask = Array.Empty<string>();
         /// <summary>A spot search failed. These say when the same search is worth running again.</summary>

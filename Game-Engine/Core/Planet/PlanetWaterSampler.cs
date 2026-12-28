@@ -34,7 +34,7 @@ public static class PlanetWaterSampler
             for (int i = 0; i < config.Biomes.Length; i++)
             {
                 var b = config.Biomes[i];
-                if (b.SpawnWater || string.Equals(b.Name, "Beach", StringComparison.OrdinalIgnoreCase))
+                if (b.SpawnWater || (b.MinAltitude <= 0.12f && b.HeightAmplitude <= 12f))
                     amp = MathF.Max(amp, MathF.Min(b.HeightAmplitude, 12f));
             }
         }

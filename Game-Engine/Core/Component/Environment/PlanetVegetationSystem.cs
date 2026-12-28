@@ -4251,18 +4251,47 @@ public sealed class PlanetVegetationSystem : Behavior
                     ConsiderLocalTreeModel(it.ModelPath, seen);
             }
         }
-        if (_vegProfiles.TryGetValue("Universal", out var universal))
+        string universalId = string.IsNullOrWhiteSpace(UniversalVegetationProfileId) ? "Universal" : UniversalVegetationProfileId.Trim();
+        var underwaterProfileIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cfgBiomes = _terrain?.Config?.Biomes;
+        if (cfgBiomes != null)
+        {
+            for (int i = 0; i < cfgBiomes.Length; i++)
+            {
+                var cb = cfgBiomes[i];
+                if (cb == null || !cb.SpawnWater) continue;
+                if (!string.IsNullOrWhiteSpace(cb.VegetationProfileId))
+                    underwaterProfileIds.Add(cb.VegetationProfileId);
+                if (!string.IsNullOrWhiteSpace(cb.Name))
+                    underwaterProfileIds.Add(cb.Name);
+            }
+        }
+        var lifeUw = GetComponent<PlanetLifeStreaming>()?.UnderwaterLife;
+        if (lifeUw != null)
+        {
+            for (int i = 0; i < lifeUw.Length; i++)
+                if (!string.IsNullOrWhiteSpace(lifeUw[i]?.ProfileId))
+                    underwaterProfileIds.Add(lifeUw[i].ProfileId);
+        }
+
+        // Register underwater profile models first so they are dynamically excluded from the land tree pool
+        // regardless of asset filename (no hardcoded "coral" path heuristics).
+        foreach (var profile in _vegProfiles.Values)
+        {
+            if (profile == null || string.IsNullOrWhiteSpace(profile.Id))
+                continue;
+            if (underwaterProfileIds.Contains(profile.Id))
+                RememberCoralModels(profile);
+        }
+
+        if (_vegProfiles.TryGetValue(universalId, out var universal) && !underwaterProfileIds.Contains(universalId))
             AddProfile(universal);
         foreach (var profile in _vegProfiles.Values)
         {
-            if (profile == null || string.Equals(profile.Id, "Universal", StringComparison.OrdinalIgnoreCase))
+            if (profile == null || string.Equals(profile.Id, universalId, StringComparison.OrdinalIgnoreCase))
                 continue;
-            // Underwater profile meshes stay out of the land tree carpet.
-            if (string.Equals(profile.Id, "Ocean", StringComparison.OrdinalIgnoreCase))
-            {
-                RememberCoralModels(profile);
+            if (!string.IsNullOrWhiteSpace(profile.Id) && underwaterProfileIds.Contains(profile.Id))
                 continue;
-            }
             AddProfile(profile);
         }
     }
@@ -4275,7 +4304,7 @@ public sealed class PlanetVegetationSystem : Behavior
         {
             var it = items[i];
             if (it == null || string.IsNullOrWhiteSpace(it.ModelPath)) continue;
-            if (!IsCoralAsset(it.ModelPath) && !IsSupportedModelPath(it.ModelPath)) continue;
+            if (!IsSupportedModelPath(it.ModelPath)) continue;
             string path = PlanetAssetIO.NormalizeAssetReference(it.ModelPath);
             bool have = false;
             for (int c = 0; c < _coralModels.Count; c++)
@@ -4296,12 +4325,14 @@ public sealed class PlanetVegetationSystem : Behavior
         }
     }
 
-    static bool IsCoralAsset(string? path)
+    bool IsUnderwaterModelPath(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path)) return false;
-        string n = path.Replace('\\', '/');
-        return n.Contains("/coral", StringComparison.OrdinalIgnoreCase)
-            || n.Contains("coral_", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(path) || _coralModels.Count == 0) return false;
+        string norm = PlanetAssetIO.NormalizeAssetReference(path);
+        for (int i = 0; i < _coralModels.Count; i++)
+            if (string.Equals(_coralModels[i], norm, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     bool WaitForProfileTreeFbxs()
@@ -4403,7 +4434,7 @@ public sealed class PlanetVegetationSystem : Behavior
             return;
         if (!seen.Add(abs))
             return;
-        if (IsCoralAsset(stored))
+        if (IsUnderwaterModelPath(stored))
             return;
         _localTreeModels.Add(PlanetAssetIO.NormalizeAssetReference(stored));
         RequestTreeTemplateLoad(abs);
@@ -7275,10 +7306,7 @@ public sealed class PlanetVegetationSystem : Behavior
         {
             var fi = new FileInfo(absPath);
             if (!fi.Exists) return true;
-            if (fi.Length > MaxImportedTreeSourceBytes) return true;
-            string n = absPath.Replace('\\', '/');
-            return n.EndsWith("/Tree/Tree.obj", StringComparison.OrdinalIgnoreCase)
-                || n.EndsWith("/Tree/Tree.fbx", StringComparison.OrdinalIgnoreCase);
+            return fi.Length > MaxImportedTreeSourceBytes;
         }
         catch { return true; }
     }
@@ -8225,7 +8253,7 @@ public sealed class PlanetVegetationSystem : Behavior
                     }
 
                     var biome = SampleBiomeAtDir(dir) ?? _terrain.OceanBiome;
-                    if (biome.SpawnWater && string.Equals(biome.Name, "Ocean", StringComparison.OrdinalIgnoreCase))
+                    if (biome.SpawnWater)
                         continue;
                     biome = ResolveLandVegetationBiome(biome, dir);
                     var profile = ResolveVegetationProfile(biome);

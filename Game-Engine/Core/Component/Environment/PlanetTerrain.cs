@@ -158,7 +158,8 @@ public sealed class PlanetTerrain : Behavior
     public GameObject? WaterGO { get; private set; }
     public float WaterAnimTime { get; private set; }
 
-    public BiomeDefinition OceanBiome => _config?.Biomes?.FirstOrDefault(b => b.Name == "Ocean")
+    public BiomeDefinition OceanBiome => _config?.Biomes?.FirstOrDefault(b => b.SpawnWater)
+        ?? _config?.Biomes?.FirstOrDefault(b => string.Equals(b.Name, "Ocean", StringComparison.OrdinalIgnoreCase))
         ?? BiomeDefinition.Ocean;
     public PlanetAtmosphere? Atmosphere => gameObject?.Behaviors
         .OfType<PlanetAtmosphere>()
@@ -3364,6 +3365,8 @@ public sealed class PlanetTerrain : Behavior
                 Scale = a.Scale > 0f ? a.Scale : 1f,
                 Diurnal = a.Diurnal,
                 BiomeMask = a.BiomeMask,
+                Habitat = a.Habitat,
+                ModelPath = a.ModelPath,
             };
         }
         return copy;
@@ -3690,23 +3693,21 @@ public sealed class PlanetTerrain : Behavior
         {
             var wet = result.Wetlands[w];
             string target = wet.TargetBiome ?? "";
+            bool hasTarget = !string.IsNullOrWhiteSpace(target);
             for (int i = 0; i < _config.Biomes.Length; i++)
             {
                 var b = _config.Biomes[i];
-                if (!string.IsNullOrWhiteSpace(target)
-                    && !string.Equals(b.Name, target, StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(b.Name, "Wetlands", StringComparison.OrdinalIgnoreCase))
+                bool matches = hasTarget
+                    ? string.Equals(b.Name, target, StringComparison.OrdinalIgnoreCase)
+                    : (!b.SpawnWater && b.MaxMoisture >= 0.7f);
+                if (!matches)
                     continue;
 
                 float reed = Math.Clamp(wet.ReedDensity, 0f, 2f);
                 b.VegetationDensity = Math.Clamp(b.VegetationDensity + reed * 0.35f, 0f, 2f);
                 b.VegetationPatchiness = Math.Clamp(b.VegetationPatchiness * 0.85f, 0.15f, 1f);
-                if (string.Equals(b.Name, "Wetlands", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(b.Name, target, StringComparison.OrdinalIgnoreCase))
-                {
-                    b.MinMoisture = Math.Min(b.MinMoisture, Math.Max(0.55f, 1f - wet.MoistureBoost));
-                    b.MaxMoisture = 1f;
-                }
+                b.MinMoisture = Math.Min(b.MinMoisture, Math.Max(0.55f, 1f - wet.MoistureBoost));
+                b.MaxMoisture = 1f;
             }
         }
     }
