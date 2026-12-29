@@ -247,27 +247,34 @@ public static class PlanetWholePlanetForest
         float maxSlopeDeg = Math.Clamp(b.TreeMaxSlope > 1f ? b.TreeMaxSlope : 34f, 8f, 60f);
         float maxSlopeTan = MathF.Tan(maxSlopeDeg * (MathF.PI / 180f));
 
-        // Derive a rich biome-appropriate foliage tint from biome name + base color.
-        string name = b.Name ?? "";
-        SN.Vector3 tint;
-        if (name.Contains("Taiga", StringComparison.OrdinalIgnoreCase) || name.Contains("Pine", StringComparison.OrdinalIgnoreCase) || name.Contains("Snow", StringComparison.OrdinalIgnoreCase) || name.Contains("Tundra", StringComparison.OrdinalIgnoreCase))
-            tint = new SN.Vector3(0.14f, 0.31f, 0.19f);
-        else if (name.Contains("Jungle", StringComparison.OrdinalIgnoreCase) || name.Contains("Rain", StringComparison.OrdinalIgnoreCase) || name.Contains("Swamp", StringComparison.OrdinalIgnoreCase))
-            tint = new SN.Vector3(0.16f, 0.44f, 0.15f);
-        else if (name.Contains("Savanna", StringComparison.OrdinalIgnoreCase) || name.Contains("Autumn", StringComparison.OrdinalIgnoreCase) || name.Contains("Mesa", StringComparison.OrdinalIgnoreCase))
-            tint = new SN.Vector3(0.42f, 0.44f, 0.17f);
-        else if (name.Contains("Desert", StringComparison.OrdinalIgnoreCase))
-            tint = new SN.Vector3(0.34f, 0.41f, 0.21f);
-        else
+        // Derive canopy foliage tint dynamically from biome climate (temperature/moisture)
+        // and authored base color — works for any custom biome without hardcoded names.
+        float avgTemp = Math.Clamp((b.MinTemperature + b.MaxTemperature) * 0.5f, 0f, 1f);
+        float avgMoist = Math.Clamp((b.MinMoisture + b.MaxMoisture) * 0.5f, 0f, 1f);
+        static float Smooth01(float e0, float e1, float x)
         {
-            // Blend biome base color with natural forest canopy green so custom biomes tint nicely.
-            var bc = new SN.Vector3(
-                Math.Clamp(b.BaseColorR, 0.05f, 0.9f),
-                Math.Clamp(b.BaseColorG, 0.05f, 0.9f),
-                Math.Clamp(b.BaseColorB, 0.05f, 0.9f));
-            var forestGreen = new SN.Vector3(0.19f, 0.42f, 0.16f);
-            tint = SN.Vector3.Lerp(forestGreen, bc * new SN.Vector3(0.75f, 0.92f, 0.65f), 0.32f);
+            float t = Math.Clamp((x - e0) / MathF.Max(1e-5f, e1 - e0), 0f, 1f);
+            return t * t * (3f - 2f * t);
         }
+        float coldW = 1f - Smooth01(0.22f, 0.45f, avgTemp);
+        float warmW = Smooth01(0.55f, 0.78f, avgTemp);
+        float wetW = Smooth01(0.52f, 0.78f, avgMoist);
+        float dryW = 1f - Smooth01(0.25f, 0.50f, avgMoist);
+
+        var temperateGreen = new SN.Vector3(0.19f, 0.42f, 0.16f);
+        var coldConifer = new SN.Vector3(0.14f, 0.31f, 0.19f);
+        var lushTropical = new SN.Vector3(0.16f, 0.44f, 0.15f);
+        var drySavanna = new SN.Vector3(0.39f, 0.43f, 0.19f);
+
+        var climateTint = SN.Vector3.Lerp(temperateGreen, coldConifer, coldW);
+        climateTint = SN.Vector3.Lerp(climateTint, lushTropical, warmW * wetW);
+        climateTint = SN.Vector3.Lerp(climateTint, drySavanna, warmW * dryW);
+
+        var bc = new SN.Vector3(
+            Math.Clamp(b.BaseColorR, 0.05f, 0.9f),
+            Math.Clamp(b.BaseColorG, 0.05f, 0.9f),
+            Math.Clamp(b.BaseColorB, 0.05f, 0.9f));
+        var tint = SN.Vector3.Lerp(climateTint, bc * new SN.Vector3(0.75f, 0.92f, 0.65f), 0.32f);
 
         return new BiomeTreeSpec(density, minS, maxS, maxSlopeTan, tint);
     }

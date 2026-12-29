@@ -378,6 +378,14 @@ public sealed class PlanetAtmosphere : Behavior
         SyncAuroraHierarchyNode();
     }
 
+    /// <summary>Apply day/night sun direction and aurora hierarchy state immediately (used by live editor tools outside Play mode).</summary>
+    public void RefreshPreviewState()
+    {
+        if (EnableDayNightCycle)
+            ApplyDayNightState();
+        SyncAuroraHierarchyNode();
+    }
+
     public override void PostDeserialize()
     {
         if (Preset != PlanetAtmospherePreset.Custom)

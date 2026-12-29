@@ -1,4 +1,5 @@
 #version 330 core
+#pragma multi_compile SHADOW_HARD SHADOW_PCF SHADOW_SOFT
 #ifdef GL_ES
 precision highp sampler2DArray;
 #endif
@@ -67,6 +68,7 @@ uniform vec3  uBiomeBaseColor[8];
 uniform vec3  uBiomeUnderColor[8];
 
 uniform float uPlanetRadius;
+uniform float uPlanetGroundQuality; // 0=Low, 1=Medium, 2=High, 3=Ultra
 uniform float uWetness;
 uniform float uSnowCoverage;
 uniform float uWeatherEnabled;
@@ -205,10 +207,28 @@ vec3 triplanarArray(sampler2DArray texArr, int layer, vec3 worldPos, vec3 surfN,
     w = w * w;
     w /= max(w.x + w.y + w.z, 1e-5);
     float fl = float(layer);
-    vec3 cx = texture(texArr, vec3(p.yz, fl)).rgb;
-    vec3 cy = texture(texArr, vec3(p.xz, fl)).rgb;
-    vec3 cz = texture(texArr, vec3(p.xy, fl)).rgb;
-    return cx * w.x + cy * w.y + cz * w.z;
+    float maxW = max(w.x, max(w.y, w.z));
+    // Gentle ground: one dominant-axis sample. High drops a nearly unused axis.
+    float oneAxis = uPlanetGroundQuality < 0.5 ? 0.72 : (uPlanetGroundQuality < 2.5 ? 0.78 : 0.86);
+    if (maxW > oneAxis && uPlanetGroundQuality < 2.5)
+    {
+        if (w.y >= w.x && w.y >= w.z) return texture(texArr, vec3(p.xz, fl)).rgb;
+        if (w.x >= w.z) return texture(texArr, vec3(p.yz, fl)).rgb;
+        return texture(texArr, vec3(p.xy, fl)).rgb;
+    }
+    float axisMin = uPlanetGroundQuality < 1.5 ? 0.12 : (uPlanetGroundQuality < 2.5 ? 0.10 : 0.06);
+    vec3 sum = vec3(0.0);
+    float wSum = 0.0;
+    if (w.x > axisMin) { sum += texture(texArr, vec3(p.yz, fl)).rgb * w.x; wSum += w.x; }
+    if (w.y > axisMin) { sum += texture(texArr, vec3(p.xz, fl)).rgb * w.y; wSum += w.y; }
+    if (w.z > axisMin) { sum += texture(texArr, vec3(p.xy, fl)).rgb * w.z; wSum += w.z; }
+    if (wSum < 1e-5)
+    {
+        if (w.y >= w.x && w.y >= w.z) return texture(texArr, vec3(p.xz, fl)).rgb;
+        if (w.x >= w.z) return texture(texArr, vec3(p.yz, fl)).rgb;
+        return texture(texArr, vec3(p.xy, fl)).rgb;
+    }
+    return sum / wSum;
 }
 
 vec3 painted(vec3 texCol, vec3 baseCol)
@@ -307,33 +327,80 @@ void main()
 
     // Project triplanar from the lit normal so cliffs match desktop orientation.
     vec3 projN = N;
-    vec3 t0 = painted(triplanarArray(uBiomeTexArray, 0, vWorldPos, projN, uBiomeTiling[0]), uBiomeBaseColor[0]);
-    vec3 t1 = painted(triplanarArray(uBiomeTexArray, 1, vWorldPos, projN, uBiomeTiling[1]), uBiomeBaseColor[1]);
-    vec3 t2 = painted(triplanarArray(uBiomeTexArray, 2, vWorldPos, projN, uBiomeTiling[2]), uBiomeBaseColor[2]);
-    vec3 t3 = painted(triplanarArray(uBiomeTexArray, 3, vWorldPos, projN, uBiomeTiling[3]), uBiomeBaseColor[3]);
-    vec3 t4 = painted(triplanarArray(uBiomeTexArray, 4, vWorldPos, projN, uBiomeTiling[4]), uBiomeBaseColor[4]);
-    vec3 t5 = painted(triplanarArray(uBiomeTexArray, 5, vWorldPos, projN, uBiomeTiling[5]), uBiomeBaseColor[5]);
-    vec3 t6 = painted(triplanarArray(uBiomeTexArray, 6, vWorldPos, projN, uBiomeTiling[6]), uBiomeBaseColor[6]);
-    vec3 t7 = painted(triplanarArray(uBiomeTexArray, 7, vWorldPos, projN, uBiomeTiling[7]), uBiomeBaseColor[7]);
-    vec3 topCol = t0 * w0 + t1 * w1 + t2 * w2 + t3 * w3 + t4 * w4 + t5 * w5 + t6 * w6 + t7 * w7;
+    float skipW = uPlanetGroundQuality < 0.5 ? 0.12 : (uPlanetGroundQuality < 1.5 ? 0.06 : (uPlanetGroundQuality < 2.5 ? 0.05 : 0.035));
+    float maxBiomeW = w0;
+    int maxBiome = 0;
+    if (w1 > maxBiomeW) { maxBiomeW = w1; maxBiome = 1; }
+    if (w2 > maxBiomeW) { maxBiomeW = w2; maxBiome = 2; }
+    if (w3 > maxBiomeW) { maxBiomeW = w3; maxBiome = 3; }
+    if (w4 > maxBiomeW) { maxBiomeW = w4; maxBiome = 4; }
+    if (w5 > maxBiomeW) { maxBiomeW = w5; maxBiome = 5; }
+    if (w6 > maxBiomeW) { maxBiomeW = w6; maxBiome = 6; }
+    if (w7 > maxBiomeW) { maxBiomeW = w7; maxBiome = 7; }
+
+    vec3 t0 = vec3(0.0); vec3 t1 = vec3(0.0); vec3 t2 = vec3(0.0); vec3 t3 = vec3(0.0);
+    vec3 t4 = vec3(0.0); vec3 t5 = vec3(0.0); vec3 t6 = vec3(0.0); vec3 t7 = vec3(0.0);
+    vec3 topCol;
     float wSum = w0 + w1 + w2 + w3 + w4 + w5 + w6 + w7;
-    if (wSum > 0.001) topCol /= wSum;
-    else topCol = painted(triplanarArray(uBiomeTexArray, 0, vWorldPos, projN, uBiomeTiling[0]), uBiomeBaseColor[0]);
+    if (maxBiomeW > 0.92)
+    {
+        if (maxBiome == 0) t0 = painted(triplanarArray(uBiomeTexArray, 0, vWorldPos, projN, uBiomeTiling[0]), uBiomeBaseColor[0]);
+        else if (maxBiome == 1) t1 = painted(triplanarArray(uBiomeTexArray, 1, vWorldPos, projN, uBiomeTiling[1]), uBiomeBaseColor[1]);
+        else if (maxBiome == 2) t2 = painted(triplanarArray(uBiomeTexArray, 2, vWorldPos, projN, uBiomeTiling[2]), uBiomeBaseColor[2]);
+        else if (maxBiome == 3) t3 = painted(triplanarArray(uBiomeTexArray, 3, vWorldPos, projN, uBiomeTiling[3]), uBiomeBaseColor[3]);
+        else if (maxBiome == 4) t4 = painted(triplanarArray(uBiomeTexArray, 4, vWorldPos, projN, uBiomeTiling[4]), uBiomeBaseColor[4]);
+        else if (maxBiome == 5) t5 = painted(triplanarArray(uBiomeTexArray, 5, vWorldPos, projN, uBiomeTiling[5]), uBiomeBaseColor[5]);
+        else if (maxBiome == 6) t6 = painted(triplanarArray(uBiomeTexArray, 6, vWorldPos, projN, uBiomeTiling[6]), uBiomeBaseColor[6]);
+        else t7 = painted(triplanarArray(uBiomeTexArray, 7, vWorldPos, projN, uBiomeTiling[7]), uBiomeBaseColor[7]);
+        topCol = t0 + t1 + t2 + t3 + t4 + t5 + t6 + t7;
+        w0 = maxBiome == 0 ? 1.0 : 0.0; w1 = maxBiome == 1 ? 1.0 : 0.0;
+        w2 = maxBiome == 2 ? 1.0 : 0.0; w3 = maxBiome == 3 ? 1.0 : 0.0;
+        w4 = maxBiome == 4 ? 1.0 : 0.0; w5 = maxBiome == 5 ? 1.0 : 0.0;
+        w6 = maxBiome == 6 ? 1.0 : 0.0; w7 = maxBiome == 7 ? 1.0 : 0.0;
+        wSum = 1.0;
+    }
+    else
+    {
+        if (w0 >= skipW) t0 = painted(triplanarArray(uBiomeTexArray, 0, vWorldPos, projN, uBiomeTiling[0]), uBiomeBaseColor[0]); else w0 = 0.0;
+        if (w1 >= skipW) t1 = painted(triplanarArray(uBiomeTexArray, 1, vWorldPos, projN, uBiomeTiling[1]), uBiomeBaseColor[1]); else w1 = 0.0;
+        if (w2 >= skipW) t2 = painted(triplanarArray(uBiomeTexArray, 2, vWorldPos, projN, uBiomeTiling[2]), uBiomeBaseColor[2]); else w2 = 0.0;
+        if (w3 >= skipW) t3 = painted(triplanarArray(uBiomeTexArray, 3, vWorldPos, projN, uBiomeTiling[3]), uBiomeBaseColor[3]); else w3 = 0.0;
+        if (w4 >= skipW) t4 = painted(triplanarArray(uBiomeTexArray, 4, vWorldPos, projN, uBiomeTiling[4]), uBiomeBaseColor[4]); else w4 = 0.0;
+        if (w5 >= skipW) t5 = painted(triplanarArray(uBiomeTexArray, 5, vWorldPos, projN, uBiomeTiling[5]), uBiomeBaseColor[5]); else w5 = 0.0;
+        if (w6 >= skipW) t6 = painted(triplanarArray(uBiomeTexArray, 6, vWorldPos, projN, uBiomeTiling[6]), uBiomeBaseColor[6]); else w6 = 0.0;
+        if (w7 >= skipW) t7 = painted(triplanarArray(uBiomeTexArray, 7, vWorldPos, projN, uBiomeTiling[7]), uBiomeBaseColor[7]); else w7 = 0.0;
+        topCol = t0 * w0 + t1 * w1 + t2 * w2 + t3 * w3 + t4 * w4 + t5 * w5 + t6 * w6 + t7 * w7;
+        wSum = w0 + w1 + w2 + w3 + w4 + w5 + w6 + w7;
+        if (wSum > 0.001) topCol /= wSum;
+        else topCol = painted(triplanarArray(uBiomeTexArray, 0, vWorldPos, projN, uBiomeTiling[0]), uBiomeBaseColor[0]);
+    }
 
     // Open ground keeps top albedo (desktop topW > 0.92 early-out). Cliffs sample under.
     vec3 finalColor = topCol;
-    if (slopeBlend < 0.92)
+    float underCut = slopeBlend < 0.92 ? (uPlanetGroundQuality < 0.5 ? 0.88 : 0.92) : 1.0;
+    if (slopeBlend < underCut)
     {
-        vec3 underCol =
-              underForBiome(0, vWorldPos, projN, t0, nDotRadial) * w0
-            + underForBiome(1, vWorldPos, projN, t1, nDotRadial) * w1
-            + underForBiome(2, vWorldPos, projN, t2, nDotRadial) * w2
-            + underForBiome(3, vWorldPos, projN, t3, nDotRadial) * w3
-            + underForBiome(4, vWorldPos, projN, t4, nDotRadial) * w4
-            + underForBiome(5, vWorldPos, projN, t5, nDotRadial) * w5
-            + underForBiome(6, vWorldPos, projN, t6, nDotRadial) * w6
-            + underForBiome(7, vWorldPos, projN, t7, nDotRadial) * w7;
-        if (wSum > 0.001) underCol /= wSum;
+        vec3 underCol;
+        // High and below: one under-layer sample from the winning biome.
+        if (uPlanetGroundQuality < 2.5)
+        {
+            vec3 topSample = maxBiome == 0 ? t0 : maxBiome == 1 ? t1 : maxBiome == 2 ? t2 : maxBiome == 3 ? t3
+                : maxBiome == 4 ? t4 : maxBiome == 5 ? t5 : maxBiome == 6 ? t6 : t7;
+            underCol = underForBiome(maxBiome, vWorldPos, projN, topSample, nDotRadial);
+        }
+        else
+        {
+            underCol = vec3(0.0);
+            if (w0 > 0.0) underCol += underForBiome(0, vWorldPos, projN, t0, nDotRadial) * w0;
+            if (w1 > 0.0) underCol += underForBiome(1, vWorldPos, projN, t1, nDotRadial) * w1;
+            if (w2 > 0.0) underCol += underForBiome(2, vWorldPos, projN, t2, nDotRadial) * w2;
+            if (w3 > 0.0) underCol += underForBiome(3, vWorldPos, projN, t3, nDotRadial) * w3;
+            if (w4 > 0.0) underCol += underForBiome(4, vWorldPos, projN, t4, nDotRadial) * w4;
+            if (w5 > 0.0) underCol += underForBiome(5, vWorldPos, projN, t5, nDotRadial) * w5;
+            if (w6 > 0.0) underCol += underForBiome(6, vWorldPos, projN, t6, nDotRadial) * w6;
+            if (w7 > 0.0) underCol += underForBiome(7, vWorldPos, projN, t7, nDotRadial) * w7;
+            if (wSum > 0.001) underCol /= wSum;
+        }
         finalColor = mix(underCol, topCol, slopeBlend);
     }
 
@@ -428,7 +495,7 @@ vec3 triplanarArray(sampler2DArray texArr, int layer, vec3 worldPos, vec3 surfN,
 {
     // True 3-axis triplanar projection using the actual surface normal raised to a
     // crisp power-4 weight so steep mountain walls and cliffs never smear vertically.
-    // Skip negligible axes (< 4% contribution) to cut terrain texture fetches by ~2.5x on gentle ground.
+    // Skip negligible axes to cut terrain texture fetches on gentle ground.
     float meters = max(uPlanetRadius, 1.0) / max(t, 0.25);
     vec3 p = (worldPos - uPlanetCenter) / meters;
     vec3 w = abs(surfN);
@@ -436,12 +503,28 @@ vec3 triplanarArray(sampler2DArray texArr, int layer, vec3 worldPos, vec3 surfN,
     w = w * w;
     w /= max(w.x + w.y + w.z, 1e-5);
     float fl = float(layer);
+    float maxW = max(w.x, max(w.y, w.z));
+    // Low/Medium/High: one sample when a face is clearly axis-aligned. Ultra keeps the blend longer.
+    float oneAxis = uPlanetGroundQuality < 0.5 ? 0.72 : (uPlanetGroundQuality < 2.5 ? 0.78 : 0.86);
+    if (maxW > oneAxis && uPlanetGroundQuality < 2.5)
+    {
+        if (w.y >= w.x && w.y >= w.z) return texture(texArr, vec3(p.xz, fl)).rgb;
+        if (w.x >= w.z) return texture(texArr, vec3(p.yz, fl)).rgb;
+        return texture(texArr, vec3(p.xy, fl)).rgb;
+    }
+    float axisMin = uPlanetGroundQuality < 1.5 ? 0.12 : (uPlanetGroundQuality < 2.5 ? 0.10 : 0.06);
     vec3 sum = vec3(0.0);
     float wSum = 0.0;
-    if (w.x > 0.04) { sum += texture(texArr, vec3(p.yz, fl)).rgb * w.x; wSum += w.x; }
-    if (w.y > 0.04) { sum += texture(texArr, vec3(p.xz, fl)).rgb * w.y; wSum += w.y; }
-    if (w.z > 0.04) { sum += texture(texArr, vec3(p.xy, fl)).rgb * w.z; wSum += w.z; }
-    return sum / max(wSum, 1e-5);
+    if (w.x > axisMin) { sum += texture(texArr, vec3(p.yz, fl)).rgb * w.x; wSum += w.x; }
+    if (w.y > axisMin) { sum += texture(texArr, vec3(p.xz, fl)).rgb * w.y; wSum += w.y; }
+    if (w.z > axisMin) { sum += texture(texArr, vec3(p.xy, fl)).rgb * w.z; wSum += w.z; }
+    if (wSum < 1e-5)
+    {
+        if (w.y >= w.x && w.y >= w.z) return texture(texArr, vec3(p.xz, fl)).rgb;
+        if (w.x >= w.z) return texture(texArr, vec3(p.yz, fl)).rgb;
+        return texture(texArr, vec3(p.xy, fl)).rgb;
+    }
+    return sum / wSum;
 }
 
 vec3 sampleBiome(int idx, vec3 wp, vec3 ba, float t)
@@ -502,9 +585,12 @@ vec3 evalBiome(int idx, vec3 worldPos, vec3 ba, float slopeBlend, float nDotRadi
 
     // Open ground is the top albedo. The second texture is only for cliffs and digs.
     float topW = slopeBlend * (1.0 - digBlend);
-    if (topW > 0.92)
+    float underCut = uPlanetGroundQuality < 0.5 ? 0.88 : 0.92;
+    if (topW > underCut)
         return topCol;
 
+    // High and below keep cliff color from the under tint; Ultra still samples the under map.
+    if (uPlanetGroundQuality >= 2.5)
     {
         float ut = max(uBiomeUnderTiling[idx], 0.25);
         vec3 underTex = (uBiomeHasUnder[idx] > 0.5)
@@ -576,30 +662,60 @@ void main()
     vec3 finalColor = vec3(0.0);
     float totalWeight = 0.0;
 
+    float skipW = uPlanetGroundQuality < 0.5 ? 0.12 : (uPlanetGroundQuality < 1.5 ? 0.06 : (uPlanetGroundQuality < 2.5 ? 0.05 : 0.035));
+
     if (uUsePlanetSplat != 0)
     {
         float sw[8];
         samplePlanetSplat(radialDir, sw);
-        for (int i = 0; i < 8; i++)
+        int best = 0;
+        float bestW = sw[0];
+        for (int i = 1; i < 8; i++)
         {
-            float w = sw[i];
-            if (w < 0.035) continue;
-            finalColor += evalBiome(i, vWorldPos, projDir, slopeBlend, nDotRadial, digBlend) * w;
-            totalWeight += w;
+            if (sw[i] > bestW) { bestW = sw[i]; best = i; }
+        }
+        if (bestW > 0.92)
+        {
+            finalColor = evalBiome(best, vWorldPos, projDir, slopeBlend, nDotRadial, digBlend);
+            totalWeight = 1.0;
+        }
+        else
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                float w = sw[i];
+                if (w < skipW) continue;
+                finalColor += evalBiome(i, vWorldPos, projDir, slopeBlend, nDotRadial, digBlend) * w;
+                totalWeight += w;
+            }
         }
     }
     else
     {
         float weights[4] = float[4](vBlendWt.x, vBlendWt.y, vBlendWt.z, vBlendWt.w);
         int   indices[4] = int[4](vBlendIdx.x, vBlendIdx.y, vBlendIdx.z, vBlendIdx.w);
-
-        for (int i = 0; i < 4; i++)
+        int best = 0;
+        float bestW = weights[0];
+        for (int i = 1; i < 4; i++)
         {
-            float w = weights[i];
-            if (w < 0.035) continue;
-            int idx = clamp(indices[i], 0, 7);
-            finalColor += evalBiome(idx, vWorldPos, projDir, slopeBlend, nDotRadial, digBlend) * w;
-            totalWeight += w;
+            if (weights[i] > bestW) { bestW = weights[i]; best = i; }
+        }
+        if (bestW > 0.92)
+        {
+            int idx = clamp(indices[best], 0, 7);
+            finalColor = evalBiome(idx, vWorldPos, projDir, slopeBlend, nDotRadial, digBlend);
+            totalWeight = 1.0;
+        }
+        else
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                float w = weights[i];
+                if (w < skipW) continue;
+                int idx = clamp(indices[i], 0, 7);
+                finalColor += evalBiome(idx, vWorldPos, projDir, slopeBlend, nDotRadial, digBlend) * w;
+                totalWeight += w;
+            }
         }
     }
 
@@ -627,7 +743,7 @@ void main()
         nDetail = wetValueNoise3(puddleCoord * 1.7 + vec3(4.7, 11.2, 2.9));
         if (wetAmt > 0.001)
         {
-            float nLow = wetFbm3(puddleCoord);
+            float nLow = uPlanetGroundQuality < 0.5 ? wetValueNoise3(puddleCoord) : wetFbm3(puddleCoord);
             float puddleMask = smoothstep(0.48, 0.66, nLow * 0.82 + nDetail * 0.18) * groundFlat;
             wetSheen = wetAmt * groundFlat * (1.0 - snowAmt);
             puddle = wetSheen * puddleMask;

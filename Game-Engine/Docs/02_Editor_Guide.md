@@ -495,7 +495,7 @@ When a Terrain is selected, the Inspector shows specialized sections:
 4. **Tree Painting Settings** — density, scale range, rotation, and a tree asset list for switching between procedural and imported tree models
 
 ### Planet Terrain Inspector
-When a `PlanetTerrain` is selected, the Inspector includes **Planet brushes (Scene View)** above the usual component properties: tool toggles (**Dig**, **Build**, **Smooth**, **Flatten**) and **Radius** / **Strength** / **Falloff** sliders. Scene View uses those settings for sculpting (height + crust occupancy — see [Planet System](13_Planet_System.md#dig-edits-and-planetvox)). Play-mode digging via **PlanetTool** uses a separate routed path (pit / terrace / tunnel). Default planet **Radius** is 1000; worlds can go to 10× that size (10000), with layout noise capped so continents and ranges stay planet-scale.
+When a `PlanetTerrain` is selected, the Inspector includes **Planet brushes (Scene View)** above the usual component properties: tool toggles (**Dig**, **Build**, **Smooth**, **Flatten**) and **Radius** / **Strength** / **Falloff** sliders. Scene View uses those settings for sculpting (height + crust occupancy — see [Planet System](13_Planet_System.md#dig-edits-and-planetvox)). Play-mode digging via **PlanetTool** uses a separate routed path (pit / terrace / tunnel). Scroll the component for **water surface** tuning (Gerstner scale/speed, ripples, foam, reflectivity) and **underwater post** fields (`Customize Underwater` overrides biome tint/fog/caustics; god rays, particles, absorption, vignette, and chromatic always apply). Default planet **Radius** is 1000; worlds can go to 10× that size (10000), with layout noise capped so continents and ranges stay planet-scale.
 
 ### Asteroids
 Add **Asteroid** for one rock, or **AsteroidField** for a cluster. A new field starts with **Count** 48, **Min Radius** 0.35, and **Max Radius** 16, so the cluster mixes small rocks with a few large ones. Raise **Count** for a denser belt. Set **Base Texture**, then add entries to **Ores**. Each ore has an id, a texture, how many units it holds, and how much of the surface it covers. The editor paints those ore textures onto the base. Field rocks are spawned at runtime and are not saved with the scene. A field already in the scene keeps the Count and radius values it was saved with. After the rocks are showing, changing Count, radius, seed, texture, or ores waits 15 seconds from the last edit before the field rebuilds, so typing a value does not remesh on every digit. Game scripts mine a rock with `TryMine`, `TryMineWorld`, or `Mine` and read the ore id and amount from the result. See [03 — Asteroid](03_Components_Reference.md#planetlifestreaming--planetfloraspawner--planetscatterrenderer--planetfaunatablebehavior--planetveindeposit--asteroid--asteroidfield).
@@ -918,6 +918,45 @@ Located in `Standard Assets/Shader/`:
 
 ---
 
+## Block Studio & 3D Structure Builder
+
+The **Block Studio & 3D Structure Builder** (`PrimitiveBuilderPanel`) is a project-wide system for authoring named, painted primitive blocks with automatic colliders and assembling them into 3D houses/structures that export directly to reusable `.prefab` assets.
+
+**How to open:** Click **Blocks** in the top bar, choose **Window → New ▸ New Block Builder Tab**, or run **`Window: Block Studio & 3D Structure Builder`** in the Command Palette (`Ctrl+Shift+A`). The panel **auto-floats** (`1320 × 800`).
+
+### 1. Project Primitive Library & Face Painter
+- Stored project-wide at **`ProjectSettings/primitives.library.json`** (`PrimitiveLibrary`) so every scene shares the same custom primitives and project texture palette.
+- **10 procedural shapes**: `Cube`, `Slab`, `Wall`, `Pillar`, `Slope`, `Stairs`, `Archway`, `Cylinder`, `Sphere`, `Cone`, with configurable `Size (X, Y, Z)` and **automatic colliders** (`Box`, `Mesh`, `Trigger`, or `None`) plus optional **Pass-Through (Door)** support.
+- **Project Texture Palette**: add textures via **`+ Add Texture…`** or **`Scan Assets/`** to display a thumbnail gallery of all project textures. Click any face directly on the 3D preview block to paint individual sides (`Top`, `Bottom`, `Front`, `Back`, `Left`, `Right`) or toggle **Paint All 6 Sides Together**; tune tint color, roughness, metallic, transparency, and UV tiling.
+- **Spawn in Scene** or **Save as .prefab** for any single block.
+
+### 2. 3D Structure Builder & Prefab Export
+- Switch to **`2. 3D Structure Builder`** to snap your project primitives onto an interactive 3D grid and build houses, cabins, towers, and props.
+- **Tools & shortcuts**: **Place (`1`)**, **Box Fill (`2`)** (click two corners to fill a whole wall/floor), **Paint (`3`)**, **Erase (`4` or quick right-click)**, **Rotate 90° (`R`)**, **Floor Layer Y- / Y+ (`Q` / `E`)**, **Middle-click** eyedropper, **Right-drag** 3D orbit, **Undo/Redo (`Ctrl+Z` / `Ctrl+Y`)**, plus starter **Room** / **Cabin** templates.
+- **Export Structure as .prefab**: merges blocks by material (default on, or individual block hierarchy) with automatic colliders and saves `Assets/Prefabs/<Name>.prefab` — ready to drop into any scene or assign to a planet's `LandmarkPOI` node. Also supports saving/loading editable `.structure.json` blueprints under `Assets/Structures/`.
+
+---
+
+## Solar System Creator Panel
+
+The **Solar System Creator** (`SolarSystemCreatorPanel`) provides a dedicated floating world-building workspace for authoring multi-planet systems without manually wiring components.
+
+**How to open:** Click the **Solar System** button in the top bar (next to **Guide**), choose **Window → New ▸ New Solar System Tab**, or run **`Window: Solar System Creator`** in the Command Palette (`Ctrl+Shift+A`). The panel **auto-floats** (`1280 × 780`) so you can edit orbits and planet fields while watching the 3D Scene View update live.
+
+### Workspace layout
+- **Top Cosmic Command Bar** — live system summary (`Stars · Planets · Moons · Belts`), **Preset System Generator** (*Earth & Moon*, *Binary Horizon*, *Alien Nebula*, *Inner System (4 Worlds)* with optional **Replace** toggle), and one-click creation buttons: **`+ Planet`** (7 archetypes: *Temperate Ocean*, *Desert World*, *Frozen Tundra*, *Volcanic World*, *Alien Violet*, *Ringed Giant*, *Rocky Moon* placed on non-overlapping orbits), **`+ Moon`**, **`+ Star`**, **`+ Asteroid Belt`**, **`Ensure Playable`** (adds missing Space Skybox, Sun, Main Camera, and Player Spawner), and **`Refresh`**.
+- **Left Outliner** — categorized list of Stars, Planets & Moons (with parent/child moon hierarchy and Spawn World badges), Asteroid Belts, and **Scene Environment** (`Skybox & Main Camera`).
+- **Center Interactive 3D Space Viewport** (`SolarSystemMapCanvas`) — true **1:1 world-scale** 3D perspective space view with parallax 3D starfield, ecliptic polar grid + RGB X/Y/Z origin axes, 3D orbital circles, vertical elevation drop stems (`Y` height above/below the ecliptic), back-to-front depth-sorted star-lit planet spheres, atmosphere halos, depth-split 3D tilted planetary rings, polar aurora shimmer, volumetric 3D asteroid belt clouds, and live red dashed `⚠ OVERLAP` warnings whenever any envelopes intersect. **Right-drag** (or `Alt + Left-drag`) to orbit 3D camera, **Left-drag** a body to move in 3D XZ (**`Shift + Left-drag`** to move vertically along `Y`), **scroll** to zoom, **middle-drag** / **left-drag empty space** to pan, **double-click** to frame in the 3D Scene View, and use the overlay view pills: **`3D Iso`**, **`Top`**, **`Side`**, **`Fit All`**, **`Fix Overlaps`** (`SolarSystemBuilder.ResolveAllOverlaps`), **`Frame in Scene`**, and **`Scene Setup`**.
+- **Right Live Inspector Drawer** — commits edits on **Enter**, **LostFocus**, or slider drag and redraws the Scene View immediately:
+  - **Biome Map card** — dropdown of all `.biomegraph` files in `Assets/`, **`+ New Biome Map`** (generates an archetype-tailored `.biomegraph` in `Assets/BiomeGraph/`, assigns & applies it, and opens it in the Biome Graph editor), **`Browse Existing…`**, **`Open in Biome Graph`** (auto-floats the Biome Graph window when opened from a floating Solar System window), and **`Apply / Rebuild`**.
+  - **Orbit & World Position** — live-linked `World X/Y/Z`, `Orbit Dist (m)`, and `Orbit Angle°` synced with 3D space dragging.
+  - **Planet Terrain & Water fields** — `Radius` (with `Moon 300`, `1×`, `2×`, `5×`, `10×` preset pills), `Seed` (+ **Random**), `SeaLevelFraction`, LOD/chunk budgets, caves/water, climate/geology biases, and water/underwater surface controls. Lightweight fields sync immediately via `PlanetTerrain.SyncLiveConfig`; geometry/climate changes trigger debounced async rebuilds via `PlanetTerrain.RebuildFromSettings` without blocking the UI thread.
+  - **Atmosphere, Clouds, Rings & Aurora** — toggle `PlanetAtmosphere`, pick presets, scrub `Time Of Day` live in Edit mode (`PlanetAtmosphere.RefreshPreviewState`), and tune clouds, rings, and polar auroras.
+  - **Ecosystem, Weather & Scene Objects** — toggle/configure `PlanetCollider`, `PlanetVegetationSystem`, `PlanetWeatherController`, `PlanetLifeStreaming`, `PlanetFaunaTableBehavior`, and `PlanetPlayerSpawner` (**Make Spawn World**), plus **Place Scene Object on Surface** to spawn primitives (`Cube`, `Sphere`, `Cylinder`, `Cone`, `Empty`) or any `.prefab`/3D model directly onto the planet crust at `(Lat°, Lon°)` aligned to local planet-up.
+  - **Stars, Asteroid Belts & Scene Setup** — Kelvin star quick-presets (`Red Dwarf`, `Yellow Sun`, `White Star`, `Blue Giant`), asteroid belt tuning with live debounced `Respawn()`, Space Skybox themes & HDRI picker, and Main Camera **Auto-Fit Far Clip to Solar System**.
+
+---
+
 ## Biome Graph Panel
 
 The Biome Graph panel provides a node-based biome authoring workflow for `PlanetTerrain`.
@@ -934,7 +973,7 @@ The panel uses the same theme-aware toolbar and rounded `editor-panel` framing a
 - **File workflow** — save/load `.biomegraph` files. Shipped starter: `Standard Assets/BiomeGraph/PlanetBiomes.biomegraph` with layer textures under `Standard Assets/Planet Textures/` (paths like `Assets/Standard Assets/Planet Textures/...` after project install)
 - **Math, noise & utility nodes** — `Remap`, `Curve` (Power/Bias/Gain/EaseIn/EaseOut/S-Curve/Bell), `Clamp`, `Invert`, `Smoothstep`, `CellularNoise` (3D Voronoi/Worley F1/F2-F1/CellId), `HeightBand`, `SlopeCurvature`, and 4-input `GraphMerge` (Life/Scatter/Climate/Atmosphere/Height)
 - **Landforms & geology nodes** — `Continent`, `MountainRange` (feeds orographic rain shadow), `Canyon`, `Plateau`, `Terrace`, `Archipelago` (raises ocean islands/atolls), `SandDunes`, `Glacier`, `TectonicPlates`, `Crater`, `Volcano`, `Cliff`, `DomainWarp`, `Erosion`, `Cave`, `CaveBiome` (depth-banded subterranean cavern/tunnel modulation), and `SnowDrift` (baked wind drifts on the crust — not live snowfall; pair with `Season` + planet `PlanetWeatherController` for winter flakes and shader cover in Play)
-- **Water & hydrology nodes** — `WaterBody` (Ocean / Lake / Pond), `WaterPath`, legacy `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring` (highland channels and waterfall feeders run downhill; traces drop under gravity after the lip, keep longer tails, and do not start a second fall on an active path), `Geyser` (geothermal basins, travertine rims, pulsing steam plumes), `LavaRiver` (glowing magma channels that stay in the mesh, charred banks, vegetation clearing), and `CoralReef` (shallow coastal shelves, tropical water tint, coral/fish boost)
+- **Water & hydrology nodes** — `WaterBody` (Ocean / Lake / Pond), `WaterPath`, legacy `River`, `Shore`, `WaterMerge`, `IceSheet`, `Wetland`, `WaterfallSpring` (highland channels and waterfall feeders run downhill; traces drop under gravity after the lip, keep longer tails, and do not start a second fall on an active path), `Geyser` (geothermal basins, travertine rims, pulsing steam plumes), `LavaRiver` (glowing magma channels that stay in the mesh, charred banks, vegetation clearing), and `CoralReef` (shallow coastal shelves, tropical water tint, coral/fish boost). Toggle **`Voxel Water (3D)`** in the Biome Graph toolbar or on the **`Output`** node (`VoxelWaterResolution`, `Flood Dug Caves`) to build true 3D volumetric Transvoxel water chunks that flood dug canals and caves below the water table.
 - **Climate nodes** — `Temperature`, `Moisture`, `Climate`, `RainShadow`, `Season`, `LatitudeBand`, and `Ecotone` (per-pair biome edge noise and blend sharpness overrides)
 - **Life, POI & audio nodes** — `FloraLayer`, `ScatterLayer`, `FaunaLayer`, `UnderwaterLife`, `ResourceVein`, `LandmarkPOI` (deterministic prefab/FBX scatter with smoothed terrain pads), `Clearing` (opens forest glades while optionally preserving grass), and `AmbientSoundscape` (biome/day/night/underwater crossfading audio via `PlanetAmbientAudio`)
 - **Atmosphere, visual & physics nodes** — `Atmosphere`, `WeatherProfile`, `CloudLayer`, `PlanetaryRings` (tilted annular rings with planet shadow casting), `Aurora` (animated polar nightside curtain ribbons), and `PlanetPhysics` (surface gravity, air drag multiplier, and jump height scale per planet or zone)
@@ -1119,7 +1158,7 @@ Custom bindings for registered commands live in `ProjectSettings/editor_shortcut
 |------|-------------|
 | **Reset Layout** | Restore default panel arrangement (floating panels are docked back first) |
 | **Layout Presets** | Save / load up to three custom layouts (Preset 1–3) |
-| **New ▸** | Open another tab: Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline, Profiler, Shader Editor, Biome Graph, Blueprint (`.blueprint` assets), Extensions Status, plus **Add-on panels** from extensions |
+| **New ▸** | Open another tab: Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline, Profiler, Shader Editor, Biome Graph, **Solar System** (auto-floats `SolarSystemCreatorPanel`), Blueprint (`.blueprint` assets), Extensions Status, plus **Add-on panels** from extensions |
 
 ### Settings Menu
 | Item | Description |
@@ -1136,7 +1175,7 @@ Custom bindings for registered commands live in `ProjectSettings/editor_shortcut
 | Item | Description |
 |------|-------------|
 | **Guide** (F1) | Open the Engine Guide window |
-| **About Engine 1.0.1 Orrery...** | Version information |
+| **About Engine 1.0.2 Orrery...** | Version information |
 
 ### Extension Menus
 Additional menus appear dynamically when editor extensions are compiled. Each `EditorExtension` class can add top-level menus with items, separators, sub-menus, toggles, and command invocations.

@@ -320,6 +320,7 @@ public sealed class GlobalUniforms : IDisposable
         var main = Game_Engine.Core.Component.Light.FindMainLight();
         if (main?.Type != Game_Engine.Core.Component.LightType.Directional) main = null;
         _lightingData.ShadowParams = ShadowSampling.BuildParams(main, linear, IsES);
+        ShadowSampling.ActiveMode = (int)_lightingData.ShadowParams.X;
         _lightingData.LightParams = new SN.Vector4(
             Game_Engine.Core.Rendering.LightModel.ResolveFalloff(Game_Engine.Core.Component.LightFalloff.Auto, false, linear), 0f, 0f, 0f);
 
@@ -332,6 +333,7 @@ public sealed class GlobalUniforms : IDisposable
     {
         if (_disposed) return;
         _lightingData = data;
+        ShadowSampling.ActiveMode = (int)data.ShadowParams.X;
         _lightingUbo.Bind(LightingBindingPoint);
         _lightingUbo.Update(in _lightingData);
     }
@@ -403,6 +405,7 @@ public sealed class GlobalUniforms : IDisposable
             return;
         _lightingData.ShadowParams = shadowParams;
         _lightingData.LightParams = lightParams;
+        ShadowSampling.ActiveMode = (int)shadowParams.X;
         _lightingUbo.Bind(LightingBindingPoint);
         _lightingUbo.Update(in _lightingData);
     }

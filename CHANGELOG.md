@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.0.2 — Engine 1.0.2 Orrery (2026-12-29)
+
+Major world-building, planet rendering, and editor tooling release: a true-scale 3D **Solar System Creator**, a project-wide **Block Studio & 3D Structure Builder**, **3D volumetric Voxel Water**, a complete water/lava/underwater rendering overhaul, GPU uniform buffer speedups, and dynamic data-driven planet ecosystems.
+
+### Highlights
+- **Solar System Creator (True 3D Space)** — Auto-floating multi-planet authoring workspace with an interactive true 1:1 scale 3D perspective viewport, preset solar system generator (*Earth & Moon*, *Binary Horizon*, *Alien Nebula*, *Inner System*), live planet/moon/star/asteroid-belt editing, one-click Biome Map creation/assignment, 3D overlap detection & auto-separation, and lat/lon surface object placement.
+- **Block Studio & 3D Structure Builder** — Project-wide primitive block catalog (`ProjectSettings/primitives.library.json`) with 10 procedural shapes, shared thumbnail texture palette, direct 3D perspective per-face or all-sides painting, automatic Box/Mesh/Trigger/Pass-Through colliders, an interactive 3D grid builder (Place, Box Fill, Paint, Erase, Rotate, Multi-Floor, Undo/Redo, Room/Cabin templates), and one-click `.prefab` export.
+- **3D Volumetric Voxel Water** — Optional Biome Graph water mode (`UseVoxelWater`, `VoxelWaterResolution`, `VoxelWaterFloodCaves`) using 3D Transvoxel meshing over tight per-chunk radial water bands; supports dig-flooding of canals/trenches and subterranean flooded caves with full swimming and underwater post-processing.
+- **Planet Water, Lava & Underwater Overhaul** — Multi-swell Gerstner waves, procedural ripples, GGX sun glint, crest/shore foam, Voronoi basalt pahoehoe lava with blackbody emission, flat water body/biome IDs (eliminating river-to-ocean lava seam artifacts), and upgraded underwater post-processing (Voronoi caustics, god rays, marine snow, Beer-Lambert absorption, liquid refraction wobble, chromatic edges, vignette).
+- **Dynamic Data-Driven Planet Systems** — Cut hardcoded animal-name collider size tables, aquatic species name lists, biome-name canopy tint ladders, and filename heuristics across fauna, POIs, forests, vegetation, and water.
+
+### Editor & World Building
+- **Solar System Creator (`SolarSystemCreatorPanel`, `SolarSystemMapCanvas`, `SolarSystemBuilder`)**:
+  - Top-bar **Solar System** button, **Window → New ▸ New Solar System Tab**, and Command Palette entry; auto-floats (`1280 × 780`).
+  - True 1:1 scale 3D space viewport with parallax starfield, ecliptic polar grid + RGB axes, 3D orbital tracks, elevation drop stems, depth-sorted star-lit planets, depth-split 3D tilted planetary rings, volumetric 3D asteroid belts, `3D Iso` / `Top` / `Side` / `Fit All` / `Fix Overlaps` views, XZ & `Shift`-Y dragging, and double-click framing in Scene View.
+  - Live `PlanetTerrain.SyncLiveConfig` and async `RebuildFromSettings` (preserving edits without reverting to `.planet` files), live Edit-mode `PlanetAtmosphere.RefreshPreviewState`, debounced `AsteroidField.Respawn`, and coalesced `SceneService.SceneReplaced` / `Changed` handling so Inspector controls never reset during project load.
+  - Biome Graph integration (`+ New Biome Map`, `+ New (Voxel Water)`, project dropdown, `Browse Existing…`, and `Open in Biome Graph` with floating window focus).
+- **Block Studio & 3D Structure Builder (`PrimitiveBuilderPanel`, `PrimitiveBuilderViewport`, `PrimitiveLibrary`, `PrimitiveMeshBuilder`)**:
+  - Top-bar **Blocks** button, **Window → New ▸ New Block Builder Tab**, and Command Palette entry; auto-floats (`1320 × 800`).
+  - Perspective-accurate 3D affine triangle subdivision texture mapping on all 6 faces and sloped/angled shapes in the 3D viewport.
+  - Material-merged `.prefab` export (minimal draw calls) with automatic colliders and separate `Door_PassThrough` nodes, plus editable `.structure.json` blueprints.
+
+### Rendering & Shaders
+- **Per-object & per-material UBOs** (`ObjectGlobals`, `MaterialGlobals`, `StandardMaterialDraw`) reducing per-draw uniform upload overhead.
+- **Shadow filter variants & cascade reuse** (`ShadowSampling`, `ShadowCasterMotion`) skipping redundant shadow work, plus half-resolution planet atmosphere & clouds (`PlanetSkyPass`, `SkyHalfComposite.frag.glsl`) and cheaper planet ground sampling on High/Ultra.
+- **GPU Instanced Trees & Scatter UBO fix** (`PlanetGpuTrees`, `PlanetScatterRenderer`) uploading `ObjectGlobals` (`uInstanced = 1`) so instanced batches never inherit the previous draw's transform.
+- **Multi-planet & parented moon world transforms** across `SceneRenderer`, `GameRenderPipeline`, `SceneView`, `PlanetSkyPass`, and `PlanetTerrain.RefreshWorldXformCache` so parented moons render at exact accumulated world positions instead of overlapping inner worlds.
+- **Customizable planet water & underwater uniforms** on `PlanetTerrain` and planar `Water`, plus `flat out int vBodyIdx / vShoreBiomeIdx` in `PlanetWater.vert/frag.glsl`.
+
+### Planets, Physics & Weather
+- **3D Voxel Water (`PlanetVoxelWaterGenerator`)** wired into `BiomeOutputNode`, `BiomeGraphPanel` toolbar + properties, `SolarSystemCreatorPanel`, `PlanetMeshGenerator`, `PlanetTerrain.TryGetWaterColumn`, and `UnderwaterQuery`.
+- **Spherical surface movement & collision (`PlanetSurfaceFrame`, `RigidbodyPlayer`)**: parallel-transport tangent frame eliminating 180° flips/axis glitches far from spawn; sub-stepped horizontal cliff movement (`StepSurfaceHorizontal`), wall sliding, and tunnel-entry validation (`StepEntersTunnel`).
+- **Shoreline digging & swimming fix**: meter-scaled `TryGetWaterColumn` cache (~0.35 m instead of 245 m on 10× planets), post-move crust re-sampling inside `SwimOnPlanet`, capsule-scaled swim entry/exit depth (`ShouldPlanetSwim`), and upright `ExitPlanetSwim` alignment so digging near water never traps the player swimming on land.
+- **Weather & fog**: local solar elevation night-sky fog tinting (`ComputeWeatherFogColor`, softer density, 22–44 m start) and underwater rain/snow suppression (`IsPrecipitationSheltered` + `SceneRenderer`).
+- **Landmark POIs & Dynamic Fauna**: inland anchor backfill (`InlandLandmarkScatter`), meter-scaled exact heightfield slope checks, LOD-refinement re-seating, Scene View POI streaming (`IsRuntimeGenerated`), self-healing recipe binding, dynamic mesh-bounds fauna capsules (`MeasureModelCapsule`), biome `SpawnWater`-driven aquatic habitat (`ResolveIsAquatic`), optional `Habitat` & `ModelPath` on `FaunaLayer`, and configurable `PassThroughNodeTokens` on `PlanetLifeStreaming`.
+
+### Docs & Tests
+- Updated `Game-Engine/Docs/*` (`01`, `02`, `03`, `04`, `07`, `09`, `13`) and the in-editor F1 Guide (`EditorGuideContent.cs`).
+- Added unit test suites: `SolarSystemBuilderTests`, `VoxelWaterTests`, `PrimitiveBuilderTests`, `PlanetSurfaceFrameTests`, `ShaderDrawSpeedupTests`, and expanded `PlanetLandmarkWalkingTests`, `LavaRiverMeshTests`, and `ParticleWaterTests`.
+
 ## 1.0.1 — Engine 1.0.1 Orrery (2026-12-26)
 
 Patch release after 1.0: a renderer and lighting overhaul, planet play performance and 10× world scale, asteroid fields, and Xbox UWP deferred play plus deploy fixes.

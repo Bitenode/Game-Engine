@@ -34,6 +34,8 @@ public partial class BiomeGraphPanel : UserControl
     TextBlock? _propsNodeName;
     TextBlock? _txtGraphPath;
     Button? _addNodePickerBtn;
+    CheckBox? _chkVoxelWater;
+    bool _syncingVoxelWaterToolbar;
     Flyout? _addNodeFlyout;
     TextBox? _pickerSearchBox;
     StackPanel? _pickerListPanel;
@@ -87,6 +89,7 @@ public partial class BiomeGraphPanel : UserControl
         _propsNodeName = this.FindControl<TextBlock>("PropsNodeName");
         _txtGraphPath = this.FindControl<TextBlock>("TxtGraphPath");
         _addNodePickerBtn = this.FindControl<Button>("AddNodePickerBtn");
+        _chkVoxelWater = this.FindControl<CheckBox>("ChkVoxelWater");
 
         var delBtn = this.FindControl<Button>("DeleteNodeBtn");
         var saveBtn = this.FindControl<Button>("SaveBtn");
@@ -110,6 +113,19 @@ public partial class BiomeGraphPanel : UserControl
         if (validateBtn != null) validateBtn.Click += OnValidate;
         if (undoBtn != null) undoBtn.Click += OnUndo;
         if (redoBtn != null) redoBtn.Click += OnRedo;
+        if (_chkVoxelWater != null)
+        {
+            _chkVoxelWater.IsCheckedChanged += (_, _) =>
+            {
+                if (_syncingVoxelWaterToolbar) return;
+                var output = _graph.OutputNode;
+                if (output == null) return;
+                output.UseVoxelWater = _chkVoxelWater.IsChecked == true;
+                CaptureUndo();
+                if (_selectedNode is BiomeOutputNode)
+                    UpdateProperties();
+            };
+        }
 
         if (_canvas != null)
         {
@@ -140,8 +156,17 @@ public partial class BiomeGraphPanel : UserControl
         }
     }
 
+    void SyncVoxelWaterToolbar()
+    {
+        if (_chkVoxelWater == null) return;
+        _syncingVoxelWaterToolbar = true;
+        try { _chkVoxelWater.IsChecked = _graph.OutputNode?.UseVoxelWater == true; }
+        finally { _syncingVoxelWaterToolbar = false; }
+    }
+
     void RefreshGraphPathLabel()
     {
+        SyncVoxelWaterToolbar();
         if (_txtGraphPath == null) return;
         if (string.IsNullOrWhiteSpace(_currentGraphPath))
         {
@@ -183,6 +208,7 @@ public partial class BiomeGraphPanel : UserControl
             System.IO.File.Delete(tempPath);
             _suppressUndoCapture = false;
             _selectedNode = null;
+            SyncVoxelWaterToolbar();
             Redraw();
             UpdateProperties();
         }
@@ -1478,6 +1504,20 @@ public partial class BiomeGraphPanel : UserControl
 
         switch (_selectedNode)
         {
+            case BiomeOutputNode n:
+                AddPropSeparator("Water Mode");
+                AddPropCheckbox("Voxel Water (3D)", n.UseVoxelWater, v =>
+                {
+                    n.UseVoxelWater = v;
+                    SyncVoxelWaterToolbar();
+                    UpdateProperties();
+                });
+                if (n.UseVoxelWater)
+                {
+                    AddPropInt("Voxel Water Res", n.VoxelWaterResolution, v => n.VoxelWaterResolution = Math.Clamp(v, 8, 32));
+                    AddPropCheckbox("Flood Dug Caves", n.VoxelWaterFloodCaves, v => n.VoxelWaterFloodCaves = v);
+                }
+                break;
             case BiomeNoiseNode n:
                 AddPropFloat("Frequency", n.Frequency, v => { n.Frequency = v; n.Inputs[0].DefaultValue = new[] { v }; });
                 AddPropInt("Octaves", n.Octaves, v => { n.Octaves = v; n.Inputs[1].DefaultValue = new[] { (float)v }; });
@@ -1701,6 +1741,21 @@ public partial class BiomeGraphPanel : UserControl
                 break;
             case BiomeFaunaLayerNode n:
                 AddPropText("Species Id", n.SpeciesId, v => n.SpeciesId = v);
+                AddPropFilePicker(
+                    "Model / Prefab",
+                    n.ModelPath,
+                    v => n.ModelPath = v,
+                    "Select Fauna Model or Prefab (optional)",
+                    new[]
+                    {
+                        new Avalonia.Platform.Storage.FilePickerFileType("Fauna Assets")
+                        {
+                            Patterns = new[] { "*.fbx", "*.prefab", "*.obj", "*.gltf", "*.glb", "*.dae" }
+                        }
+                    });
+                AddPropCombo("Habitat", new[] { "Auto", "Land", "Aquatic" },
+                    string.IsNullOrWhiteSpace(n.Habitat) ? "Auto" : n.Habitat,
+                    v => n.Habitat = string.Equals(v, "Auto", StringComparison.OrdinalIgnoreCase) ? "" : v);
                 AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
                 AddPropFloat("Herd Spacing", n.HerdSpacing, v => n.HerdSpacing = v);
                 AddPropFloat("Density", n.Density, v => n.Density = v);

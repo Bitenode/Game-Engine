@@ -1,4 +1,5 @@
 #version 330 core
+#pragma shader_feature MAT_UNTEXTURED MAT_ALBEDO MAT_MAPS
 
 // Forward-path velocity pass (TaaMode.MotionVectors + TaaForwardPath). Paired with the MOTION_VECTORS variant of
 // Core/Standard.vert.glsl. Moving and skinned opaque renderers are redrawn against the resolved scene depth
@@ -9,15 +10,11 @@ in vec3 vWorldPos;
 in vec2 vUV;
 in vec3 vPrevWorldPos;
 
-uniform vec4  uBaseColor;
-uniform float uAlphaCutoff;
-uniform int   uTransparent;
+#include "Common/MaterialGlobals.glsl"
+#include "Common/ObjectGlobals.glsl"
 
 uniform sampler2D uAlbedoTex;
-uniform int       uHasAlbedoTex;
 uniform sampler2D uOpacityTex;
-uniform int       uHasOpacityTex;
-uniform float     uLumaClip;
 
 layout(location = 0) out vec4 FragVelocity;
 
@@ -28,6 +25,12 @@ layout(location = 0) out vec4 FragVelocity;
 void main()
 {
     vec4 albedo = uBaseColor;
+#if defined(MAT_UNTEXTURED)
+    float maskA = albedo.a;
+#elif defined(MAT_ALBEDO)
+    albedo *= texture(uAlbedoTex, vUV);
+    float maskA = albedo.a;
+#else
     if (uHasAlbedoTex != 0)
         albedo *= texture(uAlbedoTex, vUV);
 
@@ -37,6 +40,7 @@ void main()
         float albedoA = albedo.a < 0.001 ? 1.0 : albedo.a;
         maskA = albedoA * texture(uOpacityTex, vUV).r;
     }
+#endif
 
     vec3 clipRgb = uLinearColorSpace ? LinearToSrgb(albedo.rgb) : albedo.rgb;
     float luma = dot(clipRgb, vec3(0.299, 0.587, 0.114));
@@ -46,8 +50,14 @@ void main()
     bool clipAlpha = false;
     if (uTransparent != 0)
         clipAlpha = maskA < uAlphaCutoff;
+#if defined(MAT_UNTEXTURED)
+#elif defined(MAT_ALBEDO)
+    else
+        clipAlpha = ((uAlphaCutoff > 0.0005) && (maskA < uAlphaCutoff)) || darkBackdrop;
+#else
     else if (uHasAlbedoTex != 0)
         clipAlpha = ((uAlphaCutoff > 0.0005) && (maskA < uAlphaCutoff)) || darkBackdrop;
+#endif
     if (clipAlpha)
         discard;
 

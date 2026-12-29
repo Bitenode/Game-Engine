@@ -40,6 +40,40 @@ public sealed class PlanetTerrain : Behavior
     [Persist] public int Seed { get; set; } = 42;
     [Persist] public bool EnableCaves { get; set; } = true;
     [Persist] public bool EnableWater { get; set; } = true;
+    /// <summary>When true, builds 3D volumetric Transvoxel water chunks (can also be authored in the Biome Graph Output node).</summary>
+    [Persist] public bool UseVoxelWater { get; set; } = false;
+    [Persist, Range(8, 32)] public int VoxelWaterResolution { get; set; } = 16;
+    [Persist] public bool VoxelWaterFloodCaves { get; set; } = true;
+
+    // ── Customizable planet water surface rendering ──
+    [Persist, Range(0f, 3f)] public float WaterWaveScale { get; set; } = 1.0f;
+    [Persist, Range(0f, 3f)] public float WaterWaveSpeed { get; set; } = 1.0f;
+    [Persist, Range(0f, 2f)] public float WaterRippleStrength { get; set; } = 1.0f;
+    [Persist, Range(0.25f, 4f)] public float WaterRippleScale { get; set; } = 1.0f;
+    [Persist, Range(0.02f, 0.8f)] public float WaterRoughness { get; set; } = 0.08f;
+    [Persist, Range(1f, 8f)] public float WaterFresnelPower { get; set; } = 4.2f;
+    [Persist, Range(0f, 1.5f)] public float WaterReflectivity { get; set; } = 0.72f;
+    [Persist, Range(0.15f, 1f)] public float WaterTransparency { get; set; } = 0.78f;
+    [Persist, Range(0f, 2f)] public float WaterScatterStrength { get; set; } = 0.55f;
+    [Persist] public bool WaterFoamEnabled { get; set; } = true;
+    [Persist, Range(0f, 2f)] public float WaterFoamIntensity { get; set; } = 0.55f;
+    [Persist, Range(0.05f, 1f)] public float WaterFoamThreshold { get; set; } = 0.45f;
+    [Persist] public SN.Vector3 WaterFoamColor { get; set; } = new(0.92f, 0.96f, 1.0f);
+
+    // ── Customizable underwater post-processing ──
+    /// <summary>When true, overrides the biome/water-body tint, fog density, caustic strength, and distortion below.</summary>
+    [Persist] public bool CustomizeUnderwater { get; set; } = false;
+    [Persist] public SN.Vector3 UnderwaterTint { get; set; } = new(0.06f, 0.22f, 0.34f);
+    [Persist, Range(0f, 0.5f)] public float UnderwaterFogDensity { get; set; } = 0.065f;
+    [Persist, Range(0f, 1.5f)] public float UnderwaterCausticStrength { get; set; } = 0.45f;
+    [Persist, Range(0.3f, 4f)] public float UnderwaterCausticScale { get; set; } = 1.0f;
+    [Persist, Range(0f, 3f)] public float UnderwaterCausticSpeed { get; set; } = 1.0f;
+    [Persist, Range(0f, 0.02f)] public float UnderwaterDistortion { get; set; } = 0.0035f;
+    [Persist, Range(0f, 2f)] public float UnderwaterAbsorption { get; set; } = 1.0f;
+    [Persist, Range(0f, 1.5f)] public float UnderwaterGodRays { get; set; } = 0.45f;
+    [Persist, Range(0f, 1.5f)] public float UnderwaterParticles { get; set; } = 0.35f;
+    [Persist, Range(0f, 1f)] public float UnderwaterVignette { get; set; } = 0.38f;
+    [Persist, Range(0f, 1f)] public float UnderwaterChromatic { get; set; } = 0.25f;
     [Persist] public int MaxActiveChunks { get; set; } = 120;
     [Persist] public float MacroFrequency { get; set; } = 0.0015f;
     [Persist] public float RidgeStrength { get; set; } = 0f;
@@ -128,7 +162,8 @@ public sealed class PlanetTerrain : Behavior
     public GameObject? WaterGO { get; private set; }
     public float WaterAnimTime { get; private set; }
 
-    public BiomeDefinition OceanBiome => _config?.Biomes?.FirstOrDefault(b => b.Name == "Ocean")
+    public BiomeDefinition OceanBiome => _config?.Biomes?.FirstOrDefault(b => b.SpawnWater)
+        ?? _config?.Biomes?.FirstOrDefault(b => string.Equals(b.Name, "Ocean", StringComparison.OrdinalIgnoreCase))
         ?? BiomeDefinition.Ocean;
     public PlanetAtmosphere? Atmosphere => gameObject?.Behaviors
         .OfType<PlanetAtmosphere>()
@@ -290,13 +325,18 @@ public sealed class PlanetTerrain : Behavior
         Log.Info($"[PlanetTerrain] Fresh world seed {seed}, weather {weather}.");
     }
 
-    void Initialize()
+    void Initialize() => Initialize(reloadPlanetAsset: true);
+
+    void Initialize(bool reloadPlanetAsset)
     {
         EnsurePlanetAssetPath();
         _voxelEditStore ??= new PlanetVoxelEditStore();
-        bool importVeg = !SceneService.DeferPlanetVegetationImport && !AsyncVegetationHydrationPending;
-        TryLoadPlanetAsset(importVegetation: importVeg);
-        ConsumeLaunchSeed();
+        if (reloadPlanetAsset)
+        {
+            bool importVeg = !SceneService.DeferPlanetVegetationImport && !AsyncVegetationHydrationPending;
+            TryLoadPlanetAsset(importVegetation: importVeg);
+            ConsumeLaunchSeed();
+        }
 
         var baseConfig = _config != null ? CloneConfig(_config) : new PlanetConfig();
         _config = baseConfig;
@@ -307,6 +347,9 @@ public sealed class PlanetTerrain : Behavior
         _config.LodDistanceMultiplier = LodDistanceMultiplier;
         _config.Seed = Seed;
         _config.EnableCaves = EnableCaves;
+        _config.UseVoxelWater = UseVoxelWater;
+        _config.VoxelWaterResolution = Math.Clamp(VoxelWaterResolution, 8, 32);
+        _config.VoxelWaterFloodCaves = VoxelWaterFloodCaves;
         _config.MaxActiveChunks = Math.Max(64, MaxActiveChunks);
         _config.MacroFrequency = MacroFrequency;
         _config.RidgeStrength = RidgeStrength;
@@ -513,6 +556,61 @@ public sealed class PlanetTerrain : Behavior
         }
     }
 
+    /// <summary>When true, surface cubemap bakes run off-thread instead of blocking the UI thread (used by SolarSystemBuilder and interactive rebuilds).</summary>
+    internal static bool PreferAsyncSurfaceBake;
+
+    /// <summary>Push lightweight live tuning properties onto <see cref="Config"/> without a full surface rebake.</summary>
+    public void SyncLiveConfig(bool updateWater = false)
+    {
+        if (_config == null) return;
+        _config.MaxLodDepth = Math.Clamp(MaxLodDepth, 2, 12);
+        _config.LodDistanceMultiplier = Math.Clamp(LodDistanceMultiplier, 0.5f, 16f);
+        _config.MaxActiveChunks = Math.Max(16, MaxActiveChunks);
+        _config.EnableAdaptiveScheduling = EnableAdaptiveScheduling;
+        _config.EnableCaves = EnableCaves;
+        _config.UseVoxelWater = UseVoxelWater;
+        _config.VoxelWaterResolution = Math.Clamp(VoxelWaterResolution, 8, 32);
+        _config.VoxelWaterFloodCaves = VoxelWaterFloodCaves;
+
+        if (updateWater)
+        {
+            RecalcSeaLevel();
+            if (EnableWater)
+            {
+                RebuildWater();
+                if (WaterGO != null) WaterGO.Enabled = true;
+            }
+            else if (WaterGO != null)
+            {
+                WaterGO.Enabled = false;
+            }
+            _chunkManager?.RequestFullShellRebuild(8);
+        }
+        SceneService.RequestFrame();
+    }
+
+    /// <summary>Re-apply Inspector/Solar-System-Creator settings (Radius, Seed, LOD, BiomeGraph) and rebuild chunks asynchronously without reverting to stale .planet files.</summary>
+    public void RebuildFromSettings()
+    {
+        _chunkManager?.Dispose();
+        _chunkManager = null;
+        _biomeMap = null;
+        bool prev = PreferAsyncSurfaceBake;
+        PreferAsyncSurfaceBake = true;
+        try
+        {
+            Initialize(reloadPlanetAsset: false);
+            if (!EnableWater && WaterGO != null)
+                WaterGO.Enabled = false;
+        }
+        finally
+        {
+            PreferAsyncSurfaceBake = prev;
+        }
+        SceneRenderer.ResetBiomeTexDebug();
+        SceneService.RequestFrame();
+    }
+
     public void LoadPlanetAsset()
     {
         EnsurePlanetAssetPath();
@@ -556,7 +654,7 @@ public sealed class PlanetTerrain : Behavior
 
             // Scene load: bake off the UI thread so the project hub / editor stay responsive.
             // Chunk meshes start from live SampleHeight; cubemap swap remeshes when ready.
-            if (SceneService.DeferPlanetVegetationImport)
+            if (SceneService.DeferPlanetVegetationImport || PreferAsyncSurfaceBake)
             {
                 ScheduleSurfaceBakeAsync();
                 return;
@@ -1106,9 +1204,12 @@ public sealed class PlanetTerrain : Behavior
 
         sphereDir = SN.Vector3.Normalize(sphereDir);
         int frame = Time.frameCount;
+        float worldR = MathF.Max(1f, _config.EffectiveWorldRadius * GetWorldRadiusScale());
+        // Meter-scaled ~0.35 m cache tolerance (old fixed dot > 0.9997 was 245 m on a 10x planet!).
+        float arcDistSq = (sphereDir - _waterColDir).LengthSquared() * (worldR * worldR);
         if (frame == _waterColFrame
-            && MathF.Abs(occupantRadius - _waterColOccupant) < 0.4f
-            && SN.Vector3.Dot(sphereDir, _waterColDir) > 0.9997f)
+            && MathF.Abs(occupantRadius - _waterColOccupant) < 0.35f
+            && arcDistSq < 0.12f)
         {
             waterWorldR = _waterColWaterR;
             crustWorldR = _waterColCrustR;
@@ -1119,6 +1220,34 @@ public sealed class PlanetTerrain : Behavior
         float scale = GetWorldRadiusScale();
         crustWorldR = SampleStandWorldRadius(sphereDir);
         float seaR = GetOceanFillWorldRadius();
+        bool voxelFlood = _config.UseVoxelWater && _config.VoxelWaterFloodCaves;
+
+        // Voxel water cave/canal flood: open cave air or dug pits below sea level become swimmable water.
+        // Only flood underground air when the column is actually an ocean/coastal basin or dug below sea level.
+        if (voxelFlood && occupantRadius <= seaR + 1.5f)
+        {
+            if (occupantRadius < crustWorldR - 0.75f)
+            {
+                bool coastalOrBasin = crustWorldR < seaR + 28f || PlanetSurfaceUtility.IsOceanBasinColumn(_config, sphereDir);
+                var occWorld = GetWorldCenter() + sphereDir * occupantRadius;
+                if (coastalOrBasin && TrySampleWorldDensity(occWorld, out float occDens) && occDens > 0.05f)
+                {
+                    var caveSample = new PlanetWaterSurfaceSample(
+                        seaR / MathF.Max(1e-4f, scale), 1f, 0, PlanetWaterKind.Ocean, 0);
+                    return CacheWaterColumn(sphereDir, occupantRadius, true, seaR, crustWorldR, caveSample,
+                        out waterWorldR, out crustWorldR, out sample);
+                }
+                return CacheWaterColumn(sphereDir, occupantRadius, false, 0f, crustWorldR, PlanetWaterSurfaceSample.Empty,
+                    out waterWorldR, out crustWorldR, out sample);
+            }
+            if (crustWorldR < seaR - 0.20f)
+            {
+                var canalSample = new PlanetWaterSurfaceSample(
+                    seaR / MathF.Max(1e-4f, scale), 1f, 0, PlanetWaterKind.Ocean, 0);
+                return CacheWaterColumn(sphereDir, occupantRadius, true, seaR, crustWorldR, canalSample,
+                    out waterWorldR, out crustWorldR, out sample);
+            }
+        }
 
         // Below the floor is ground, not a water column. A dig that drops the body
         // under the shell must not start swimming inside the planet.
@@ -2013,7 +2142,7 @@ public sealed class PlanetTerrain : Behavior
     void RefreshWorldXformCache()
     {
         int f = Time.frameCount;
-        if (f == _worldXformFrame && f != 0)
+        if (SceneService.PlayMode && f == _worldXformFrame && f != 0)
             return;
         _worldXformFrame = f;
         if (gameObject == null)
@@ -2925,6 +3054,9 @@ public sealed class PlanetTerrain : Behavior
             RiverAllowedBiomes = src.RiverAllowedBiomes?.ToArray() ?? Array.Empty<string>(),
             WaterBodies = CloneWaterBodies(src.WaterBodies),
             WaterPaths = CloneWaterPaths(src.WaterPaths),
+            UseVoxelWater = src.UseVoxelWater,
+            VoxelWaterResolution = src.VoxelWaterResolution,
+            VoxelWaterFloodCaves = src.VoxelWaterFloodCaves,
             VoxelIsoSearchRange = src.VoxelIsoSearchRange,
             VoxelIsoSearchSteps = src.VoxelIsoSearchSteps,
             MaxEditCommandsPerUpdate = src.MaxEditCommandsPerUpdate,
@@ -3023,6 +3155,12 @@ public sealed class PlanetTerrain : Behavior
         _config.RiverAllowedBiomes = result.RiverAllowedBiomes ?? Array.Empty<string>();
         _config.WaterBodies = CloneWaterBodies(result.WaterBodies);
         _config.WaterPaths = CloneWaterPaths(result.WaterPaths);
+        _config.UseVoxelWater = result.UseVoxelWater;
+        _config.VoxelWaterResolution = Math.Clamp(result.VoxelWaterResolution, 8, 32);
+        _config.VoxelWaterFloodCaves = result.VoxelWaterFloodCaves;
+        UseVoxelWater = result.UseVoxelWater;
+        VoxelWaterResolution = _config.VoxelWaterResolution;
+        VoxelWaterFloodCaves = result.VoxelWaterFloodCaves;
         _config.RecipeHash = result.RecipeHash;
         _config.ScalarGraph = result.Recipe?.ScalarGraph;
         _config.HeightProgramSlot = result.Recipe?.HeightProgramSlot ?? -1;
@@ -3334,6 +3472,8 @@ public sealed class PlanetTerrain : Behavior
                 Scale = a.Scale > 0f ? a.Scale : 1f,
                 Diurnal = a.Diurnal,
                 BiomeMask = a.BiomeMask,
+                Habitat = a.Habitat,
+                ModelPath = a.ModelPath,
             };
         }
         return copy;
@@ -3660,23 +3800,21 @@ public sealed class PlanetTerrain : Behavior
         {
             var wet = result.Wetlands[w];
             string target = wet.TargetBiome ?? "";
+            bool hasTarget = !string.IsNullOrWhiteSpace(target);
             for (int i = 0; i < _config.Biomes.Length; i++)
             {
                 var b = _config.Biomes[i];
-                if (!string.IsNullOrWhiteSpace(target)
-                    && !string.Equals(b.Name, target, StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(b.Name, "Wetlands", StringComparison.OrdinalIgnoreCase))
+                bool matches = hasTarget
+                    ? string.Equals(b.Name, target, StringComparison.OrdinalIgnoreCase)
+                    : (!b.SpawnWater && b.MaxMoisture >= 0.7f);
+                if (!matches)
                     continue;
 
                 float reed = Math.Clamp(wet.ReedDensity, 0f, 2f);
                 b.VegetationDensity = Math.Clamp(b.VegetationDensity + reed * 0.35f, 0f, 2f);
                 b.VegetationPatchiness = Math.Clamp(b.VegetationPatchiness * 0.85f, 0.15f, 1f);
-                if (string.Equals(b.Name, "Wetlands", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(b.Name, target, StringComparison.OrdinalIgnoreCase))
-                {
-                    b.MinMoisture = Math.Min(b.MinMoisture, Math.Max(0.55f, 1f - wet.MoistureBoost));
-                    b.MaxMoisture = 1f;
-                }
+                b.MinMoisture = Math.Min(b.MinMoisture, Math.Max(0.55f, 1f - wet.MoistureBoost));
+                b.MaxMoisture = 1f;
             }
         }
     }
@@ -4063,12 +4201,26 @@ public sealed class PlanetTerrain : Behavior
     /// <summary>A walk step that would enter dug air under the roof.</summary>
     public bool StepEntersTunnel(SN.Vector3 fromWorld, SN.Vector3 toWorld)
     {
-        if (ContainsTunnelAir(toWorld))
-            return true;
-        // Along the step only. A probe toward the planet center falls through the
-        // roof of any cave you walk over.
+        bool toTunnel = ContainsTunnelAir(toWorld);
         var mid = (fromWorld + toWorld) * 0.5f;
-        return ContainsTunnelAir(mid);
+        bool midTunnel = !toTunnel && ContainsTunnelAir(mid);
+        if (!toTunnel && !midTunnel)
+            return false;
+
+        // Sprinting at a cliff can step into a cave behind solid rock.
+        // Only enter a tunnel when the step stays in open air instead of crossing crust.
+        var sampler = CreateDensitySampler();
+        if (sampler != null)
+        {
+            var end = toTunnel ? toWorld : mid;
+            for (int i = 1; i <= 3; i++)
+            {
+                var p = SN.Vector3.Lerp(fromWorld, end, i * 0.25f);
+                if (sampler.SampleDensity(WorldToLocal(p)) <= 0.02f)
+                    return false;
+            }
+        }
+        return true;
     }
 
     void NotifyVegetationSurfaceEdit(SN.Vector3 worldCenter, float worldRadius)

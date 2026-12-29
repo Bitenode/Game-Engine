@@ -373,6 +373,12 @@ public sealed class PlanetConfig
     [JsonIgnore] public AuroraRecipe[] Auroras { get; set; } = Array.Empty<AuroraRecipe>();
     [JsonIgnore] public PlanetPhysicsRecipe[] PlanetPhysics { get; set; } = Array.Empty<PlanetPhysicsRecipe>();
     [JsonIgnore] public AmbientSoundscapeRecipe[] AmbientSoundscapes { get; set; } = Array.Empty<AmbientSoundscapeRecipe>();
+    /// <summary>When true, chunks build 3D volumetric Transvoxel water meshes instead of 2D surface patches.</summary>
+    public bool UseVoxelWater { get; set; } = false;
+    /// <summary>3D voxel resolution per chunk for volumetric voxel water (8..32).</summary>
+    public int VoxelWaterResolution { get; set; } = 16;
+    /// <summary>When true, caves and player-dug trenches below the local water table fill with voxel water.</summary>
+    public bool VoxelWaterFloodCaves { get; set; } = true;
     [JsonIgnore] public Game_Engine.Core.Noise.SimplexNoise? GeologyNoise { get; set; }
     [JsonIgnore] public Game_Engine.Core.Noise.CellularNoise? GeologyCellular { get; set; }
 

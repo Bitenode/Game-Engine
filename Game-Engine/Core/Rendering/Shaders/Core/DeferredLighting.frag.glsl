@@ -1,4 +1,5 @@
 #version 330 core
+#pragma multi_compile SHADOW_HARD SHADOW_PCF SHADOW_SOFT
 
 in vec2 vUV;
 

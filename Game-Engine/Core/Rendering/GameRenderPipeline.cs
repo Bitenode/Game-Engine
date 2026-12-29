@@ -20,6 +20,9 @@ public static class GameRenderPipeline
     /// <see cref="PreferForward"/> is false (desktop), and the deferred shaders are compiled — regardless of
     /// whether a <see cref="PostProcessVolume"/> is active.
     /// </summary>
+    static ShaderProgram? LitTerrain(GL g, ViewRenderResources res)
+        => res.Terrain == null ? null : ShadowSampling.SelectLit(g, res.Terrain, ShaderSources.Paths.TerrainVert, ShaderSources.Paths.TerrainFrag, res.TerrainVariant);
+
     public static bool UseDeferred(ViewRenderResources? res = null)
         => !PreferForward
            && ProjectRenderingSettings.UseDeferredRendering
@@ -347,16 +350,26 @@ public static class GameRenderPipeline
 
         if (!lightIsPoint && res.CascadedShadow != null)
         {
-            ExtractNearFar(in proj, out float nearP, out float farP);
-            int cascadeMask = res.CascadedShadow.NextStaggeredCascadeMask();
-            res.CascadedShadow.Update(sunShineDir, in view, in proj, nearP, farP, splitLambda, cascadeMask);
-            g.Enable(EnableCap.DepthTest);
-            g.DepthFunc(DepthFunction.Less);
-            SceneRenderer.RenderCascadedShadowPass(g, res.Depth, res.Cache, res.CascadedShadow, restoreFb, cascadeMask);
-            g.Viewport(0, 0, (uint)viewportW, (uint)viewportH);
-            activeCsm = res.CascadedShadow;
-            shadowFbo = res.CascadedShadow.Cascades[0].FBO;
-            shadowVP = res.CascadedShadow.LightVPs[0];
+            var csm = res.CascadedShadow;
+            bool moved = ShadowCasterMotion.AnyMoved() || (res.LocalShadows?.PrepareCasterScan() ?? false);
+            if (csm.CanReuse(sunShineDir, camPos, in view, ShadowCasterMotion.Version, moved, maxAgeFrames: 30))
+            {
+                csm.NoteReused();
+            }
+            else
+            {
+                ExtractNearFar(in proj, out float nearP, out float farP);
+                int cascadeMask = csm.NextStaggeredCascadeMask();
+                csm.Update(sunShineDir, in view, in proj, nearP, farP, splitLambda, cascadeMask);
+                g.Enable(EnableCap.DepthTest);
+                g.DepthFunc(DepthFunction.Less);
+                SceneRenderer.RenderCascadedShadowPass(g, res.Depth, res.Cache, csm, restoreFb, cascadeMask);
+                g.Viewport(0, 0, (uint)viewportW, (uint)viewportH);
+                csm.NoteRendered(sunShineDir, camPos, in view, ShadowCasterMotion.Version);
+            }
+            activeCsm = csm;
+            shadowFbo = csm.Cascades[0].FBO;
+            shadowVP = csm.LightVPs[0];
         }
         else if (res.Shadow != null)
         {
@@ -438,10 +451,10 @@ public static class GameRenderPipeline
             if (planet?.Config == null) continue;
             // Drawn into the G-buffer by RenderPlanetTerrainGBuffer; vegetation below stays forward.
             if (TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, planetGBufferAvailable)) continue;
-            var tp = planet.gameObject?.Transform?.Position;
-            var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+            var pc = planet.GetWorldCenter();
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
-            SceneRenderer.RenderPlanetTerrain(g, res.PlanetTerrain, res.Cache, view, proj, planet, atmo,
+            var planetLit = ShadowSampling.SelectLit(g, res.PlanetTerrain, ShaderSources.Paths.PlanetTerrainVert, ShaderSources.Paths.PlanetTerrainFrag);
+            SceneRenderer.RenderPlanetTerrain(g, planetLit, res.Cache, view, proj, planet, atmo,
                 lightDir, diffuseK, camPos, pc, shadowFbo, shadowVP, cascadedShadow: cascadedShadow);
         }
         FrameProfile.Enter(FrameProfile.Part.PlanetPlants);
@@ -485,8 +498,7 @@ public static class GameRenderPipeline
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
             if (planet?.Config == null || !TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, deferredAvailable: true)) continue;
-            var tp = planet.gameObject?.Transform?.Position;
-            var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+            var pc = planet.GetWorldCenter();
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
             SceneRenderer.RenderPlanetTerrain(g, shader, res.Cache, view, proj, planet, atmo,
                 lightDir, diffuseK, camPos, pc, shadowFbo, shadowVP, cascadedShadow: cascadedShadow);
@@ -535,28 +547,36 @@ public static class GameRenderPipeline
 
         FrameProfile.Enter(FrameProfile.Part.Atmosphere);
         if (PlanetTerrain.ActivePlanets.Count > 0) res.GpuTimers?.Begin(GpuPass.Atmosphere);
-        if (res.PlanetAtmosphere != null)
+        bool halfAtmo = PlanetSkyPass.TryRenderAtmosphere(g, res, sceneTarget, in view, in proj, camPos, light, fallbackSun, ambient);
+        if (!halfAtmo && res.PlanetAtmosphere != null)
         {
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
                 if (planet?.Config == null) continue;
-                var tp = planet.gameObject?.Transform?.Position;
-                var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetAtmosphere(g, res.PlanetAtmosphere, res.Cache, view, proj, planet, atmo, camPos, pc);
-                if (res.PlanetRings != null)
-                    SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache, view, proj, planet, atmo, camPos, pc);
+            }
+        }
+        if (res.PlanetRings != null)
+        {
+            foreach (var planet in PlanetTerrain.ActivePlanets)
+            {
+                if (planet?.Config == null) continue;
+                var pc = planet.GetWorldCenter();
+                var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
+                SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache, view, proj, planet, atmo, camPos, pc);
             }
         }
 
         FrameProfile.Enter(FrameProfile.Part.Clouds);
-        if (res.PlanetCloud != null)
+        bool halfClouds = PlanetSkyPass.TryRenderClouds(g, res, sceneTarget, in view, in proj, camPos, light, fallbackSun, ambient);
+        if (!halfClouds && res.PlanetCloud != null)
         {
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
                 if (planet?.Config == null) continue;
-                var tp = planet.gameObject?.Transform?.Position;
-                var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetClouds(g, res.PlanetCloud, res.Cache, view, proj, planet, atmo, camPos, pc, Time.time);
             }
@@ -569,8 +589,7 @@ public static class GameRenderPipeline
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
                 if (planet?.Config == null) continue;
-                var tp = planet.gameObject?.Transform?.Position;
-                var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetWater(g, res.PlanetWater, res.Cache, view, proj, planet, atmo,
                     lightDir, diffuseK, camPos, pc, planet.Config.SeaLevel);
@@ -745,7 +764,8 @@ public static class GameRenderPipeline
         float ssaoIntensity = postSettings != null ? postSettings.SSAOIntensity : 1f;
         Temporal.ClusteredLightSystem.Prepare(g, res, in view, in proj, camPos, W, H);
         // Probes are picked inside RenderDeferredLighting (best two, box-blended per pixel).
-        SceneRenderer.RenderDeferredLighting(g, res.DeferredLight, res.FsQuad, res.GBufferFbo, ssaoResult, shadowFbo,
+        var deferredLit = res.DeferredLight == null ? null : ShadowSampling.SelectLit(g, res.DeferredLight, ShaderSources.Paths.FullscreenVert, ShaderSources.Paths.DeferredLightingFrag);
+        SceneRenderer.RenderDeferredLighting(g, deferredLit ?? res.DeferredLight, res.FsQuad, res.GBufferFbo, ssaoResult, shadowFbo,
             view, proj, camPos, shadowVP, sunSD, ambient, 0.008f, ssaoIntensity, res.TiledLights, W, H,
             null, 0f, cascadedShadow, specOcclusionMode, res.Clusters);
         GPU.GlVertexArray.Unbind(g);
@@ -777,7 +797,7 @@ public static class GameRenderPipeline
             // glass blends against it. G-buffer wall depth already protects opaque meshes.
             SceneRenderer.RenderForwardOverlays(g, res.Standard, res.Cache, view, proj, camPos,
                 lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
-                shadowFbo, shadowVP, sunSD, terrainShader: res.Terrain, isES: res.IsES, lightColor: lightColor,
+                shadowFbo, shadowVP, sunSD, terrainShader: LitTerrain(g, res), isES: res.IsES, lightColor: lightColor,
                 cascadedShadow: cascadedShadow,
                 drawWorldBeforeTransparency: PlanetTerrain.ActivePlanets.Count == 0 ? null : () =>
                     RenderPlanetSurface(g, res, view, proj, camPos, lightDir, diffuseK, ambient,
@@ -860,7 +880,7 @@ public static class GameRenderPipeline
                 view, proj, lightDir, diffuseK, ambient,
                 lightIsPoint, lightPosW, lightRange,
                 shadowFbo, shadowVP, camPos, sunSD,
-                terrainShader: res.Terrain, isES: res.IsES, lightColor: lightColor,
+                terrainShader: LitTerrain(g, res), isES: res.IsES, lightColor: lightColor,
                 cascadedShadow: cascadedShadow,
                 drawWorldBeforeTransparency: PlanetTerrain.ActivePlanets.Count == 0 ? null : () =>
                     RenderPlanetSurface(g, res, view, proj, camPos, lightDir, diffuseK, ambient,

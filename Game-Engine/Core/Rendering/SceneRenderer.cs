@@ -120,9 +120,20 @@ namespace Game_Engine.Core
             public bool ForwardLights;
             /// <summary>G-buffer pass with the <c>MOTION_VECTORS</c> program: draws set previous-frame transforms.</summary>
             public bool MotionVectors;
+            /// <summary>Which Standard-style program family this pass draws with.</summary>
+            public StandardDrawPass DrawPass;
         }
 
         static int BoneUniformLimit(bool isES) => isES ? 48 : SkeletonLimits.MaxBones;
+
+        static float PlanetGroundQuality()
+            => ProjectQualitySettings.Current.Level switch
+            {
+                QualityLevel.Low => 0f,
+                QualityLevel.Medium => 1f,
+                QualityLevel.High => 2f,
+                _ => 3f,
+            };
 
         // ---------- Frustum culling ----------
         private struct Sphere { public SN.Vector3 Center; public float Radius; }
@@ -373,6 +384,8 @@ namespace Game_Engine.Core
             bool skipAllTerrain,
             bool isGBufferPass)
         {
+            StandardMaterialDraw.BeginPass();
+            s_passBoundProgram = null;
             int minBatch = Math.Max(2, AutoInstancingMinBatchSize);
             bool useInstancing = EnableAutoInstancing && opaqueItems.Count >= minBatch;
 
@@ -390,6 +403,8 @@ namespace Game_Engine.Core
                         if (gbufSurface != null)
                         {
                             DrawSurfaceToGBuffer(gl, gbufSurface, surfaceSchema!, cache, item, in renderCtx);
+                            StandardMaterialDraw.InvalidateBind();
+                            s_passBoundProgram = null;
                             shader.Use();
                             continue;
                         }
@@ -397,6 +412,7 @@ namespace Game_Engine.Core
 
                     DrawMeshItem(gl, shader, cache, item, in renderCtx);
                 }
+                renderCtx.StandardShader.Use();
                 return;
             }
 
@@ -420,6 +436,8 @@ namespace Game_Engine.Core
                         if (gbufSurface != null)
                         {
                             DrawSurfaceToGBuffer(gl, gbufSurface, surfaceSchema!, cache, item, in renderCtx);
+                            StandardMaterialDraw.InvalidateBind();
+                            s_passBoundProgram = null;
                             shader.Use();
                             continue;
                         }
@@ -489,6 +507,7 @@ namespace Game_Engine.Core
                 buckets.Clear();
                 keys.Clear();
             }
+            renderCtx.StandardShader.Use();
         }
 
         private static unsafe void DrawAutoInstancedBatch(
@@ -507,6 +526,11 @@ namespace Game_Engine.Core
                 key.Mesh.RequestTangents();
             var gpuMesh = cache.GetMesh(key.Mesh);
             if (gpuMesh.IndexCount <= 0) return;
+
+            shader = StandardMaterialDraw.SelectProgram(gl, shader, key.Mat, ctx.DrawPass, ctx.MotionVectors);
+            var loc = StandardDrawLocations.For(shader);
+            shader.Use();
+            EnsureStandardPassState(gl, shader, in ctx);
 
             int needFloats = count * 16;
             var scratch = s_autoInstMatrixScratch ??= new float[Math.Max(needFloats, 16 * 64)];
@@ -568,7 +592,7 @@ namespace Game_Engine.Core
                 }
                 else
                 {
-                    shader.SetInt("uFwdLightMode", 0);
+                    shader.SetInt(loc.FwdLightMode, 0);
                 }
             }
 
@@ -592,15 +616,6 @@ namespace Game_Engine.Core
             a *= key.ColorA / 255f;
             ToShaderColor(ref r, ref g2, ref b);
 
-            shader.SetInt("uInstanced", 2);
-            shader.SetInt("uHasBones", 0);
-            shader.SetVector4("uBaseColor", r, g2, b, a);
-            shader.SetFloat("uRoughness", roughness);
-            shader.SetFloat("uMetallic", metallic);
-            shader.SetFloat("uAlphaCutoff", alphaCutoff);
-            shader.SetInt("uTransparent", 0);
-            shader.SetInt("uDoubleSided", key.DoubleSided ? 1 : 0);
-
             if (key.DoubleSided)
                 gl.Disable(EnableCap.CullFace);
             else
@@ -610,106 +625,40 @@ namespace Game_Engine.Core
             }
 
             ctx.Globals.UpdateAmbientIfChanged(ctx.Ambient);
-            shader.SetInt("uIsVegetation", 0);
-            shader.SetFloat("uRain", 0f);
-            shader.SetFloat("uWetness", 0f);
-            shader.SetFloat("uSnow", 0f);
-            shader.SetFloat("uCloudiness", 0f);
-            shader.SetFloat("uSunIntensity", 1f);
+            var instObject = ObjectDraw.Pack(
+                SN.Matrix4x4.Identity, SN.Matrix4x4.Identity, SN.Matrix4x4.Identity,
+                instanced: 2, hasBones: 0, vegetation: 0, rain: 0f, windStrength: 0f,
+                wetness: 0f, snow: 0f, cloudiness: 0f, sunIntensity: 1f, prevWindTime: 0f);
+            ObjectDraw.Upload(gl, shader, loc, in instObject);
             if (!isGBufferPass)
                 SetPlanetPropFill(shader, ctx.CamPos);
 
-            const int opacityTexUnit = 11;
-            bool hasAlbedo = false, hasNormal = false, hasSpec = false, hasMetal = false;
-            bool hasRough = false, hasAO = false, hasEmissiveTex = false, hasOpacity = false;
-
-            if (mat?.Textures != null && mat.Textures.Count > 0)
+            StandardMaterialDraw.BindSamplerUnits(shader);
+            StandardMaterialDraw.TextureBindResult bound;
+            if (!StandardMaterialDraw.TrySkipTextureBind(mat, out bound))
             {
-                for (int i = 0; i < mat.Textures.Count; i++)
-                {
-                    var slot = mat.Textures[i];
-                    if (slot is RuntimeTexSlot rts && rts.Texture != null)
-                    {
-                        var usage = rts.Usage?.ToLowerInvariant() ?? "";
-                        if (!hasAlbedo && (usage.Contains("albedo") || usage == "" || usage.Contains("base") || usage.Contains("diff")))
-                        { cache.GetColorTexture(rts.Texture).Bind(TextureUnit.Texture0); hasAlbedo = true; }
-                        else if (!hasNormal && (usage.Contains("normal") || usage.Contains("bump")))
-                        { cache.GetTexture(rts.Texture).Bind(TextureUnit.Texture1); hasNormal = true; }
-                        else if (!hasSpec && usage.Contains("specular"))
-                        { cache.GetTexture(rts.Texture).Bind(TextureUnit.Texture2); hasSpec = true; }
-                        else if (!hasMetal && (usage.Contains("metallic") || usage.Contains("metalness")))
-                        { cache.GetTexture(rts.Texture).Bind(TextureUnit.Texture3); hasMetal = true; }
-                        else if (!hasRough && usage.Contains("rough"))
-                        { cache.GetTexture(rts.Texture).Bind(TextureUnit.Texture4); hasRough = true; }
-                        else if (!hasAO && (usage.Contains("occlusion") || usage.Contains("ao")))
-                        { cache.GetTexture(rts.Texture).Bind(TextureUnit.Texture5); hasAO = true; }
-                        else if (!hasEmissiveTex && (usage.Contains("emissive") || usage.Contains("emission")))
-                        { cache.GetColorTexture(rts.Texture).Bind(TextureUnit.Texture6); hasEmissiveTex = true; }
-                        else if (!hasOpacity && (usage.Contains("opacity") || usage.Contains("transparency") || usage == "mask"))
-                        { cache.GetTexture(rts.Texture).Bind(TextureUnit.Texture0 + opacityTexUnit); hasOpacity = true; }
-                    }
-                    else if (slot is MaterialTexture mtex && mtex.Texture != null)
-                    {
-                        switch (mtex.Usage)
-                        {
-                            case MaterialTexture.TexUsage.Albedo when !hasAlbedo:
-                                cache.GetTexture(mtex.Texture, mtex).Bind(TextureUnit.Texture0); hasAlbedo = true; break;
-                            case MaterialTexture.TexUsage.Normal when !hasNormal:
-                                cache.GetTexture(mtex.Texture, mtex).Bind(TextureUnit.Texture1); hasNormal = true; break;
-                            case MaterialTexture.TexUsage.Specular when !hasSpec:
-                                cache.GetTexture(mtex.Texture, mtex).Bind(TextureUnit.Texture2); hasSpec = true; break;
-                            case MaterialTexture.TexUsage.Metallic when !hasMetal:
-                                cache.GetTexture(mtex.Texture, mtex).Bind(TextureUnit.Texture3); hasMetal = true; break;
-                            case MaterialTexture.TexUsage.Roughness when !hasRough:
-                                cache.GetTexture(mtex.Texture, mtex).Bind(TextureUnit.Texture4); hasRough = true; break;
-                            case MaterialTexture.TexUsage.AmbientOcclusion when !hasAO:
-                                cache.GetTexture(mtex.Texture, mtex).Bind(TextureUnit.Texture5); hasAO = true; break;
-                            case MaterialTexture.TexUsage.Emissive when !hasEmissiveTex:
-                                cache.GetTexture(mtex.Texture, mtex).Bind(TextureUnit.Texture6); hasEmissiveTex = true; break;
-                            case MaterialTexture.TexUsage.Opacity when !hasOpacity:
-                                cache.GetTexture(mtex.Texture, mtex).Bind(TextureUnit.Texture0 + opacityTexUnit); hasOpacity = true; break;
-                        }
-                    }
-                }
+                bound = StandardMaterialDraw.BindTextures(mat, cache);
+                StandardMaterialDraw.RememberTextureBind(mat, in bound);
             }
 
-            if (!hasAlbedo)
-                cache.GetWhiteTexture().Bind(TextureUnit.Texture0);
-            if (!hasOpacity)
-                cache.GetWhiteTexture().Bind(TextureUnit.Texture0 + opacityTexUnit);
-
-            shader.SetTexture("uAlbedoTex", 0);
-            shader.SetInt("uHasAlbedoTex", hasAlbedo ? 1 : 0);
-            shader.SetTexture("uNormalMap", 1);
-            shader.SetInt("uHasNormalMap", hasNormal ? 1 : 0);
-            shader.SetFloat("uNormalStrength", mat?.NormalStrength ?? 1f);
-            shader.SetTexture("uSpecularTex", 2);
-            shader.SetInt("uHasSpecularTex", hasSpec ? 1 : 0);
-            shader.SetTexture("uMetallicTex", 3);
-            shader.SetInt("uHasMetallicTex", hasMetal ? 1 : 0);
-            shader.SetTexture("uRoughnessTex", 4);
-            shader.SetInt("uHasRoughnessTex", hasRough ? 1 : 0);
-            shader.SetTexture("uAOTex", 5);
-            shader.SetInt("uHasAOTex", hasAO ? 1 : 0);
-            shader.SetTexture("uEmissiveTex", 6);
-            shader.SetInt("uHasEmissiveTex", hasEmissiveTex ? 1 : 0);
-            shader.SetTexture("uOpacityTex", opacityTexUnit);
-            shader.SetInt("uHasOpacityTex", hasOpacity ? 1 : 0);
-            shader.SetFloat("uLumaClip", mat?.LumaClip ?? 0f);
-
-            if (mat != null && (mat.EmissiveIntensity > 0f || hasEmissiveTex))
+            float emR = 0f, emG = 0f, emB = 0f, emI = 0f;
+            if (mat != null && (mat.EmissiveIntensity > 0f || bound.HasEmissive))
             {
-                shader.SetVector3("uEmissiveColor", ProjectQualitySettings.ColorToShader(
-                    mat.EmissiveColor.R, mat.EmissiveColor.G, mat.EmissiveColor.B));
-                shader.SetFloat("uEmissiveIntensity", mat.EmissiveIntensity > 0f ? mat.EmissiveIntensity : 1f);
-            }
-            else
-            {
-                shader.SetVector3("uEmissiveColor", SN.Vector3.Zero);
-                shader.SetFloat("uEmissiveIntensity", 0f);
+                var em = ProjectQualitySettings.ColorToShader(
+                    mat.EmissiveColor.R, mat.EmissiveColor.G, mat.EmissiveColor.B);
+                emR = em.X; emG = em.Y; emB = em.Z;
+                emI = mat.EmissiveIntensity > 0f ? mat.EmissiveIntensity : 1f;
             }
 
-            if (!key.ReceiveShadows) shader.SetInt("uNoReceiveShadows", 1);
+            var matData = StandardMaterialDraw.Pack(
+                r, g2, b, a, roughness, metallic, alphaCutoff, mat?.LumaClip ?? 0f,
+                transparent: false, key.DoubleSided,
+                bound.HasAlbedo, bound.HasOpacity, bound.HasNormal, mat?.NormalStrength ?? 1f,
+                bound.HasSpec, bound.HasMetal, bound.HasRough, bound.HasAO, bound.HasEmissive,
+                !key.ReceiveShadows,
+                emR, emG, emB, emI);
+            StandardMaterialDraw.Upload(gl, shader, in matData);
+
             try
             {
                 gpuMesh.DrawInstancedMatrices(gpu.Vbo, count, 64);
@@ -717,8 +666,11 @@ namespace Game_Engine.Core
             }
             finally
             {
-                shader.SetInt("uInstanced", 0);
-                if (!key.ReceiveShadows) shader.SetInt("uNoReceiveShadows", 0);
+                var reset = ObjectDraw.Pack(
+                    SN.Matrix4x4.Identity, SN.Matrix4x4.Identity, SN.Matrix4x4.Identity,
+                    instanced: 0, hasBones: 0, vegetation: 0, rain: 0f, windStrength: 0f,
+                    wetness: 0f, snow: 0f, cloudiness: 0f, sunIntensity: 1f, prevWindTime: 0f);
+                ObjectDraw.Upload(gl, shader, loc, in reset);
             }
         }
 
@@ -942,6 +894,8 @@ namespace Game_Engine.Core
             bool weatherPrecip = pe.IsWeatherEmitter;
             if (weatherOnly && !weatherPrecip) return;
             if (skipWeather && weatherPrecip) return;
+            if (weatherPrecip && (UnderwaterQuery.AnyPlayerPlanetSubmerged() || UnderwaterQuery.GetState(camPos).HasValue))
+                return;
 
             var blend = pe.EffectiveBlendMode;
             int activeCount = pe.ActiveParticleCount;
@@ -1424,9 +1378,16 @@ namespace Game_Engine.Core
                 postShader.SetInt("uFogEnabled", 0);
                 postShader.SetInt("uUnderwaterEnabled", 1);
                 postShader.SetVector3("uUnderwaterTint", uw.Tint);
-                postShader.SetFloat("uUnderwaterFogDensity", uw.FogDensity);
-                postShader.SetFloat("uUnderwaterCausticStr", uw.CausticStrength);
-                postShader.SetFloat("uUnderwaterDistortion", uw.Distortion);
+                postShader.SetFloat("uUnderwaterFogDensity", MathF.Max(0f, uw.FogDensity));
+                postShader.SetFloat("uUnderwaterCausticStr", MathF.Max(0f, uw.CausticStrength));
+                postShader.SetFloat("uUnderwaterCausticScale", uw.CausticScale > 0.01f ? uw.CausticScale : 1.0f);
+                postShader.SetFloat("uUnderwaterCausticSpeed", uw.CausticSpeed >= 0f ? uw.CausticSpeed : 1.0f);
+                postShader.SetFloat("uUnderwaterDistortion", MathF.Max(0f, uw.Distortion));
+                postShader.SetFloat("uUnderwaterAbsorption", MathF.Max(0f, uw.Absorption));
+                postShader.SetFloat("uUnderwaterGodRays", MathF.Max(0f, uw.GodRays));
+                postShader.SetFloat("uUnderwaterParticles", MathF.Max(0f, uw.Particles));
+                postShader.SetFloat("uUnderwaterVignette", Math.Clamp(uw.Vignette, 0f, 1f));
+                postShader.SetFloat("uUnderwaterChromatic", Math.Clamp(uw.Chromatic, 0f, 1f));
                 postShader.SetFloat("uUnderwaterTime", underwaterTime);
                 postShader.SetFloat("uUnderwaterDepth", uw.Depth);
             }
@@ -1799,8 +1760,11 @@ namespace Game_Engine.Core
                     Globals = globals,
                     IsES = isES,
                     ForceStandardShader = true,
-                    MotionVectors = true
+                    MotionVectors = true,
+                    DrawPass = StandardDrawPass.ForwardVelocity
                 };
+                StandardMaterialDraw.BeginPass();
+                s_passBoundProgram = null;
                 if (items != null)
                 {
                     for (int i = 0; i < items.Count; i++)
@@ -1904,8 +1868,11 @@ namespace Game_Engine.Core
                 IsES = isES,
                 ForceStandardShader = true,
                 MotionVectors = true,
-                PlanetFoliagePass = true
+                PlanetFoliagePass = true,
+                DrawPass = StandardDrawPass.ForwardVelocity
             };
+            StandardMaterialDraw.BeginPass();
+            s_passBoundProgram = null;
 
             shader.Use();
             shader.SetInt("uInstanced", 0);
@@ -1929,7 +1896,7 @@ namespace Game_Engine.Core
                         var root = sys.RuntimeDrawRoot;
                         if (root == null || sys.TerrainGameObject == null)
                             continue;
-                        var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                        var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                         GatherDrawItems(root, planetWorld, view, proj, planes, vegOpaque, vegTransparent);
                     }
                 }
@@ -1952,7 +1919,7 @@ namespace Game_Engine.Core
                 if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
                     continue;
                 sys.EnsurePrebuiltWholePlanetTrees();
-                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                 PlanetGpuTrees.Render(
                     gl, shader, cache, sys, planetWorld, view, proj, camPos,
                     SN.Vector3.UnitY, 1f, 0.2f, false, SN.Vector3.Zero, 0f,
@@ -1972,7 +1939,7 @@ namespace Game_Engine.Core
                 var sys = systems[s];
                 if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
                     continue;
-                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                 PlanetGpuGrass.Render(gl, cache, sys, planetWorld, view, proj, camPos, SN.Vector3.UnitY, 0.2f, 1f,
                     velocityShader: shader, prevWindTime: prevWind);
             }
@@ -2005,7 +1972,7 @@ namespace Game_Engine.Core
                     }
                 }
 
-                var planetWorld = TransformUtil.WorldFromTransform(terrain.gameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(terrain.gameObject);
                 SN.Vector3 nearAnchorLocal = SN.Vector3.Zero;
                 float crossInner = 0f, crossOuter = 0f;
                 veg?.GetNearForestCrossfade(camPos, out nearAnchorLocal, out crossInner, out crossOuter);
@@ -2030,7 +1997,7 @@ namespace Game_Engine.Core
 
                 bool camInsideCrust = planet.TrySampleWorldDensity(camPos, out float camDensity) && camDensity <= 0f;
                 var waterObj = planet.WaterGO;
-                var parentWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+                var parentWorld = SceneGraphUtil.AccumulateWorld(planet.gameObject);
                 var world = waterObj != null
                     ? TransformUtil.WorldFromTransform(waterObj.Transform) * parentWorld
                     : parentWorld;
@@ -2043,7 +2010,9 @@ namespace Game_Engine.Core
                 float planetRadiusWorld = MathF.Max(1f, atmo.GroundRadius * radiusScale);
                 float camDist = (camPos - resolvedPlanetCenter).Length();
                 bool nearSurface = camDist < planetRadiusWorld + (planet.Config?.MaxSurfaceRelief() ?? 0f) + 80f;
-                float waveAmp = nearSurface ? 0.08f : 0.4f;
+                float waveScale = Math.Clamp(planet.WaterWaveScale, 0f, 3f);
+                float waveSpeed = Math.Clamp(planet.WaterWaveSpeed, 0f, 3f);
+                float waveAmp = (nearSurface ? 0.08f : 0.4f) * waveScale;
 
                 shader.SetVector3("uPlanetCenter", resolvedPlanetCenter);
                 shader.SetFloat("uTime", planet.WaterAnimTime);
@@ -2053,6 +2022,7 @@ namespace Game_Engine.Core
                 shader.SetFloat("uWaveSteep1", nearSurface ? 0.08f : 0.25f);
                 shader.SetFloat("uWaveAmp2", waveAmp * 0.45f);
                 shader.SetFloat("uWaveFreq2", 1.2f);
+                shader.SetFloat("uWaterWaveSpeed", waveSpeed);
 
                 gl.Disable(EnableCap.CullFace);
                 var leaves = planet.ChunkManager?.GetRenderableLeaves();
@@ -2150,8 +2120,7 @@ namespace Game_Engine.Core
                     || planet.gameObject == null || !planet.IsActiveAndEnabled)
                     continue;
 
-                var tp = planet.gameObject.Transform?.Position;
-                var planetCenter = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var planetCenter = planet.GetWorldCenter();
                 float cloudTopHeight = Math.Max(atmo.CloudBaseHeight + 1.0f, atmo.CloudTopHeight);
                 float camDist = (camPos - planetCenter).Length();
                 bool cameraInsideShell = XboxRenderingRuntime.CameraInsidePlanetSkyShell(
@@ -2193,10 +2162,9 @@ namespace Game_Engine.Core
                 var shellMf = planet.WaterGO?.Behaviors.OfType<MeshFilter>().FirstOrDefault();
                 if (shellMf?.Mesh == null || planet.WaterGO == null) continue;
 
-                var parentWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+                var parentWorld = SceneGraphUtil.AccumulateWorld(planet.gameObject);
                 var world = TransformUtil.WorldFromTransform(planet.WaterGO.Transform) * parentWorld;
-                var tp = planet.gameObject.Transform?.Position;
-                var planetCenter = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var planetCenter = planet.GetWorldCenter();
 
                 shader.Use();
                 shader.SetMatrix4("uModel", world);
@@ -2240,6 +2208,8 @@ namespace Game_Engine.Core
         {
             if (items.Count == 0) return;
 
+            StandardMaterialDraw.BeginPass();
+            s_passBoundProgram = null;
             // The camera looks along -Z, so farther geometry has a smaller view-space Z.
             items.Sort((a, b) => a.SortZ.CompareTo(b.SortZ));
             gl.Enable(EnableCap.DepthTest);
@@ -2265,6 +2235,7 @@ namespace Game_Engine.Core
 
                 foreach (var item in items)
                     DrawMeshItem(gl, shader, ctx.Cache, item, in ctx);
+                ctx.StandardShader.Use();
             }
             finally
             {
@@ -2349,7 +2320,7 @@ namespace Game_Engine.Core
                         var root = sys.RuntimeDrawRoot;
                         if (root == null || sys.TerrainGameObject == null)
                             continue;
-                        var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                        var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                         RenderShadowNode(gl, depthShader, cache, root, planetWorld, lightVP, planes);
                     }
                 }
@@ -2395,7 +2366,7 @@ namespace Game_Engine.Core
                 if (leaves == null || leaves.Count == 0)
                     continue;
 
-                var planetWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(planet.gameObject);
 
                 for (int i = 0; i < leaves.Count; i++)
                 {
@@ -2870,8 +2841,7 @@ namespace Game_Engine.Core
                         foreach (var planet in PlanetTerrain.ActivePlanets)
                         {
                             if (planet?.Config == null) continue;
-                            var tp = planet.gameObject?.Transform?.Position;
-                            var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                            var pc = planet.GetWorldCenter();
                             var atmo = ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                             RenderPlanetTerrain(gl, res.PlanetTerrain, res.Cache, faceView, faceProj, planet, atmo,
                                 lightDir, diffuseK, probePos, pc, shadowFBO, shadowVP);
@@ -3098,6 +3068,33 @@ namespace Game_Engine.Core
             return false;
         }
 
+        [ThreadStatic] static ShaderProgram? s_passBoundProgram;
+
+        static void EnsureStandardPassState(GL gl, ShaderProgram shader, in RenderContext ctx)
+        {
+            if (ReferenceEquals(s_passBoundProgram, shader)) return;
+            s_passBoundProgram = shader;
+            var loc = StandardDrawLocations.For(shader);
+            if (ctx.DrawPass == StandardDrawPass.GBuffer || ctx.DrawPass == StandardDrawPass.ForwardVelocity)
+                return;
+
+            shader.SetInt(loc.HdrOutput, HdrOutputActive ? 1 : 0);
+            shader.SetInt(loc.DebugViewMode, (int)DebugViewMode);
+            if (ctx.CascadedShadow != null || ctx.ShadowFBO?.DepthTexture != null)
+            {
+                shader.SetFloat(loc.ShadowBias, 0.008f);
+                shader.SetVector3(loc.SunDir, ctx.SunShineDir);
+                BindShadowMapsToShader(shader, ctx.ShadowFBO, ctx.CascadedShadow, 7);
+            }
+            BindEnvMapToShader(gl, shader, ctx.CamPos, 12, secondUnit: 14);
+            if (ctx.ForwardLights)
+            {
+                LocalShadowAtlas.BindActive(gl, shader, 13);
+                if (ClusteredLightSystem.Active is { Ready: true } clusters)
+                    clusters.Bind(shader, ForwardClusterUnit);
+            }
+        }
+
         private static void DrawMeshItem(
             GL gl,
             ShaderProgram shader,
@@ -3128,6 +3125,8 @@ namespace Game_Engine.Core
                     if (customShader != null)
                     {
                         DrawWithCustomShader(gl, customShader, schema, cache, item, gpuMesh, in ctx);
+                        StandardMaterialDraw.InvalidateBind();
+                        s_passBoundProgram = null;
                         // Restore the standard shader for subsequent draws.
                         // FrameGlobals & LightingGlobals live in UBOs so point lights, camera, and
                         // shadow state remain intact without clobbering them!
@@ -3142,17 +3141,21 @@ namespace Game_Engine.Core
                 }
             }
 
-            // ── Standard shader path (unchanged) ──
+            // ── Standard shader path ──
+            shader = StandardMaterialDraw.SelectProgram(gl, shader, mat, ctx.DrawPass, ctx.MotionVectors);
+            shader.Use();
+            var loc = StandardDrawLocations.For(shader);
 
-            // Model matrix
-            shader.SetMatrix4("uModel", item.World);
+            SN.Matrix4x4 prevModel = item.World;
             if (ctx.MotionVectors)
             {
                 bool skinnedMv = item.Skinned != null && item.Skinned.HasValidBoneMatrices;
                 var curBones = skinnedMv
                     ? item.Skinned!.BoneMatrices!.AsSpan(0, Math.Min(item.Skinned.BoneMatrices!.Length, BoneUniformLimit(ctx.IsES)))
                     : default;
-                MotionVectorStore.BindPrevious(ctx.Globals, shader, (object?)item.Skinned ?? item.MR, in item.World, curBones);
+                object mvKey = (object?)item.Skinned ?? item.MR;
+                prevModel = MotionVectorStore.PreviousModelOrCurrent(mvKey, in item.World);
+                MotionVectorStore.BindPrevious(ctx.Globals, shader, mvKey, in item.World, curBones);
             }
 
             if (ctx.ForwardLights)
@@ -3162,13 +3165,12 @@ namespace Game_Engine.Core
             }
             else
             {
-                shader.SetInt("uFwdLightMode", 0);
+                shader.SetInt(loc.FwdLightMode, 0);
             }
 
             // Normal matrix = transpose(inverse(model))
             SN.Matrix4x4.Invert(item.World, out var invWorld);
             var normalMatrix = SN.Matrix4x4.Transpose(invWorld);
-            shader.SetMatrix4("uNormalMatrix", normalMatrix);
 
             // Material properties
             float r = 1f, g2 = 1f, b = 1f, a = 1f;
@@ -3214,12 +3216,6 @@ namespace Game_Engine.Core
                 alphaCutoff = 0.01f;
 
             ToShaderColor(ref r, ref g2, ref b);
-            shader.SetVector4("uBaseColor", r, g2, b, a);
-            shader.SetFloat("uRoughness", roughness);
-            shader.SetFloat("uMetallic", metallic);
-            shader.SetFloat("uAlphaCutoff", alphaCutoff);
-            shader.SetInt("uTransparent", transparent ? 1 : 0);
-            shader.SetInt("uDoubleSided", doubleSided ? 1 : 0);
 
             // Emissive
             float emR = 0f, emG = 0f, emB = 0f, emIntensity = 0f;
@@ -3231,8 +3227,6 @@ namespace Game_Engine.Core
                 emIntensity = mat.EmissiveIntensity;
                 ToShaderColor(ref emR, ref emG, ref emB);
             }
-            shader.SetVector3("uEmissiveColor", new SN.Vector3(emR, emG, emB));
-            shader.SetFloat("uEmissiveIntensity", emIntensity);
 
             // Cull face
             if (doubleSided)
@@ -3246,10 +3240,12 @@ namespace Game_Engine.Core
             // Wind / vegetation uniforms
             bool foliage = ctx.PlanetFoliagePass
                 || (item.Tree != null && item.Tree.IsVegetation);
+            int vegetation = 0;
+            float rain = 0f, wetness = 0f, snow = 0f, cloudiness = 0f, windStrength = 0f, sunIntensityDraw = 1f, prevWindTime = 0f;
             if (foliage)
             {
                 PlanetVegetationSystem.TryGetActiveFoliageEnvironment(
-                    out float wetness, out float snow, out float rain, out float cloudiness,
+                    out wetness, out snow, out rain, out cloudiness,
                     out float windMul, out float sunIntensity, out float atmoAmbient);
                 float sway = item.Tree != null ? item.Tree.WindSway : 0.35f;
                 float speed = item.Tree != null ? item.Tree.WindSpeed : 0.55f;
@@ -3265,312 +3261,66 @@ namespace Game_Engine.Core
                 float foliageAmbient = Math.Clamp(atmoAmbient, 0.02f, 0.85f);
                 ctx.Globals.UpdateWindAndAmbient(windDir, windTime, foliageAmbient);
                 if (ctx.MotionVectors)
-                    shader.SetFloat("uPrevWindTime",
-                        (MotionVectorStore.Active?.PreviousWindTime ?? WindSystem.Time) * Math.Clamp(speed, 0.25f, 1.05f) * 0.45f);
+                    prevWindTime = (MotionVectorStore.Active?.PreviousWindTime ?? WindSystem.Time) * Math.Clamp(speed, 0.25f, 1.05f) * 0.45f;
 
-                shader.SetInt("uIsVegetation", 1);
-                shader.SetFloat("uWindStrength", Math.Clamp(wind * 4.2f, 0.04f, 0.38f));
-                shader.SetFloat("uRain", rain);
-                shader.SetFloat("uWetness", wetness);
-                shader.SetFloat("uSnow", snow);
-                shader.SetFloat("uCloudiness", cloudiness);
+                vegetation = 1;
+                windStrength = Math.Clamp(wind * 4.2f, 0.04f, 0.38f);
                 // Match planet day/night — no bright floors, don't pick Max(ctx, atmo).
-                shader.SetFloat("uSunIntensity", Math.Clamp(sunIntensity, 0.02f, 2f));
+                sunIntensityDraw = Math.Clamp(sunIntensity, 0.02f, 2f);
             }
             else
             {
                 ctx.Globals.UpdateAmbientIfChanged(ctx.Ambient);
-                shader.SetInt("uIsVegetation", 0);
-                shader.SetFloat("uRain", 0f);
-                shader.SetFloat("uWetness", 0f);
-                shader.SetFloat("uSnow", 0f);
-                shader.SetFloat("uCloudiness", 0f);
-                shader.SetFloat("uSunIntensity", 1f);
                 SetPlanetPropFill(shader, ctx.CamPos);
             }
             // Bone skinning matrices (zero-allocation BoneGlobals UBO upload)
+            int hasBones = 0;
             if (item.Skinned != null && item.Skinned.HasValidBoneMatrices)
             {
-                shader.SetInt("uHasBones", 1);
+                hasBones = 1;
                 var bones = item.Skinned.BoneMatrices!;
                 int count = System.Math.Min(bones.Length, BoneUniformLimit(ctx.IsES));
                 ctx.Globals.UpdateBones(bones.AsSpan(0, count));
             }
-            else
+
+            var objectData = ObjectDraw.Pack(
+                in item.World, in normalMatrix, in prevModel,
+                instanced: 0, hasBones, vegetation, rain, windStrength,
+                wetness, snow, cloudiness, sunIntensityDraw, prevWindTime);
+            ObjectDraw.Upload(gl, shader, loc, in objectData);
+
+            EnsureStandardPassState(gl, shader, in ctx);
+            StandardMaterialDraw.BindSamplerUnits(shader);
+            StandardMaterialDraw.TextureBindResult bound;
+            if (!StandardMaterialDraw.TrySkipTextureBind(mat, out bound))
             {
-                shader.SetInt("uHasBones", 0);
+                bound = StandardMaterialDraw.BindTextures(mat, cache);
+                StandardMaterialDraw.RememberTextureBind(mat, in bound);
             }
 
-            // Albedo texture
-            bool hasAlbedo = false;
-            if (mat?.Textures != null && mat.Textures.Count > 0)
+            if (mat != null && (mat.EmissiveIntensity > 0f || bound.HasEmissive))
             {
-                // Find first albedo texture — handles both RuntimeTexSlot and MaterialTexture
-                for (int i = 0; i < mat.Textures.Count; i++)
-                {
-                    Texture2D? tex = null;
-                    var slot = mat.Textures[i];
-
-                    if (slot is RuntimeTexSlot rts)
-                    {
-                        var usage = rts.Usage?.ToLowerInvariant() ?? "";
-                        if (usage.Contains("albedo") || usage == "" || usage.Contains("base") || usage.Contains("diff"))
-                            tex = rts.Texture;
-                    }
-                    else if (slot is MaterialTexture mtex)
-                    {
-                        if (mtex.Usage == MaterialTexture.TexUsage.Albedo)
-                            tex = mtex.Texture;
-                    }
-
-                    if (tex != null)
-                    {
-                        var gpuTex = slot is MaterialTexture ma ? cache.GetTexture(tex, ma) : cache.GetColorTexture(tex);
-                        gpuTex.Bind(TextureUnit.Texture0);
-                        hasAlbedo = true;
-                        break;
-                    }
-                }
-            }
-
-            if (!hasAlbedo)
-            {
-                cache.GetWhiteTexture().Bind(TextureUnit.Texture0);
-            }
-            shader.SetTexture("uAlbedoTex", 0);
-            shader.SetInt("uHasAlbedoTex", hasAlbedo ? 1 : 0);
-
-            // Normal map texture
-            bool hasNormal = false;
-            if (mat?.Textures != null)
-            {
-                for (int i = 0; i < mat.Textures.Count; i++)
-                {
-                    Texture2D? nTex = null;
-                    var slot = mat.Textures[i];
-
-                    if (slot is RuntimeTexSlot rts)
-                    {
-                        var usage = rts.Usage?.ToLowerInvariant() ?? "";
-                        if (usage.Contains("normal") || usage.Contains("bump"))
-                            nTex = rts.Texture;
-                    }
-                    else if (slot is MaterialTexture mtex)
-                    {
-                        if (mtex.Usage == MaterialTexture.TexUsage.Normal)
-                            nTex = mtex.Texture;
-                    }
-
-                    if (nTex != null)
-                    {
-                        var gpuN = slot is MaterialTexture mn ? cache.GetTexture(nTex, mn) : cache.GetTexture(nTex);
-                        gpuN.Bind(TextureUnit.Texture1);
-                        hasNormal = true;
-                        break;
-                    }
-                }
-            }
-            shader.SetTexture("uNormalMap", 1);
-            shader.SetInt("uHasNormalMap", hasNormal ? 1 : 0);
-            shader.SetFloat("uNormalStrength", mat?.NormalStrength ?? 1f);
-
-            // Specular texture → Texture2
-            bool hasSpec = false;
-            if (mat?.Textures != null)
-            {
-                for (int i = 0; i < mat.Textures.Count; i++)
-                {
-                    Texture2D? sTex = null;
-                    var slot = mat.Textures[i];
-                    if (slot is RuntimeTexSlot rts)
-                    {
-                        var usage = rts.Usage?.ToLowerInvariant() ?? "";
-                        if (usage.Contains("specular")) sTex = rts.Texture;
-                    }
-                    else if (slot is MaterialTexture mtex)
-                    {
-                        if (mtex.Usage == MaterialTexture.TexUsage.Specular) sTex = mtex.Texture;
-                    }
-                    if (sTex != null)
-                    {
-                        (slot is MaterialTexture ms ? cache.GetTexture(sTex, ms) : cache.GetTexture(sTex)).Bind(TextureUnit.Texture2);
-                        hasSpec = true;
-                        break;
-                    }
-                }
-            }
-            shader.SetTexture("uSpecularTex", 2);
-            shader.SetInt("uHasSpecularTex", hasSpec ? 1 : 0);
-
-            // Metallic texture → Texture3
-            bool hasMetal = false;
-            if (mat?.Textures != null)
-            {
-                for (int i = 0; i < mat.Textures.Count; i++)
-                {
-                    Texture2D? mTex = null;
-                    var slot = mat.Textures[i];
-                    if (slot is RuntimeTexSlot rts)
-                    {
-                        var usage = rts.Usage?.ToLowerInvariant() ?? "";
-                        if (usage.Contains("metallic") || usage.Contains("metalness")) mTex = rts.Texture;
-                    }
-                    else if (slot is MaterialTexture mtex)
-                    {
-                        if (mtex.Usage == MaterialTexture.TexUsage.Metallic) mTex = mtex.Texture;
-                    }
-                    if (mTex != null)
-                    {
-                        (slot is MaterialTexture mm ? cache.GetTexture(mTex, mm) : cache.GetTexture(mTex)).Bind(TextureUnit.Texture3);
-                        hasMetal = true;
-                        break;
-                    }
-                }
-            }
-            shader.SetTexture("uMetallicTex", 3);
-            shader.SetInt("uHasMetallicTex", hasMetal ? 1 : 0);
-
-            // Roughness texture → Texture4
-            bool hasRough = false;
-            if (mat?.Textures != null)
-            {
-                for (int i = 0; i < mat.Textures.Count; i++)
-                {
-                    Texture2D? rTex = null;
-                    var slot = mat.Textures[i];
-                    if (slot is RuntimeTexSlot rts)
-                    {
-                        var usage = rts.Usage?.ToLowerInvariant() ?? "";
-                        if (usage.Contains("rough")) rTex = rts.Texture;
-                    }
-                    else if (slot is MaterialTexture mtex)
-                    {
-                        if (mtex.Usage == MaterialTexture.TexUsage.Roughness) rTex = mtex.Texture;
-                    }
-                    if (rTex != null)
-                    {
-                        (slot is MaterialTexture mr ? cache.GetTexture(rTex, mr) : cache.GetTexture(rTex)).Bind(TextureUnit.Texture4);
-                        hasRough = true;
-                        break;
-                    }
-                }
-            }
-            shader.SetTexture("uRoughnessTex", 4);
-            shader.SetInt("uHasRoughnessTex", hasRough ? 1 : 0);
-
-            // Ambient occlusion texture → Texture5
-            bool hasAO = false;
-            if (mat?.Textures != null)
-            {
-                for (int i = 0; i < mat.Textures.Count; i++)
-                {
-                    Texture2D? aoTex = null;
-                    var slot = mat.Textures[i];
-                    if (slot is RuntimeTexSlot rts)
-                    {
-                        var usage = rts.Usage?.ToLowerInvariant() ?? "";
-                        if (usage.Contains("occlusion") || usage.Contains("ao")) aoTex = rts.Texture;
-                    }
-                    else if (slot is MaterialTexture mtex)
-                    {
-                        if (mtex.Usage == MaterialTexture.TexUsage.AmbientOcclusion) aoTex = mtex.Texture;
-                    }
-                    if (aoTex != null)
-                    {
-                        (slot is MaterialTexture mao ? cache.GetTexture(aoTex, mao) : cache.GetTexture(aoTex)).Bind(TextureUnit.Texture5);
-                        hasAO = true;
-                        break;
-                    }
-                }
-            }
-            shader.SetTexture("uAOTex", 5);
-            shader.SetInt("uHasAOTex", hasAO ? 1 : 0);
-
-            // Emissive texture → Texture6
-            bool hasEmissiveTex = false;
-            if (mat?.Textures != null)
-            {
-                for (int i = 0; i < mat.Textures.Count; i++)
-                {
-                    Texture2D? eTex = null;
-                    var slot = mat.Textures[i];
-                    if (slot is RuntimeTexSlot rts)
-                    {
-                        var usage = rts.Usage?.ToLowerInvariant() ?? "";
-                        if (usage.Contains("emissive") || usage.Contains("emission")) eTex = rts.Texture;
-                    }
-                    else if (slot is MaterialTexture mtex)
-                    {
-                        if (mtex.Usage == MaterialTexture.TexUsage.Emissive) eTex = mtex.Texture;
-                    }
-                    if (eTex != null)
-                    {
-                        (slot is MaterialTexture me ? cache.GetTexture(eTex, me) : cache.GetColorTexture(eTex)).Bind(TextureUnit.Texture6);
-                        hasEmissiveTex = true;
-                        break;
-                    }
-                }
-            }
-            shader.SetTexture("uEmissiveTex", 6);
-            shader.SetInt("uHasEmissiveTex", hasEmissiveTex ? 1 : 0);
-
-            // Opacity mask → unit 11 (material uses 0–6; cascaded shadows use 7–10)
-            const int opacityTexUnit = 11;
-            bool hasOpacity = false;
-            if (mat?.Textures != null)
-            {
-                for (int i = 0; i < mat.Textures.Count; i++)
-                {
-                    Texture2D? oTex = null;
-                    var slot = mat.Textures[i];
-                    if (slot is RuntimeTexSlot rts)
-                    {
-                        var usage = rts.Usage?.ToLowerInvariant() ?? "";
-                        if (usage.Contains("opacity") || usage.Contains("transparency") || usage == "mask")
-                            oTex = rts.Texture;
-                    }
-                    else if (slot is MaterialTexture mtex)
-                    {
-                        if (mtex.Usage == MaterialTexture.TexUsage.Opacity)
-                            oTex = mtex.Texture;
-                    }
-                    if (oTex != null)
-                    {
-                        (slot is MaterialTexture mo ? cache.GetTexture(oTex, mo) : cache.GetTexture(oTex))
-                            .Bind(TextureUnit.Texture0 + opacityTexUnit);
-                        hasOpacity = true;
-                        break;
-                    }
-                }
-            }
-            shader.SetTexture("uOpacityTex", opacityTexUnit);
-            shader.SetInt("uHasOpacityTex", hasOpacity ? 1 : 0);
-            shader.SetFloat("uLumaClip", mat?.LumaClip ?? 0f);
-
-            // Emissive (update the values set earlier if we now have an emissive texture)
-            if (mat != null && (mat.EmissiveIntensity > 0f || hasEmissiveTex))
-            {
-                shader.SetVector3("uEmissiveColor", ProjectQualitySettings.ColorToShader(
-                    mat.EmissiveColor.R, mat.EmissiveColor.G, mat.EmissiveColor.B));
-                // Ensure at least 1.0 intensity when an emissive texture is present
-                float emI = mat.EmissiveIntensity;
-                if (hasEmissiveTex && emI < 1f) emI = 1f;
-                shader.SetFloat("uEmissiveIntensity", emI);
+                var em = ProjectQualitySettings.ColorToShader(
+                    mat.EmissiveColor.R, mat.EmissiveColor.G, mat.EmissiveColor.B);
+                emR = em.X; emG = em.Y; emB = em.Z;
+                emIntensity = mat.EmissiveIntensity;
+                if (bound.HasEmissive && emIntensity < 1f) emIntensity = 1f;
             }
             else
             {
-                shader.SetVector3("uEmissiveColor", SN.Vector3.Zero);
-                shader.SetFloat("uEmissiveIntensity", 0f);
+                emR = emG = emB = emIntensity = 0f;
             }
 
-            // Other Standard-shader paths never set uNoReceiveShadows, so restore the default after a non-receiver.
-            bool noReceiveShadows = !item.MR.ReceiveShadows;
-            if (noReceiveShadows) shader.SetInt("uNoReceiveShadows", 1);
+            var matData = StandardMaterialDraw.Pack(
+                r, g2, b, a, roughness, metallic, alphaCutoff, mat?.LumaClip ?? 0f,
+                transparent, doubleSided,
+                bound.HasAlbedo, bound.HasOpacity, bound.HasNormal, mat?.NormalStrength ?? 1f,
+                bound.HasSpec, bound.HasMetal, bound.HasRough, bound.HasAO, bound.HasEmissive,
+                !item.MR.ReceiveShadows,
+                emR, emG, emB, emIntensity);
+            StandardMaterialDraw.Upload(gl, shader, in matData);
 
-            // Draw
             gpuMesh.Draw();
-
-            if (noReceiveShadows) shader.SetInt("uNoReceiveShadows", 0);
         }
 
         // ────────── CUSTOM SHADER DRAW ──────────
@@ -4207,7 +3957,8 @@ namespace Game_Engine.Core
                 Globals = globals,
                 IsES = isES,
                 ForceStandardShader = true,
-                MotionVectors = motionVectors
+                MotionVectors = motionVectors,
+                DrawPass = StandardDrawPass.GBuffer
             };
 
             bool desktopWireframe = DebugViewMode == RenderDebugMode.Wireframe && !isES;
@@ -5429,8 +5180,7 @@ namespace Game_Engine.Core
                 if (atmo == null || !atmo.Enabled)
                     continue;
 
-                var p = planet.gameObject.Transform.Position;
-                var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+                var center = planet.GetWorldCenter();
                 float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.Radius;
                 float worldR = planet.Config.EffectiveWorldRadius;
                 float atmoR = Math.Max(groundR, worldR) + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
@@ -5483,8 +5233,7 @@ namespace Game_Engine.Core
                 if (atmo == null || !atmo.Enabled)
                     continue;
 
-                var p = planet.gameObject.Transform.Position;
-                var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+                var center = planet.GetWorldCenter();
                 float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.EffectiveWorldRadius;
                 float atmoR = groundR + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
                 if ((camPosWorld - center).LengthSquared() > atmoR * atmoR)
@@ -5693,7 +5442,7 @@ namespace Game_Engine.Core
                     if (root == null || sys.TerrainGameObject == null)
                         continue;
 
-                    var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                    var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                     GatherDrawItems(root, planetWorld, view, proj, planes, vegOpaque, vegTransparent);
                 }
             }
@@ -5720,6 +5469,8 @@ namespace Game_Engine.Core
                 windTime: WindSystem.Time);
             BindNearestPointLights(renderCtx.Globals, camPos, lightIsPoint ? lightPosW : null);
 
+            StandardMaterialDraw.BeginPass();
+            s_passBoundProgram = null;
             standardShader.Use();
             standardShader.SetInt("uHdrOutput", HdrOutputActive ? 1 : 0);
             standardShader.SetInt("uDebugViewMode", (int)DebugViewMode);
@@ -5822,7 +5573,7 @@ namespace Game_Engine.Core
                     }
                 }
 
-                var planetWorld = TransformUtil.WorldFromTransform(terrain.gameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(terrain.gameObject);
                 SN.Vector3 nearAnchorLocal = SN.Vector3.Zero;
                 float crossInner = 0f, crossOuter = 0f;
                 veg?.GetNearForestCrossfade(camPos, out nearAnchorLocal, out crossInner, out crossOuter);
@@ -5860,7 +5611,7 @@ namespace Game_Engine.Core
                 if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
                     continue;
                 sys.EnsurePrebuiltWholePlanetTrees();
-                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                 PlanetGpuTrees.Render(
                     gl, standardShader, cache, sys, planetWorld, view, proj, camPos,
                     lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
@@ -5886,7 +5637,7 @@ namespace Game_Engine.Core
                 var sys = systems[s];
                 if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
                     continue;
-                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                 PlanetGpuGrass.Render(gl, cache, sys, planetWorld, view, proj, camPos, lightDir, ambient, diffuseK, lightColor);
             }
         }
@@ -5936,6 +5687,7 @@ namespace Game_Engine.Core
             if (radiusWorld < 2f)
                 radiusWorld = MathF.Max(1f, atmo.GroundRadius);
             planetShader.SetFloat("uPlanetRadius", radiusWorld);
+            planetShader.SetFloat("uPlanetGroundQuality", PlanetGroundQuality());
             ResolveWeatherOverlays(planet, out float wetness, out float snowCoverage, out float weatherOn, out float cloudiness);
             planetShader.SetFloat("uWetness", wetness);
             planetShader.SetFloat("uSnowCoverage", snowCoverage);
@@ -5970,7 +5722,7 @@ namespace Game_Engine.Core
             BindPlanetSplatAtlases(planetShader, cache, planet);
 
             var go = planet.gameObject;
-            var parentWorld = TransformUtil.WorldFromTransform(go.Transform);
+            var parentWorld = SceneGraphUtil.AccumulateWorld(go);
             var renderableLeaves = planet.ChunkManager?.GetRenderableLeaves();
             if (renderableLeaves == null)
             {
@@ -6619,7 +6371,7 @@ namespace Game_Engine.Core
             bool camInsideCrust = planet.TrySampleWorldDensity(camPos, out float camDensity) && camDensity <= 0f;
 
             var waterObj = planet.WaterGO;
-            var parentWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+            var parentWorld = SceneGraphUtil.AccumulateWorld(planet.gameObject);
             var world = waterObj != null
                 ? TransformUtil.WorldFromTransform(waterObj.Transform) * parentWorld
                 : parentWorld;
@@ -6648,7 +6400,9 @@ namespace Game_Engine.Core
             waterShader.SetVector3("uPlanetCenter", resolvedPlanetCenter);
             float camDist = (camPos - resolvedPlanetCenter).Length();
             bool nearSurface = camDist < planetRadiusWorld + (planet.Config?.MaxSurfaceRelief() ?? 0f) + 80f;
-            float waveAmp = nearSurface ? 0.08f : 0.4f;
+            float waveScale = Math.Clamp(planet.WaterWaveScale, 0f, 3f);
+            float waveSpeed = Math.Clamp(planet.WaterWaveSpeed, 0f, 3f);
+            float waveAmp = (nearSurface ? 0.08f : 0.4f) * waveScale;
 
             waterShader.SetFloat("uTime", planet.WaterAnimTime);
             waterShader.SetFloat("uWaveAmp1", waveAmp);
@@ -6656,6 +6410,11 @@ namespace Game_Engine.Core
             waterShader.SetFloat("uWaveSteep1", nearSurface ? 0.08f : 0.25f);
             waterShader.SetFloat("uWaveAmp2", waveAmp * 0.45f);
             waterShader.SetFloat("uWaveFreq2", 1.2f);
+            waterShader.SetFloat("uWaterWaveSpeed", waveSpeed);
+            waterShader.SetFloat("uWaterRippleStrength", Math.Clamp(planet.WaterRippleStrength, 0f, 2f));
+            waterShader.SetFloat("uWaterRippleScale", Math.Clamp(planet.WaterRippleScale, 0.25f, 4f));
+            waterShader.SetFloat("uWaterRoughness", Math.Clamp(planet.WaterRoughness, 0.02f, 0.8f));
+            waterShader.SetFloat("uWaterScatterStrength", Math.Clamp(planet.WaterScatterStrength, 0f, 2f));
 
             var oceanBiome = planet.OceanBiome;
             waterShader.SetVector4("uShallowColor",
@@ -6723,9 +6482,9 @@ namespace Game_Engine.Core
             }
             waterShader.SetInt("uBiomeColorCount", biomeColorCount);
 
-            waterShader.SetFloat("uFresnelPower", 4.0f);
-            waterShader.SetFloat("uReflectivity", 0.65f);
-            waterShader.SetFloat("uTransparency", 0.75f);
+            waterShader.SetFloat("uFresnelPower", Math.Clamp(planet.WaterFresnelPower, 1f, 8f));
+            waterShader.SetFloat("uReflectivity", Math.Clamp(planet.WaterReflectivity, 0f, 1.5f));
+            waterShader.SetFloat("uTransparency", Math.Clamp(planet.WaterTransparency, 0.15f, 1f));
 
             waterShader.SetVector3("uSkyColor", atmo.SkyTint);
             waterShader.SetInt("uAtmoEnabled", atmo.Enabled ? 1 : 0);
@@ -6744,10 +6503,11 @@ namespace Game_Engine.Core
 
             waterShader.SetInt("uHasWaterNormalMap", 0);
             waterShader.SetInt("uHasWaterTexture", 0);
-            waterShader.SetInt("uFoamEnabled", 1);
-            waterShader.SetFloat("uFoamThreshold", 0.6f);
-            waterShader.SetFloat("uFoamIntensity", 0.4f);
-            waterShader.SetVector4("uFoamColor", 0.9f, 0.95f, 1.0f, 1.0f);
+            waterShader.SetInt("uFoamEnabled", planet.WaterFoamEnabled ? 1 : 0);
+            waterShader.SetFloat("uFoamThreshold", Math.Clamp(planet.WaterFoamThreshold, 0.05f, 1f));
+            waterShader.SetFloat("uFoamIntensity", Math.Clamp(planet.WaterFoamIntensity, 0f, 2f));
+            var fc = planet.WaterFoamColor;
+            waterShader.SetVector4("uFoamColor", fc.X, fc.Y, fc.Z, 1.0f);
 
             gl.Enable(EnableCap.DepthTest);
             gl.DepthFunc(DepthFunction.Lequal);

@@ -1,0 +1,269 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Game_Engine.Views"
+             x:Class="Game_Engine.Views.SolarSystemCreatorPanel">
+
+	<UserControl.Styles>
+		<Style Selector="Border.ss-topbar">
+			<Setter Property="Background" Value="#101726"/>
+			<Setter Property="BorderBrush" Value="#24324D"/>
+			<Setter Property="BorderThickness" Value="0,0,0,1"/>
+		</Style>
+
+		<Style Selector="Border.ss-card">
+			<Setter Property="Background" Value="#131B2B"/>
+			<Setter Property="BorderBrush" Value="#253552"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="CornerRadius" Value="7"/>
+			<Setter Property="Padding" Value="10,8"/>
+			<Setter Property="Margin" Value="0,0,0,8"/>
+		</Style>
+
+		<Style Selector="Border.ss-card-accent">
+			<Setter Property="Background" Value="#142038"/>
+			<Setter Property="BorderBrush" Value="#3D7EE6"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="CornerRadius" Value="7"/>
+			<Setter Property="Padding" Value="10,8"/>
+			<Setter Property="Margin" Value="0,0,0,8"/>
+		</Style>
+
+		<Style Selector="TextBlock.ss-card-title">
+			<Setter Property="FontSize" Value="11.5"/>
+			<Setter Property="FontWeight" Value="SemiBold"/>
+			<Setter Property="Foreground" Value="#DCE9FF"/>
+			<Setter Property="Margin" Value="0,0,0,6"/>
+		</Style>
+
+		<Style Selector="TextBlock.ss-label">
+			<Setter Property="FontSize" Value="11"/>
+			<Setter Property="Foreground" Value="#9BB0D0"/>
+			<Setter Property="VerticalAlignment" Value="Center"/>
+		</Style>
+
+		<Style Selector="TextBlock.ss-section-hdr">
+			<Setter Property="FontSize" Value="10"/>
+			<Setter Property="FontWeight" Value="SemiBold"/>
+			<Setter Property="Foreground" Value="#6F8BB5"/>
+			<Setter Property="LetterSpacing" Value="0.8"/>
+			<Setter Property="Margin" Value="6,10,6,4"/>
+		</Style>
+
+		<Style Selector="Button.ss-btn">
+			<Setter Property="Height" Value="26"/>
+			<Setter Property="Padding" Value="9,0"/>
+			<Setter Property="CornerRadius" Value="5"/>
+			<Setter Property="FontSize" Value="11"/>
+			<Setter Property="Background" Value="#1C2740"/>
+			<Setter Property="BorderBrush" Value="#2E4166"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="Foreground" Value="#E2ECFF"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Button.ss-btn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="#263659"/>
+		</Style>
+
+		<Style Selector="Button.ss-pill">
+			<Setter Property="Height" Value="22"/>
+			<Setter Property="Padding" Value="7,0"/>
+			<Setter Property="CornerRadius" Value="11"/>
+			<Setter Property="FontSize" Value="10"/>
+			<Setter Property="Background" Value="#1B2844"/>
+			<Setter Property="BorderBrush" Value="#314873"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="Foreground" Value="#C8DCFF"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Button.ss-pill:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="#2A3E69"/>
+		</Style>
+
+		<Style Selector="Button.ss-accent">
+			<Setter Property="Height" Value="26"/>
+			<Setter Property="Padding" Value="11,0"/>
+			<Setter Property="CornerRadius" Value="5"/>
+			<Setter Property="FontSize" Value="11"/>
+			<Setter Property="FontWeight" Value="SemiBold"/>
+			<Setter Property="Background" Value="#2E74E8"/>
+			<Setter Property="BorderBrush" Value="#4D90FF"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="Foreground" Value="White"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Button.ss-accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="#3B82F6"/>
+		</Style>
+
+		<Style Selector="Button.ss-danger">
+			<Setter Property="Height" Value="26"/>
+			<Setter Property="Padding" Value="9,0"/>
+			<Setter Property="CornerRadius" Value="5"/>
+			<Setter Property="FontSize" Value="11"/>
+			<Setter Property="Background" Value="#2C1720"/>
+			<Setter Property="BorderBrush" Value="#B9414C"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="Foreground" Value="#FFD2D6"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Button.ss-danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="#44202D"/>
+		</Style>
+
+		<Style Selector="Button.ss-outliner-item">
+			<Setter Property="HorizontalAlignment" Value="Stretch"/>
+			<Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+			<Setter Property="Padding" Value="8,6"/>
+			<Setter Property="Margin" Value="4,1"/>
+			<Setter Property="CornerRadius" Value="5"/>
+			<Setter Property="Background" Value="Transparent"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="BorderBrush" Value="Transparent"/>
+			<Setter Property="Foreground" Value="#DCE8FA"/>
+		</Style>
+		<Style Selector="Button.ss-outliner-item:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="#1B2740"/>
+		</Style>
+
+		<!-- Dark-space input styling so TextBox, ComboBox, CheckBox, and Slider stay crisp in floating windows -->
+		<Style Selector="TextBox">
+			<Setter Property="Background" Value="#18233A"/>
+			<Setter Property="Foreground" Value="#EEF5FF"/>
+			<Setter Property="BorderBrush" Value="#31476E"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="CornerRadius" Value="4"/>
+			<Setter Property="CaretBrush" Value="#6DBBFF"/>
+			<Setter Property="SelectionBrush" Value="#3D7EE6"/>
+			<Setter Property="MinHeight" Value="28"/>
+			<Setter Property="Padding" Value="8,4"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+			<Setter Property="FontSize" Value="11.5"/>
+		</Style>
+		<Style Selector="TextBox:pointerover /template/ Border#PART_BorderElement">
+			<Setter Property="Background" Value="#1E2C47"/>
+			<Setter Property="BorderBrush" Value="#48689E"/>
+		</Style>
+		<Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+			<Setter Property="Background" Value="#1F304F"/>
+			<Setter Property="BorderBrush" Value="#5AA8FF"/>
+		</Style>
+
+		<Style Selector="ComboBox">
+			<Setter Property="Background" Value="#18233A"/>
+			<Setter Property="Foreground" Value="#EEF5FF"/>
+			<Setter Property="BorderBrush" Value="#31476E"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="CornerRadius" Value="4"/>
+			<Setter Property="MinHeight" Value="28"/>
+			<Setter Property="Padding" Value="8,3"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+			<Setter Property="FontSize" Value="11.5"/>
+		</Style>
+		<Style Selector="ComboBox:pointerover /template/ Border#Background">
+			<Setter Property="Background" Value="#1E2C47"/>
+			<Setter Property="BorderBrush" Value="#48689E"/>
+		</Style>
+
+		<Style Selector="CheckBox">
+			<Setter Property="Foreground" Value="#D6E4FA"/>
+			<Setter Property="FontSize" Value="11.5"/>
+		</Style>
+	</UserControl.Styles>
+
+	<DockPanel Background="#0B101B">
+		<!-- Top Cosmic Command Bar -->
+		<Border Classes="ss-topbar" DockPanel.Dock="Top" Padding="10,7">
+			<WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+				<!-- Branded Planet Icon + Title -->
+				<StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" Margin="0,0,14,0">
+					<Border Width="26" Height="26" CornerRadius="6" Background="#1A2B4C" BorderBrush="#3D7EE6" BorderThickness="1">
+						<Viewbox Width="18" Height="18">
+							<Canvas Width="24" Height="24">
+								<Ellipse Canvas.Left="6" Canvas.Top="6" Width="12" Height="12" Fill="#5CB3FF"/>
+								<Path Data="M 2,15 C 6,10 18,8 22,9 C 24,10 19,15 11,17 C 5,18 0,17 2,15 Z"
+									  Stroke="#9ED6FF" StrokeThickness="1.5" Fill="Transparent"/>
+							</Canvas>
+						</Viewbox>
+					</Border>
+					<StackPanel VerticalAlignment="Center">
+						<TextBlock Text="Solar System Creator" FontSize="12.5" FontWeight="SemiBold" Foreground="#ECF4FF"/>
+						<TextBlock x:Name="TxtSystemStats" Text="0 Stars · 0 Planets · 0 Belts" FontSize="10" Foreground="#88A4CE"/>
+					</StackPanel>
+				</StackPanel>
+
+				<!-- Preset System Generator -->
+				<Border Background="#152036" BorderBrush="#26385C" BorderThickness="1" CornerRadius="5" Padding="5,3" Margin="0,0,10,0">
+					<StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+						<ComboBox x:Name="CmbSystemPreset" Width="170" MinHeight="26" Height="26" FontSize="11" VerticalContentAlignment="Center"/>
+						<CheckBox x:Name="ChkReplaceOnGenerate" Content="Replace" FontSize="10.5" Foreground="#B5C7E4" VerticalAlignment="Center" Margin="2,0"/>
+						<Button x:Name="BtnGenerateSystem" Classes="ss-accent" Content="Generate System" Height="26"/>
+					</StackPanel>
+				</Border>
+
+				<!-- Quick Body Creation -->
+				<StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+					<ComboBox x:Name="CmbNewArchetype" Width="145" MinHeight="26" Height="26" FontSize="11" VerticalContentAlignment="Center"
+							  ToolTip.Tip="Archetype used by + Planet"/>
+					<Button x:Name="BtnAddPlanet" Classes="ss-accent" Content="+ Planet"/>
+					<Button x:Name="BtnAddMoon" Classes="ss-btn" Content="+ Moon" ToolTip.Tip="Add a moon orbiting the selected planet"/>
+					<Button x:Name="BtnAddStar" Classes="ss-btn" Content="+ Star"/>
+					<Button x:Name="BtnAddBelt" Classes="ss-btn" Content="+ Asteroid Belt"/>
+					<Button x:Name="BtnEnsurePlayable" Classes="ss-btn" Content="Ensure Playable"
+							ToolTip.Tip="Add missing Space Skybox, Sun, Main Camera, and Player Spawner"/>
+					<Button x:Name="BtnRefresh" Classes="ss-btn" Content="Refresh"/>
+				</StackPanel>
+			</WrapPanel>
+		</Border>
+
+		<!-- Status Footer -->
+		<Border DockPanel.Dock="Bottom" Background="#0D1422" BorderBrush="#1F2D47" BorderThickness="0,1,0,0" Padding="10,4">
+			<Grid ColumnDefinitions="*,Auto">
+				<TextBlock x:Name="TxtStatus" Grid.Column="0" Text="Ready — select a body on the orbital map or add a planet."
+						   FontSize="10.5" Foreground="#94ADCF" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+				<TextBlock Grid.Column="1" Text="Edits apply live to the open scene"
+						   FontSize="10" Foreground="#5E769B" VerticalAlignment="Center"/>
+			</Grid>
+		</Border>
+
+		<!-- Main 3-Column Workspace -->
+		<Grid ColumnDefinitions="220,4,*,4,380">
+			<!-- Left Outliner -->
+			<Border Grid.Column="0" Background="#0E1524" BorderBrush="#1E2C46" BorderThickness="0,0,1,0">
+				<ScrollViewer VerticalScrollBarVisibility="Auto">
+					<StackPanel x:Name="OutlinerPanel" Margin="4,4,4,12"/>
+				</ScrollViewer>
+			</Border>
+
+			<GridSplitter Grid.Column="1" Background="#1A263D" ResizeDirection="Columns"/>
+
+			<!-- Center Interactive Orrery Canvas -->
+			<Grid Grid.Column="2">
+				<local:SolarSystemMapCanvas x:Name="MapCanvas"/>
+
+				<!-- Floating 3D Map Controls Overlay -->
+				<Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10"
+						Background="#CC0F182A" BorderBrush="#2E456E" BorderThickness="1" CornerRadius="6" Padding="5,4">
+					<StackPanel Orientation="Horizontal" Spacing="5">
+						<Button x:Name="BtnViewIso" Classes="ss-pill" Content="3D Iso"/>
+						<Button x:Name="BtnViewTop" Classes="ss-pill" Content="Top"/>
+						<Button x:Name="BtnViewSide" Classes="ss-pill" Content="Side"/>
+						<Button x:Name="BtnFitMap" Classes="ss-pill" Content="Fit All"/>
+						<Button x:Name="BtnFixOverlaps" Classes="ss-pill" Content="Fix Overlaps"
+								ToolTip.Tip="Automatically push overlapping planets, rings, and belts apart in 3D space"/>
+						<Button x:Name="BtnFrameSelected" Classes="ss-pill" Content="Frame in Scene"/>
+						<Button x:Name="BtnSceneSetup" Classes="ss-pill" Content="Scene Setup"/>
+					</StackPanel>
+				</Border>
+			</Grid>
+
+			<GridSplitter Grid.Column="3" Background="#1A263D" ResizeDirection="Columns"/>
+
+			<!-- Right Inspector Drawer -->
+			<Border Grid.Column="4" Background="#0E1524" BorderBrush="#1E2C46" BorderThickness="1,0,0,0">
+				<ScrollViewer VerticalScrollBarVisibility="Auto">
+					<StackPanel x:Name="InspectorStack" Margin="10,10,10,18"/>
+				</ScrollViewer>
+			</Border>
+		</Grid>
+	</DockPanel>
+</UserControl>

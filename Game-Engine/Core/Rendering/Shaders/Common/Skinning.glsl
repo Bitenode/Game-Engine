@@ -7,7 +7,9 @@
 layout(location = 3) in vec4 aBoneIds;
 layout(location = 4) in vec4 aBoneWeights;
 
+#ifndef OBJECT_GLOBALS
 uniform int uHasBones;                // 1 = apply bone skinning
+#endif
 
 // Binding 2 — bound automatically by ShaderProgram.BindStandardUniformBlocks()
 layout(std140) uniform BoneGlobals

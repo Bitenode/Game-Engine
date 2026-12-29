@@ -348,6 +348,9 @@ public sealed partial class ShaderLibrary : IDisposable
         if (!entry.IsDirty)
             return entry.Program;
 
+        if (TryFinishCustomPrewarmNow(key) && !entry.IsDirty)
+            return entry.Program;
+
         long targetVersion = Volatile.Read(ref entry.DirtyVersion);
         bool isReload = entry.Program != null;
         string fileName = Path.GetFileName(fullPath);

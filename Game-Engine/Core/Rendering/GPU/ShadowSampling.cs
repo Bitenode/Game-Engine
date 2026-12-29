@@ -17,6 +17,51 @@ public static class ShadowSampling
     /// <summary>Filter mode values understood by the shaders (<c>uShadowParams.x</c>).</summary>
     public const int ModeHard = 0, ModePcf = 1, ModeSoft = 2;
 
+    public const string KeywordHard = "SHADOW_HARD";
+    public const string KeywordPcf = "SHADOW_PCF";
+    public const string KeywordSoft = "SHADOW_SOFT";
+
+    /// <summary>Filter mode uploaded with the current lighting block. Draw paths compile the matching variant.</summary>
+    public static int ActiveMode { get; set; } = ModePcf;
+
+    public static string FilterKeyword(int mode) => mode switch
+    {
+        ModeHard => KeywordHard,
+        ModeSoft => KeywordSoft,
+        _ => KeywordPcf,
+    };
+
+    public static ShaderVariantKey FilterVariant(int? mode = null)
+        => ShaderVariantKey.Of((FilterKeyword(mode ?? ActiveMode), null));
+
+    /// <summary>Adds the active shadow-filter keyword to an existing variant.</summary>
+    public static ShaderVariantKey WithFilter(ShaderVariantKey? baseKey, int? mode = null)
+    {
+        var dict = new System.Collections.Generic.Dictionary<string, string?>(StringComparer.Ordinal);
+        var src = baseKey?.ToDictionary();
+        if (src != null)
+        {
+            foreach (var kv in src)
+                dict[kv.Key] = kv.Value;
+        }
+        dict[FilterKeyword(mode ?? ActiveMode)] = null;
+        return ShaderVariantKey.FromDefines(dict);
+    }
+
+    /// <summary>Lit program for the active shadow filter, or <paramref name="fallback"/> when compile fails.</summary>
+    public static ShaderProgram SelectLit(GL gl, ShaderProgram fallback, string vert, string frag, ShaderVariantKey? baseKey = null)
+    {
+        if (!ShaderLibrary.TryGet(gl, out var lib) || lib == null) return fallback;
+        try
+        {
+            return lib.GetBuiltin(vert, frag, WithFilter(baseKey), throwOnInitialError: false) ?? fallback;
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+
     const TextureParameterName TextureCompareMode = (TextureParameterName)0x884C;
     const TextureParameterName TextureCompareFunc = (TextureParameterName)0x884D;
     const int CompareRefToTexture = 0x884E;

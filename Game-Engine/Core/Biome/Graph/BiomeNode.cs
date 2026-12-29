@@ -275,6 +275,13 @@ public sealed class BiomeOutputNode : BiomeNode
 {
     public const int MaxLayerSlots = 16;
 
+    /// <summary>When true, generates 3D volumetric Transvoxel water chunks instead of 2D surface water patches.</summary>
+    public bool UseVoxelWater { get; set; } = false;
+    /// <summary>3D voxel grid resolution per chunk for voxel water (8..32).</summary>
+    public int VoxelWaterResolution { get; set; } = 16;
+    /// <summary>When true, underground caves and dug trenches below the water table fill with voxel water.</summary>
+    public bool VoxelWaterFloodCaves { get; set; } = true;
+
     public BiomeOutputNode()
     {
         Name = "Output";
@@ -669,6 +676,10 @@ public sealed class BiomeFaunaLayerNode : BiomeNode
     public float Scale { get; set; } = 1f;
     public bool Diurnal { get; set; } = true;
     public string BiomeMask { get; set; } = "";
+    /// <summary>Optional habitat override: "" or "Auto" (inferred from biome SpawnWater), "Land", or "Aquatic".</summary>
+    public string Habitat { get; set; } = "";
+    /// <summary>Optional explicit model or prefab path. When empty, resolves dynamically by SpeciesId.</summary>
+    public string ModelPath { get; set; } = "";
 
     public BiomeFaunaLayerNode()
     {

@@ -93,6 +93,9 @@ public static class ShaderParallelCompile
 /// <summary>One built-in program variant to prewarm.</summary>
 public readonly record struct ShaderPrewarmRequest(string VertPath, string FragPath, ShaderVariantKey? Variant = null);
 
+/// <summary>One custom <c>.shader</c> pass to prewarm.</summary>
+public readonly record struct CustomShaderPrewarmRequest(string AbsolutePath, ShaderPassType Pass);
+
 public sealed partial class ShaderLibrary
 {
     /// <summary>Programs compiling concurrently when the driver has parallel shader compile.</summary>
@@ -102,20 +105,31 @@ public sealed partial class ShaderLibrary
     {
         public PrewarmJob(BuiltinKey key, ShaderEntry entry)
         {
-            Key = key;
+            Builtin = key;
             Entry = entry;
         }
 
-        public readonly BuiltinKey Key;
+        public PrewarmJob(CustomKey key, ShaderEntry entry)
+        {
+            Custom = key;
+            Entry = entry;
+            IsCustom = true;
+        }
+
+        public readonly BuiltinKey Builtin;
+        public readonly CustomKey Custom;
+        public readonly bool IsCustom;
         public readonly ShaderEntry Entry;
         public long TargetVersion;
         public HashSet<string>? Dependencies;
+        public ParsedShaderFile? ParsedMeta;
         public ShaderProgram.PendingProgram? Pending;
     }
 
     private readonly Queue<PrewarmJob> _prewarmQueue = new();
     private readonly List<PrewarmJob> _prewarmInFlight = new();
     private readonly Dictionary<BuiltinKey, PrewarmJob> _prewarmByKey = new();
+    private readonly Dictionary<CustomKey, PrewarmJob> _prewarmCustomByKey = new();
 
     /// <summary>Scheduled programs not yet finished (queued or compiling).</summary>
     public int PrewarmPendingCount => _prewarmQueue.Count + _prewarmInFlight.Count;
@@ -173,6 +187,44 @@ public sealed partial class ShaderLibrary
         => programs == null ? 0 : BeginPrewarm(programs.Select(p => new ShaderPrewarmRequest(p.Vert, p.Frag, p.Variant)));
 
     /// <summary>
+    /// Queue custom <c>.shader</c> passes for background compilation. Already compiled (or previously failed)
+    /// programs and duplicates are skipped. Does not compile unused keyword variants.
+    /// </summary>
+    public int BeginPrewarmCustom(IEnumerable<CustomShaderPrewarmRequest> programs)
+    {
+        if (_disposed || programs == null) return 0;
+        int queued = 0;
+        foreach (var r in programs)
+        {
+            if (string.IsNullOrWhiteSpace(r.AbsolutePath)) continue;
+            string fullPath;
+            try { fullPath = Path.GetFullPath(r.AbsolutePath); }
+            catch { fullPath = r.AbsolutePath; }
+
+            var key = new CustomKey(fullPath, r.Pass, ShaderVariantKey.Empty);
+            if (_prewarmCustomByKey.ContainsKey(key)) continue;
+
+            ShaderEntry entry;
+            lock (_entryLock)
+            {
+                if (!_customs.TryGetValue(key, out entry!))
+                {
+                    entry = new ShaderEntry();
+                    entry.Dependencies.Add(NormalizeDependencyKey(fullPath));
+                    _customs[key] = entry;
+                }
+            }
+            if (entry.Program != null || !entry.IsDirty) continue;
+
+            var job = new PrewarmJob(key, entry);
+            _prewarmCustomByKey[key] = job;
+            _prewarmQueue.Enqueue(job);
+            queued++;
+        }
+        return queued;
+    }
+
+    /// <summary>
     /// Advance prewarm for about <paramref name="budgetMs"/> milliseconds (at least one unit of work per call).
     /// With parallel shader compile: finishes programs whose <c>GL_COMPLETION_STATUS_KHR</c> is set and keeps up
     /// to <see cref="MaxPrewarmInFlight"/> compiling. Without it: compiles programs synchronously one at a time
@@ -212,7 +264,7 @@ public sealed partial class ShaderLibrary
             var job = _prewarmQueue.Dequeue();
             if (!IssuePrewarmJob(job))
             {
-                _prewarmByKey.Remove(job.Key);
+                ForgetPrewarmJob(job);
                 continue;
             }
             didWork = true;
@@ -228,12 +280,28 @@ public sealed partial class ShaderLibrary
     private static string BuiltinLabel(BuiltinKey key)
         => $"{key.VertPath} + {key.FragPath}" + (key.Variant.IsEmpty ? "" : $" [{key.Variant}]");
 
+    private static string CustomLabel(CustomKey key)
+        => $"{Path.GetFileName(key.NormalizedAbsPath)} ({key.Pass})";
+
+    private string JobLabel(PrewarmJob job)
+        => job.IsCustom ? CustomLabel(job.Custom) : BuiltinLabel(job.Builtin);
+
+    private void ForgetPrewarmJob(PrewarmJob job)
+    {
+        if (job.IsCustom) _prewarmCustomByKey.Remove(job.Custom);
+        else _prewarmByKey.Remove(job.Builtin);
+    }
+
     private bool IssuePrewarmJob(PrewarmJob job)
     {
         if (job.Entry.Program != null || !job.Entry.IsDirty) return false;
+        return job.IsCustom ? IssueCustomPrewarmJob(job) : IssueBuiltinPrewarmJob(job);
+    }
 
+    private bool IssueBuiltinPrewarmJob(PrewarmJob job)
+    {
         ShaderParallelCompile.EnsureInitialized(_gl);
-        string label = BuiltinLabel(job.Key);
+        string label = BuiltinLabel(job.Builtin);
         try
         {
             job.TargetVersion = Volatile.Read(ref job.Entry.DirtyVersion);
@@ -241,13 +309,13 @@ public sealed partial class ShaderLibrary
             {
                 IsES = IsES,
                 IsXbox = IsXbox,
-                Defines = job.Key.Variant.ToDictionary()
+                Defines = job.Builtin.Variant.ToDictionary()
             };
 
-            var prepVert = ShaderPreprocessor.PreprocessBuiltin(job.Key.VertPath, opts);
-            var prepFrag = ShaderPreprocessor.PreprocessBuiltin(job.Key.FragPath, opts);
+            var prepVert = ShaderPreprocessor.PreprocessBuiltin(job.Builtin.VertPath, opts);
+            var prepFrag = ShaderPreprocessor.PreprocessBuiltin(job.Builtin.FragPath, opts);
 
-            var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { job.Key.VertPath, job.Key.FragPath };
+            var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { job.Builtin.VertPath, job.Builtin.FragPath };
             foreach (var d in prepVert.IncludedFiles) deps.Add(NormalizeDependencyKey(d));
             foreach (var d in prepFrag.IncludedFiles) deps.Add(NormalizeDependencyKey(d));
             job.Dependencies = deps;
@@ -269,9 +337,66 @@ public sealed partial class ShaderLibrary
         }
     }
 
+    private bool IssueCustomPrewarmJob(PrewarmJob job)
+    {
+        ShaderParallelCompile.EnsureInitialized(_gl);
+        string label = CustomLabel(job.Custom);
+        string fullPath = job.Custom.NormalizedAbsPath;
+        try
+        {
+            job.TargetVersion = Volatile.Read(ref job.Entry.DirtyVersion);
+            if (!File.Exists(fullPath))
+            {
+                Log.Warning($"[ShaderLibrary] Prewarm skipped {label}: file not found.");
+                return false;
+            }
+
+            string content = File.ReadAllText(fullPath);
+            var parsed = ShaderFileParser.Parse(content, Path.GetFileNameWithoutExtension(fullPath));
+            var (vertSrc, vertStartLine, fragSrc, fragStartLine) = ShaderFileParser.GeneratePassSources(parsed, job.Custom.Pass);
+            if (string.IsNullOrWhiteSpace(vertSrc) || string.IsNullOrWhiteSpace(fragSrc))
+            {
+                Log.Warning($"[ShaderLibrary] Prewarm skipped {label}: no VERTEX/FRAGMENT or Surface sources.");
+                return false;
+            }
+
+            var opts = new ShaderCompileOptions
+            {
+                IsES = IsES,
+                IsXbox = IsXbox,
+                Defines = job.Custom.Variant.ToDictionary()
+            };
+
+            string fileName = Path.GetFileName(fullPath);
+            var prepVert = ShaderPreprocessor.PreprocessSource(vertSrc, fileName, opts, fullPath, vertStartLine);
+            var prepFrag = ShaderPreprocessor.PreprocessSource(fragSrc, fileName, opts, fullPath, fragStartLine);
+
+            var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { NormalizeDependencyKey(fullPath) };
+            foreach (var d in prepVert.IncludedFiles) deps.Add(NormalizeDependencyKey(d));
+            foreach (var d in prepFrag.IncludedFiles) deps.Add(NormalizeDependencyKey(d));
+            job.Dependencies = deps;
+            job.ParsedMeta = parsed;
+
+            job.Pending = ShaderProgram.BeginCompile(
+                _gl,
+                prepVert.Source,
+                prepFrag.Source,
+                prepVert.SourceMap,
+                prepFrag.SourceMap,
+                label);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            PrewarmFailedCount++;
+            Log.Warning($"[ShaderLibrary] Prewarm skipped {label}: {ex.Message}");
+            return false;
+        }
+    }
+
     private void FinishPrewarmJob(PrewarmJob job)
     {
-        _prewarmByKey.Remove(job.Key);
+        ForgetPrewarmJob(job);
         var pending = job.Pending;
         job.Pending = null;
         if (pending == null) return;
@@ -283,9 +408,9 @@ public sealed partial class ShaderLibrary
         }
         catch (Exception ex)
         {
-            // The entry stays dirty so the first real GetBuiltin compiles it and throws/logs exactly as before.
+            // The entry stays dirty so the first real GetBuiltin/GetCustom compiles it and throws/logs as before.
             PrewarmFailedCount++;
-            Log.Warning($"[ShaderLibrary] Prewarm failed for {BuiltinLabel(job.Key)}: {ex.Message}");
+            Log.Warning($"[ShaderLibrary] Prewarm failed for {JobLabel(job)}: {ex.Message}");
             return;
         }
 
@@ -294,13 +419,16 @@ public sealed partial class ShaderLibrary
         lock (_entryLock)
         {
             var entry = job.Entry;
-            bool owned = _builtins.TryGetValue(job.Key, out var current) && ReferenceEquals(current, entry);
+            bool owned = job.IsCustom
+                ? _customs.TryGetValue(job.Custom, out var customCurrent) && ReferenceEquals(customCurrent, entry)
+                : _builtins.TryGetValue(job.Builtin, out var builtinCurrent) && ReferenceEquals(builtinCurrent, entry);
             bool alreadyCurrent = entry.Program != null && entry.CompiledVersion >= job.TargetVersion;
             if (owned && !alreadyCurrent)
             {
                 old = entry.Program;
                 entry.Program = program;
                 if (job.Dependencies != null) entry.Dependencies = job.Dependencies;
+                if (job.ParsedMeta != null) entry.ParsedMeta = job.ParsedMeta;
                 entry.CompiledVersion = job.TargetVersion;
                 installed = true;
             }
@@ -327,6 +455,15 @@ public sealed partial class ShaderLibrary
         return true;
     }
 
+    private bool TryFinishCustomPrewarmNow(CustomKey key)
+    {
+        if (_prewarmCustomByKey.Count == 0 || !_prewarmCustomByKey.TryGetValue(key, out var job) || job.Pending == null)
+            return false;
+        _prewarmInFlight.Remove(job);
+        FinishPrewarmJob(job);
+        return true;
+    }
+
     private void AbandonPrewarm()
     {
         foreach (var job in _prewarmInFlight)
@@ -337,6 +474,7 @@ public sealed partial class ShaderLibrary
         _prewarmInFlight.Clear();
         _prewarmQueue.Clear();
         _prewarmByKey.Clear();
+        _prewarmCustomByKey.Clear();
     }
 }
 

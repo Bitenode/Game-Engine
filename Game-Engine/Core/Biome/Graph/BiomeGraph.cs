@@ -55,6 +55,9 @@ public sealed class BiomeGraphResult
 
     public PlanetWaterBody[] WaterBodies { get; set; } = Array.Empty<PlanetWaterBody>();
     public PlanetWaterPath[] WaterPaths { get; set; } = Array.Empty<PlanetWaterPath>();
+    public bool UseVoxelWater { get => Recipe.UseVoxelWater; set => Recipe.UseVoxelWater = value; }
+    public int VoxelWaterResolution { get => Recipe.VoxelWaterResolution; set => Recipe.VoxelWaterResolution = value; }
+    public bool VoxelWaterFloodCaves { get => Recipe.VoxelWaterFloodCaves; set => Recipe.VoxelWaterFloodCaves = value; }
 
     // Output port hooks
     public bool HasClimatePort { get; set; }
@@ -870,7 +873,8 @@ public sealed class BiomeGraph
                     {
                         NodeId = n.Id, SpeciesId = n.SpeciesId, TargetBiome = n.TargetBiome,
                         HerdSpacing = n.HerdSpacing, Density = n.Density, Scale = n.Scale > 0f ? n.Scale : 1f,
-                        Diurnal = n.Diurnal, BiomeMask = n.BiomeMask
+                        Diurnal = n.Diurnal, BiomeMask = n.BiomeMask,
+                        Habitat = n.Habitat ?? "", ModelPath = n.ModelPath ?? ""
                     });
                     break;
                 case BiomeUnderwaterLifeNode n:
@@ -1368,6 +1372,12 @@ public sealed class BiomeGraph
             MixF(wp.SandWidth); MixS(wp.SandBiomeName); MixB(wp.FlowToOcean);
             MixF(wp.MinAltitude); MixF(wp.MaxAltitude);
         }
+        if (r.UseVoxelWater)
+        {
+            MixB(r.UseVoxelWater);
+            Mix((ulong)Math.Clamp(r.VoxelWaterResolution, 8, 32));
+            MixB(r.VoxelWaterFloodCaves);
+        }
 
         // Geology & Landform tables
         Mix((ulong)r.Continents.Length);
@@ -1508,6 +1518,8 @@ public sealed class BiomeGraph
             var x = r.FaunaLayers[i];
             MixS(x.NodeId); MixS(x.SpeciesId); MixS(x.TargetBiome);
             MixF(x.HerdSpacing); MixF(x.Density); MixF(x.Scale); MixB(x.Diurnal); MixS(x.BiomeMask);
+            if (!string.IsNullOrEmpty(x.Habitat)) MixS(x.Habitat);
+            if (!string.IsNullOrEmpty(x.ModelPath)) MixS(x.ModelPath);
         }
         Mix((ulong)r.UnderwaterLife.Length);
         for (int i = 0; i < r.UnderwaterLife.Length; i++)
@@ -1744,6 +1756,9 @@ public sealed class BiomeGraph
 
         result.WaterBodies = bodies.Take(PlanetWaterSampler.MaxWaterBodies).ToArray();
         result.WaterPaths = paths.Take(PlanetWaterSampler.MaxWaterPaths).ToArray();
+        result.UseVoxelWater = output.UseVoxelWater;
+        result.VoxelWaterResolution = Math.Clamp(output.VoxelWaterResolution, 8, 32);
+        result.VoxelWaterFloodCaves = output.VoxelWaterFloodCaves;
 
         if (paths.Count > 0)
         {
@@ -2062,6 +2077,11 @@ public sealed class BiomeGraph
     {
         switch (node)
         {
+            case BiomeOutputNode n:
+                if (n.UseVoxelWater) obj["useVoxelWater"] = true;
+                if (n.VoxelWaterResolution != 16) obj["voxelWaterResolution"] = Math.Clamp(n.VoxelWaterResolution, 8, 32);
+                if (!n.VoxelWaterFloodCaves) obj["voxelWaterFloodCaves"] = false;
+                break;
             case BiomeNoiseNode n:
                 obj["frequency"] = n.Frequency; obj["octaves"] = n.Octaves;
                 obj["seed"] = n.Seed; obj["noiseMode"] = n.NoiseMode; break;
@@ -2205,7 +2225,10 @@ public sealed class BiomeGraph
             case BiomeFaunaLayerNode n:
                 obj["speciesId"] = n.SpeciesId; obj["targetBiome"] = n.TargetBiome;
                 obj["herdSpacing"] = n.HerdSpacing; obj["density"] = n.Density; obj["scale"] = n.Scale;
-                obj["diurnal"] = n.Diurnal; obj["biomeMask"] = n.BiomeMask; break;
+                obj["diurnal"] = n.Diurnal; obj["biomeMask"] = n.BiomeMask;
+                if (!string.IsNullOrWhiteSpace(n.Habitat)) obj["habitat"] = n.Habitat;
+                if (!string.IsNullOrWhiteSpace(n.ModelPath)) obj["modelPath"] = n.ModelPath;
+                break;
             case BiomeUnderwaterLifeNode n:
                 obj["profileId"] = n.ProfileId;
                 obj["kelpDensity"] = n.KelpDensity; obj["coralDensity"] = n.CoralDensity; obj["fishDensity"] = n.FishDensity;
@@ -2358,6 +2381,11 @@ public sealed class BiomeGraph
     {
         switch (node)
         {
+            case BiomeOutputNode n:
+                n.UseVoxelWater = item["useVoxelWater"]?.GetValue<bool>() ?? false;
+                n.VoxelWaterResolution = Math.Clamp(item["voxelWaterResolution"]?.GetValue<int>() ?? 16, 8, 32);
+                n.VoxelWaterFloodCaves = item["voxelWaterFloodCaves"]?.GetValue<bool>() ?? true;
+                break;
             case BiomeNoiseNode n:
                 n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
                 n.Octaves = item["octaves"]?.GetValue<int>() ?? n.Octaves;
@@ -2566,7 +2594,9 @@ public sealed class BiomeGraph
                 n.Density = item["density"]?.GetValue<float>() ?? n.Density;
                 n.Scale = item["scale"]?.GetValue<float>() ?? 1f;
                 n.Diurnal = item["diurnal"]?.GetValue<bool>() ?? n.Diurnal;
-                n.BiomeMask = item["biomeMask"]?.GetValue<string>() ?? ""; break;
+                n.BiomeMask = item["biomeMask"]?.GetValue<string>() ?? "";
+                n.Habitat = item["habitat"]?.GetValue<string>() ?? "";
+                n.ModelPath = item["modelPath"]?.GetValue<string>() ?? ""; break;
             case BiomeUnderwaterLifeNode n:
                 n.ProfileId = item["profileId"]?.GetValue<string>() ?? n.ProfileId;
                 n.KelpDensity = item["kelpDensity"]?.GetValue<float>() ?? n.KelpDensity;

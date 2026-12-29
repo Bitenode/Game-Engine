@@ -100,6 +100,7 @@ public sealed class PlanetWeatherController : Behavior
     float _baseAtmoCloudDensity;
     float _baseAtmoCloudSpeed;
     bool _basePostFogEnabled;
+    SN.Vector3 _basePostFogColor = new(0.6f, 0.65f, 0.72f);
     float _basePostFogDensity;
     float _basePostFogStart;
     float _basePostFogEnd;
@@ -413,6 +414,7 @@ public sealed class PlanetWeatherController : Behavior
             if (_capturedPost)
             {
                 _post.FogEnabled = _basePostFogEnabled;
+                _post.FogColor = _basePostFogColor;
                 _post.FogDensity = _basePostFogDensity;
                 _post.FogStart = _basePostFogStart;
                 _post.FogEnd = _basePostFogEnd;
@@ -432,6 +434,10 @@ public sealed class PlanetWeatherController : Behavior
             if (_capturedPost)
             {
                 _post.FogEnabled = _basePostFogEnabled;
+                _post.FogColor = new SN.Vector3(
+                    Damp(_post.FogColor.X, _basePostFogColor.X, 1.4f, fogDt),
+                    Damp(_post.FogColor.Y, _basePostFogColor.Y, 1.4f, fogDt),
+                    Damp(_post.FogColor.Z, _basePostFogColor.Z, 1.4f, fogDt));
                 _post.FogDensity = Damp(_post.FogDensity, _basePostFogDensity, 1.1f, fogDt);
                 _post.FogStart = Damp(_post.FogStart, _basePostFogStart, 1.1f, fogDt);
                 _post.FogEnd = Damp(_post.FogEnd, _basePostFogEnd, 1.1f, fogDt);
@@ -450,20 +456,93 @@ public sealed class PlanetWeatherController : Behavior
             return;
         }
 
+        var camPos = ResolveCameraPosition();
+        var planetUp = ResolvePlanetUp(camPos);
+        var sunDir = ResolveSunDirection();
+        float sunElev = SN.Vector3.Dot(planetUp, sunDir);
+        float atmoAmbient = _atmo != null ? _atmo.Ambient : 0.25f;
+        var targetFogColor = ComputeWeatherFogColor(CurrentState, sunElev, atmoAmbient);
+
+        bool wasFogOff = !_post.FogEnabled;
         _post.FogEnabled = true;
-        _post.FogColor = new SN.Vector3(0.62f, 0.64f, 0.66f);
-        float fogTarget = Math.Clamp(0.004f + Cloudiness * 0.012f * fogBias, 0.0005f, 0.04f);
-        float fogEndTarget = 320f - Cloudiness * 90f;
+        _post.FogColor = wasFogOff
+            ? targetFogColor
+            : new SN.Vector3(
+                Damp(_post.FogColor.X, targetFogColor.X, 2.2f, fogDt),
+                Damp(_post.FogColor.Y, targetFogColor.Y, 2.2f, fogDt),
+                Damp(_post.FogColor.Z, targetFogColor.Z, 2.2f, fogDt));
+
+        // Keep weather haze soft and atmospheric — heavy density from 8 m painted
+        // hillsides as solid bright cutouts against the sky.
+        float nightSoften = 0.65f + 0.35f * Smooth01(-0.18f, 0.22f, sunElev);
+        float fogTarget = Math.Clamp((0.0010f + Cloudiness * 0.0040f * fogBias) * nightSoften, 0.0004f, 0.0095f);
+        float fogStartTarget = Math.Clamp(42f - Cloudiness * 18f, 22f, 44f);
+        float fogEndTarget = Math.Clamp(540f - Cloudiness * 180f, 260f, 540f);
         // Damp fog instead of snapping every weather step (looked like flash strobing).
         _post.FogDensity = Damp(_post.FogDensity, fogTarget, 0.9f, fogDt);
-        _post.FogStart = 8f;
+        _post.FogStart = Damp(_post.FogStart, fogStartTarget, 1.2f, fogDt);
         _post.FogEnd = Damp(_post.FogEnd, fogEndTarget, 0.9f, fogDt);
         // Weather haze is distance fog only — volumetric sampling of cascade 0
         // left hard angular shadow blotches when clear flipped to cloudy/fog.
         _post.VolumetricFogEnabled = false;
-        _post.VolumetricFogDensity = Math.Clamp(_post.FogDensity * 0.45f, 0.0005f, 0.02f);
+        _post.VolumetricFogDensity = Math.Clamp(_post.FogDensity * 0.45f, 0.0004f, 0.01f);
         _post.VolumetricFogMaxDistance = Math.Clamp(360f - Cloudiness * 100f, 120f, 360f);
         _effectsApplied = true;
+    }
+
+    SN.Vector3 ResolveSunDirection()
+    {
+        _atmo ??= gameObject?.Behaviors.OfType<PlanetAtmosphere>().FirstOrDefault();
+        if (_atmo != null)
+        {
+            if (_atmo.UseDirectionalLight)
+            {
+                foreach (var l in SceneQuery.FindBehaviors<Light>())
+                {
+                    if (l.IsActiveAndEnabled && l.Type == LightType.Directional && l.gameObject != null)
+                    {
+                        var w = TransformUtil.WorldFromTransform(l.gameObject.Transform);
+                        var fwd = new SN.Vector3(w.M13, w.M23, w.M33);
+                        if (fwd.LengthSquared() > 1e-6f)
+                            return SN.Vector3.Normalize(fwd);
+                    }
+                }
+            }
+            var dir = new SN.Vector3(_atmo.SunDirectionX, _atmo.SunDirectionY, _atmo.SunDirectionZ);
+            if (dir.LengthSquared() > 1e-6f)
+                return SN.Vector3.Normalize(dir);
+        }
+        return SN.Vector3.Normalize(new SN.Vector3(0.20f, 0.82f, 0.53f));
+    }
+
+    /// <summary>
+    /// Time-of-day weather fog tint for the camera's local solar elevation on the planet.
+    /// Prevents bright daytime white-grey fog from glowing against a dark starry night sky.
+    /// </summary>
+    internal static SN.Vector3 ComputeWeatherFogColor(PlanetWeatherState state, float sunElevation, float ambient)
+    {
+        var dayColor = state switch
+        {
+            PlanetWeatherState.Snow => new SN.Vector3(0.60f, 0.65f, 0.72f),
+            PlanetWeatherState.Storm => new SN.Vector3(0.38f, 0.42f, 0.48f),
+            PlanetWeatherState.Rain => new SN.Vector3(0.46f, 0.50f, 0.56f),
+            _ => new SN.Vector3(0.54f, 0.58f, 0.64f)
+        };
+
+        float nightScale = Math.Clamp(ambient * 0.22f, 0.014f, 0.045f);
+        var nightColor = new SN.Vector3(nightScale * 0.65f, nightScale * 0.85f, nightScale * 1.35f);
+        var duskColor = new SN.Vector3(0.22f, 0.16f, 0.18f);
+
+        float dayT = Smooth01(-0.14f, 0.26f, sunElevation);
+        float twilight = Smooth01(-0.22f, -0.02f, sunElevation) * (1f - Smooth01(0.02f, 0.28f, sunElevation));
+        var baseCol = SN.Vector3.Lerp(nightColor, dayColor, dayT);
+        return SN.Vector3.Lerp(baseCol, duskColor, twilight * 0.45f);
+    }
+
+    static float Smooth01(float edge0, float edge1, float x)
+    {
+        float t = Math.Clamp((x - edge0) / MathF.Max(1e-5f, edge1 - edge0), 0f, 1f);
+        return t * t * (3f - 2f * t);
     }
 
     void ApplyPrecipitation(SN.Vector3 cameraPos)
@@ -677,6 +756,9 @@ public sealed class PlanetWeatherController : Behavior
     /// </summary>
     bool IsPrecipitationSheltered(SN.Vector3 worldCamPos)
     {
+        if (UnderwaterQuery.AnyPlayerPlanetSubmerged() || UnderwaterQuery.GetState(worldCamPos).HasValue)
+            return true;
+
         if (_terrain == null)
             return false;
 
@@ -1025,6 +1107,7 @@ public sealed class PlanetWeatherController : Behavior
         if (_post != null && !_capturedPost)
         {
             _basePostFogEnabled = _post.FogEnabled;
+            _basePostFogColor = _post.FogColor;
             _basePostFogDensity = _post.FogDensity;
             _basePostFogStart = _post.FogStart;
             _basePostFogEnd = _post.FogEnd;
@@ -1058,6 +1141,7 @@ public sealed class PlanetWeatherController : Behavior
         if (_capturedPost && _post != null)
         {
             _post.FogEnabled = _basePostFogEnabled;
+            _post.FogColor = _basePostFogColor;
             _post.FogDensity = _basePostFogDensity;
             _post.FogStart = _basePostFogStart;
             _post.FogEnd = _basePostFogEnd;
