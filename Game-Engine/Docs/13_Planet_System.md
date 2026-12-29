@@ -554,7 +554,7 @@ Planet water is a **two-tier** system: a low-resolution **orbit shell** for dist
 | Mesh | Source | When used |
 |------|--------|-----------|
 | **Orbit shell** | `PlanetWater` — uniform cube-sphere at `GetOceanFillRadius`, 56 subdivisions per face | Far-orbit silhouette only |
-| **Chunk patches** | `PlanetMeshGenerator.GenerateWaterPatch` — same UV grid as the terrain leaf | **Always preferred** whenever a renderable leaf has `GeneratedWaterMesh` |
+| **Chunk patches** | `PlanetMeshGenerator.GenerateWaterPatch` — same UV grid as the terrain leaf (or 3D Transvoxel via `PlanetVoxelWaterGenerator` when `UseVoxelWater` is enabled in the Biome Graph Output node) | **Always preferred** whenever a renderable leaf has `GeneratedWaterMesh` |
 
 Chunk water rules:
 - Built asynchronously with terrain in `PlanetChunkManager` → stored on `QuadNode.GeneratedWaterMesh`.
@@ -663,7 +663,8 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 | `PlanetWaterSampler.cs` | Water table, river/flow carve, dry-only shore sand, ocean/continent/lava rules |
 | `PlanetAssetIO.cs` | `.planet` DTO + `.planetvox` sidecar (atomic save, `.bak` load fallback) + path normalization |
 | `PlanetWaterSimulation.cs` | Runtime water simulation state for planet rendering integration |
-| `PlanetWaterVoxelGenerator.cs` | Water-related voxel contribution utilities |
+| `PlanetWaterVoxelGenerator.cs` | *(replaced by `PlanetVoxelWaterGenerator.cs`)* |
+| `PlanetVoxelWaterGenerator.cs` | 3D volumetric Transvoxel water chunk mesher (`UseVoxelWater`, `VoxelWaterResolution`, `VoxelWaterFloodCaves`) — meshes oceans/lakes/rivers/lava plus flooded dug trenches and subterranean caves |
 | `SolarSystemBuilder.cs` | Scene-side builder for the Solar System Creator: preset systems, planet/moon/star/belt creation, non-overlapping orbit placement, 3D envelope overlap detection/resolution (`FindOverlappingBodies` / `ResolveAllOverlaps`), biome graph creation/assignment, and lat/lon surface object placement |
 
 ### Noise folder (`Core/Noise/`)

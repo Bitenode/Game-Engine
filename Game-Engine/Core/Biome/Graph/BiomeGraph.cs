@@ -55,6 +55,9 @@ public sealed class BiomeGraphResult
 
     public PlanetWaterBody[] WaterBodies { get; set; } = Array.Empty<PlanetWaterBody>();
     public PlanetWaterPath[] WaterPaths { get; set; } = Array.Empty<PlanetWaterPath>();
+    public bool UseVoxelWater { get => Recipe.UseVoxelWater; set => Recipe.UseVoxelWater = value; }
+    public int VoxelWaterResolution { get => Recipe.VoxelWaterResolution; set => Recipe.VoxelWaterResolution = value; }
+    public bool VoxelWaterFloodCaves { get => Recipe.VoxelWaterFloodCaves; set => Recipe.VoxelWaterFloodCaves = value; }
 
     // Output port hooks
     public bool HasClimatePort { get; set; }
@@ -1369,6 +1372,12 @@ public sealed class BiomeGraph
             MixF(wp.SandWidth); MixS(wp.SandBiomeName); MixB(wp.FlowToOcean);
             MixF(wp.MinAltitude); MixF(wp.MaxAltitude);
         }
+        if (r.UseVoxelWater)
+        {
+            MixB(r.UseVoxelWater);
+            Mix((ulong)Math.Clamp(r.VoxelWaterResolution, 8, 32));
+            MixB(r.VoxelWaterFloodCaves);
+        }
 
         // Geology & Landform tables
         Mix((ulong)r.Continents.Length);
@@ -1747,6 +1756,9 @@ public sealed class BiomeGraph
 
         result.WaterBodies = bodies.Take(PlanetWaterSampler.MaxWaterBodies).ToArray();
         result.WaterPaths = paths.Take(PlanetWaterSampler.MaxWaterPaths).ToArray();
+        result.UseVoxelWater = output.UseVoxelWater;
+        result.VoxelWaterResolution = Math.Clamp(output.VoxelWaterResolution, 8, 32);
+        result.VoxelWaterFloodCaves = output.VoxelWaterFloodCaves;
 
         if (paths.Count > 0)
         {
@@ -2065,6 +2077,11 @@ public sealed class BiomeGraph
     {
         switch (node)
         {
+            case BiomeOutputNode n:
+                if (n.UseVoxelWater) obj["useVoxelWater"] = true;
+                if (n.VoxelWaterResolution != 16) obj["voxelWaterResolution"] = Math.Clamp(n.VoxelWaterResolution, 8, 32);
+                if (!n.VoxelWaterFloodCaves) obj["voxelWaterFloodCaves"] = false;
+                break;
             case BiomeNoiseNode n:
                 obj["frequency"] = n.Frequency; obj["octaves"] = n.Octaves;
                 obj["seed"] = n.Seed; obj["noiseMode"] = n.NoiseMode; break;
@@ -2364,6 +2381,11 @@ public sealed class BiomeGraph
     {
         switch (node)
         {
+            case BiomeOutputNode n:
+                n.UseVoxelWater = item["useVoxelWater"]?.GetValue<bool>() ?? false;
+                n.VoxelWaterResolution = Math.Clamp(item["voxelWaterResolution"]?.GetValue<int>() ?? 16, 8, 32);
+                n.VoxelWaterFloodCaves = item["voxelWaterFloodCaves"]?.GetValue<bool>() ?? true;
+                break;
             case BiomeNoiseNode n:
                 n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
                 n.Octaves = item["octaves"]?.GetValue<int>() ?? n.Octaves;

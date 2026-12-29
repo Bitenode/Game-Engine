@@ -159,4 +159,33 @@ public sealed class PlanetSurfaceFrameTests
         Assert.True(pos.X > 1.4f, $"Mountain slope should stay climbable, got x={pos.X:F2}.");
         Assert.InRange(pos.Length() - finalStandR, 0.95f, 1.05f);
     }
+
+    [Fact]
+    public void PlanetSwimTransition_IgnoresShallowDigPuddlesAndExitsCleanlyOntoLand()
+    {
+        const float seaR = 1000f;
+
+        // 2 m human capsule (halfH = 1.0 m)
+        // Ankle/shin-deep water near a dug shoreline (0.25 m deep) must NOT trigger swimming.
+        Assert.False(Game_Engine.Core.Component.RigidbodyPlayer.ShouldPlanetSwim(
+            wasInWater: false, waterSurfaceR: seaR, crustR: seaR - 0.25f, bodyDist: seaR + 0.75f, capsuleHalfH: 1f));
+
+        // Deep water (3 m deep, body at waterline) enters swim.
+        Assert.True(Game_Engine.Core.Component.RigidbodyPlayer.ShouldPlanetSwim(
+            wasInWater: false, waterSurfaceR: seaR, crustR: seaR - 3.0f, bodyDist: seaR - 0.2f, capsuleHalfH: 1f));
+
+        // While swimming, reaching shallow beach (0.3 m deep) or dry land (crust above sea) exits swim immediately.
+        Assert.False(Game_Engine.Core.Component.RigidbodyPlayer.ShouldPlanetSwim(
+            wasInWater: true, waterSurfaceR: seaR, crustR: seaR - 0.30f, bodyDist: seaR, capsuleHalfH: 1f));
+        Assert.False(Game_Engine.Core.Component.RigidbodyPlayer.ShouldPlanetSwim(
+            wasInWater: true, waterSurfaceR: seaR, crustR: seaR + 1.5f, bodyDist: seaR + 1.0f, capsuleHalfH: 1f));
+
+        // Tall 5 m capsule (halfH = 2.5 m) requires deeper water to enter and exits on shallow banks.
+        Assert.False(Game_Engine.Core.Component.RigidbodyPlayer.ShouldPlanetSwim(
+            wasInWater: false, waterSurfaceR: seaR, crustR: seaR - 1.0f, bodyDist: seaR + 1.5f, capsuleHalfH: 2.5f));
+        Assert.True(Game_Engine.Core.Component.RigidbodyPlayer.ShouldPlanetSwim(
+            wasInWater: false, waterSurfaceR: seaR, crustR: seaR - 4.0f, bodyDist: seaR - 0.5f, capsuleHalfH: 2.5f));
+        Assert.False(Game_Engine.Core.Component.RigidbodyPlayer.ShouldPlanetSwim(
+            wasInWater: true, waterSurfaceR: seaR, crustR: seaR - 0.8f, bodyDist: seaR, capsuleHalfH: 2.5f));
+    }
 }

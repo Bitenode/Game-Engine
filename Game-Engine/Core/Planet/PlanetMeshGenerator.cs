@@ -39,6 +39,7 @@ public sealed class PlanetMeshGenerator
     readonly PlanetNoiseCache _noise;
     readonly DensityGenerator _densityGen;
     readonly PlanetDensitySampler _sampler;
+    readonly PlanetVoxelWaterGenerator _voxelWaterGen;
     PlanetClimateAtlas? _climateAtlas;
     PlanetSurfaceCubemap? _surfaceCubemap;
 
@@ -57,6 +58,7 @@ public sealed class PlanetMeshGenerator
             _config.GeologyCellular = _noise.GeologyCellular;
         _densityGen = new DensityGenerator(config, biomeMap, _noise);
         _sampler = new PlanetDensitySampler(config, biomeMap, _noise, editStore);
+        _voxelWaterGen = new PlanetVoxelWaterGenerator(config, biomeMap, _noise, _sampler);
         // Ensure biome map has climate coupling even when constructed outside PlanetTerrain rebuild.
         _biomeMap.BindClimateCoupling(config, _noise.RiverPrimary, _noise.RiverMeander, _noise.RidgeNoise);
     }
@@ -130,9 +132,15 @@ public sealed class PlanetMeshGenerator
         int face, float u0, float v0, float u1, float v1, int resolution,
         byte transitionMask = 0, int transitionStride = 0)
     {
+        float vertexSpacing = EstimateCell(face, u0, v0, u1, v1, resolution);
+        // When Voxel Water is enabled on the biome graph, build true 3D volumetric
+        // Transvoxel water chunks for all surface & mid-range LOD leaves. Far orbit
+        // leaves keep the lightweight heightfield patch silhouette.
+        if (_config.UseVoxelWater && vertexSpacing <= 140f)
+            return _voxelWaterGen.Generate(face, u0, v0, u1, v1, vertexSpacing, _climateAtlas);
+
         int size = Math.Max(1, resolution);
         int n = size + 1;
-        float vertexSpacing = EstimateCell(face, u0, v0, u1, v1, resolution);
         // Rivers follow the bed, so adjacent verts can differ by many meters.
         // A tight span cull deleted those faces (holes in the river sheet).
         float maxSpan = MathF.Max(48f, vertexSpacing * 12f);

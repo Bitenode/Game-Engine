@@ -35,9 +35,14 @@ public partial class SolarSystemCreatorPanel : UserControl
 
     SolarSystemBuilder.SolarSystemSnapshot _snap = new();
     GameObject? _selected;
+    GameObject? _inspectedTarget;
+    InspectorViewMode _inspectedMode = InspectorViewMode.Auto;
+    int _inspectedBehaviorCount = -1;
+    long _lastSceneGeneration = -1;
     InspectorViewMode _viewMode = InspectorViewMode.Auto;
     bool _suppressSceneRefresh;
-    bool _fittedOnce;
+    bool _refreshQueued;
+    bool _pendingSceneFit = true;
     readonly Random _rng = new();
 
     // Debounced live rebuild timers so slider drags stay smooth and commit cleanly
@@ -178,26 +183,60 @@ public partial class SolarSystemCreatorPanel : UserControl
         {
             SceneService.Changed -= OnSceneChanged;
             SceneService.Changed += OnSceneChanged;
-            RefreshAll(fitMap: !_fittedOnce);
-            _fittedOnce = true;
+            SceneService.SceneReplaced -= OnSceneReplaced;
+            SceneService.SceneReplaced += OnSceneReplaced;
+            RefreshAll(fitMap: _pendingSceneFit, forceInspectorRebuild: true);
         };
 
         DetachedFromVisualTree += (_, _) =>
         {
             SceneService.Changed -= OnSceneChanged;
+            SceneService.SceneReplaced -= OnSceneReplaced;
             _planetRebuildTimer.Stop();
             _beltRespawnTimer.Stop();
         };
     }
 
+    void OnSceneReplaced()
+    {
+        _selected = null;
+        _inspectedTarget = null;
+        _inspectedBehaviorCount = -1;
+        _pendingSceneFit = true;
+        QueueSceneRefresh();
+    }
+
     void OnSceneChanged()
     {
         if (_suppressSceneRefresh) return;
-        Dispatcher.UIThread.Post(() => RefreshAll(fitMap: false), DispatcherPriority.Background);
+        QueueSceneRefresh();
     }
 
-    void RefreshAll(bool fitMap)
+    void QueueSceneRefresh()
     {
+        if (_refreshQueued) return;
+        _refreshQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _refreshQueued = false;
+            if (VisualRoot == null) return;
+            RefreshAll(fitMap: false, forceInspectorRebuild: false);
+        }, DispatcherPriority.Background);
+    }
+
+    void RefreshAll(bool fitMap, bool forceInspectorRebuild = true)
+    {
+        long gen = SceneService.SceneGeneration;
+        bool sceneChanged = gen != _lastSceneGeneration;
+        _lastSceneGeneration = gen;
+        if (sceneChanged)
+        {
+            _selected = null;
+            _inspectedTarget = null;
+            _inspectedBehaviorCount = -1;
+            _pendingSceneFit = true;
+        }
+
         _snap = SolarSystemBuilder.ScanScene();
 
         // Keep selection valid if it's still in the scene
@@ -217,11 +256,33 @@ public partial class SolarSystemCreatorPanel : UserControl
             + $" · {_snap.AsteroidBelts.Count} Belt{Plural(_snap.AsteroidBelts.Count)}";
 
         MapCanvas.SetData(_snap, _selected);
-        if (fitMap)
+        bool hasAnyBodies = _snap.Planets.Count > 0 || _snap.Stars.Count > 0 || _snap.AsteroidBelts.Count > 0;
+        if (fitMap || (_pendingSceneFit && hasAnyBodies))
+        {
+            if (hasAnyBodies) _pendingSceneFit = false;
             Dispatcher.UIThread.Post(() => MapCanvas.FitAll(), DispatcherPriority.Loaded);
+        }
 
         RebuildOutliner();
-        RebuildInspector();
+
+        // Only rebuild InspectorStack when explicitly requested, the scene was replaced,
+        // the selected target/mode/components changed, or it's empty — never wipe active
+        // TextBox/ComboBox/Slider controls on background SceneService.Changed bursts!
+        int curBehaviorCount = _selected?.Behaviors.Count ?? -1;
+        bool targetChanged = !ReferenceEquals(_selected, _inspectedTarget)
+            || _viewMode != _inspectedMode
+            || curBehaviorCount != _inspectedBehaviorCount
+            || InspectorStack.Children.Count == 0;
+
+        bool userEditing = InspectorStack.IsKeyboardFocusWithin;
+        if (forceInspectorRebuild || sceneChanged || (targetChanged && !userEditing))
+        {
+            RebuildInspector();
+        }
+        else if (!userEditing)
+        {
+            _syncPositionFields?.Invoke();
+        }
     }
 
     bool IsInSnapshot(GameObject go)
@@ -625,6 +686,9 @@ public partial class SolarSystemCreatorPanel : UserControl
     void RebuildInspector()
     {
         _syncPositionFields = null;
+        _inspectedTarget = _selected;
+        _inspectedMode = _viewMode;
+        _inspectedBehaviorCount = _selected?.Behaviors.Count ?? -1;
         InspectorStack.Children.Clear();
 
         if (_viewMode == InspectorViewMode.SceneSetup || _selected == null)
@@ -747,6 +811,9 @@ public partial class SolarSystemCreatorPanel : UserControl
         var biomeBtns = new WrapPanel { Orientation = Orientation.Horizontal };
         var newGraphBtn = new Button { Classes = { "ss-accent" }, Content = "+ New Biome Map", Margin = new Thickness(0, 0, 5, 5) };
         newGraphBtn.Click += (_, _) => OnCreateNewBiomeMap(go, pt);
+        var newVoxelGraphBtn = new Button { Classes = { "ss-btn" }, Content = "+ New (Voxel Water)", Margin = new Thickness(0, 0, 5, 5) };
+        ToolTip.SetTip(newVoxelGraphBtn, "Create a new biome graph with 3D Voxel Water enabled");
+        newVoxelGraphBtn.Click += (_, _) => OnCreateNewBiomeMap(go, pt, forceVoxelWater: true);
         var browseBtn = new Button { Classes = { "ss-btn" }, Content = "Browse Existing…", Margin = new Thickness(0, 0, 5, 5) };
         browseBtn.Click += async (_, _) => await OnBrowseBiomeMapAsync(pt);
         var openGraphBtn = new Button { Classes = { "ss-btn" }, Content = "Open in Biome Graph", Margin = new Thickness(0, 0, 5, 5) };
@@ -759,6 +826,7 @@ public partial class SolarSystemCreatorPanel : UserControl
             UpdateStatus($"Rebuilt planet '{go.Name}'.");
         };
         biomeBtns.Children.Add(newGraphBtn);
+        biomeBtns.Children.Add(newVoxelGraphBtn);
         biomeBtns.Children.Add(browseBtn);
         biomeBtns.Children.Add(openGraphBtn);
         biomeBtns.Children.Add(rebuildBtn);
@@ -914,6 +982,28 @@ public partial class SolarSystemCreatorPanel : UserControl
 
         // 5. Water & Underwater Card
         var waterCard = MakeCard(false, "Water & Underwater Surface");
+        AddCheckRow(waterCard, "Voxel Water (3D)", pt.UseVoxelWater, v =>
+        {
+            pt.UseVoxelWater = v;
+            pt.SyncLiveConfig(updateWater: true);
+            NotifyLiveChange();
+            RebuildInspector();
+        });
+        if (pt.UseVoxelWater)
+        {
+            AddIntRow(waterCard, "  Voxel Water Res", pt.VoxelWaterResolution, 8, 32, v =>
+            {
+                pt.VoxelWaterResolution = v;
+                pt.SyncLiveConfig(updateWater: true);
+                NotifyLiveChange();
+            });
+            AddCheckRow(waterCard, "  Flood Dug Caves", pt.VoxelWaterFloodCaves, v =>
+            {
+                pt.VoxelWaterFloodCaves = v;
+                pt.SyncLiveConfig(updateWater: true);
+                NotifyLiveChange();
+            });
+        }
         AddSliderRow(waterCard, "Wave Scale", pt.WaterWaveScale, 0f, 3f, v => { pt.WaterWaveScale = v; NotifyLiveChange(); });
         AddSliderRow(waterCard, "Wave Speed", pt.WaterWaveSpeed, 0f, 3f, v => { pt.WaterWaveSpeed = v; NotifyLiveChange(); });
         AddSliderRow(waterCard, "Ripple Strength", pt.WaterRippleStrength, 0f, 2f, v => { pt.WaterRippleStrength = v; NotifyLiveChange(); });
@@ -1167,9 +1257,16 @@ public partial class SolarSystemCreatorPanel : UserControl
         }
 
         var posCard = MakeCard(false, "Position & Direction");
-        AddFloatRow(posCard, "Pos X", (float)go.Transform.Position.X, v => { go.Transform.Position = new Vector3(v, go.Transform.Position.Y, go.Transform.Position.Z); NotifyLiveChange(refreshMap: true); });
-        AddFloatRow(posCard, "Pos Y", (float)go.Transform.Position.Y, v => { go.Transform.Position = new Vector3(go.Transform.Position.X, v, go.Transform.Position.Z); NotifyLiveChange(refreshMap: true); });
-        AddFloatRow(posCard, "Pos Z", (float)go.Transform.Position.Z, v => { go.Transform.Position = new Vector3(go.Transform.Position.X, go.Transform.Position.Y, v); NotifyLiveChange(refreshMap: true); });
+        TextBox? sPosX = null, sPosY = null, sPosZ = null;
+        _syncPositionFields = () =>
+        {
+            if (sPosX != null && !sPosX.IsFocused) sPosX.Text = go.Transform.Position.X.ToString("0.###", CultureInfo.InvariantCulture);
+            if (sPosY != null && !sPosY.IsFocused) sPosY.Text = go.Transform.Position.Y.ToString("0.###", CultureInfo.InvariantCulture);
+            if (sPosZ != null && !sPosZ.IsFocused) sPosZ.Text = go.Transform.Position.Z.ToString("0.###", CultureInfo.InvariantCulture);
+        };
+        sPosX = AddFloatRow(posCard, "Pos X", (float)go.Transform.Position.X, v => { go.Transform.Position = new Vector3(v, go.Transform.Position.Y, go.Transform.Position.Z); NotifyLiveChange(refreshMap: true); });
+        sPosY = AddFloatRow(posCard, "Pos Y", (float)go.Transform.Position.Y, v => { go.Transform.Position = new Vector3(go.Transform.Position.X, v, go.Transform.Position.Z); NotifyLiveChange(refreshMap: true); });
+        sPosZ = AddFloatRow(posCard, "Pos Z", (float)go.Transform.Position.Z, v => { go.Transform.Position = new Vector3(go.Transform.Position.X, go.Transform.Position.Y, v); NotifyLiveChange(refreshMap: true); });
         AddFloatRow(posCard, "Rot Pitch°", (float)go.Transform.Rotation.X, v => { go.Transform.Rotation = new Vector3(v, go.Transform.Rotation.Y, go.Transform.Rotation.Z); NotifyLiveChange(); });
         AddFloatRow(posCard, "Rot Yaw°", (float)go.Transform.Rotation.Y, v => { go.Transform.Rotation = new Vector3(go.Transform.Rotation.X, v, go.Transform.Rotation.Z); NotifyLiveChange(); });
     }
@@ -1232,9 +1329,16 @@ public partial class SolarSystemCreatorPanel : UserControl
         fieldCard.Children.Add(respawnBtn);
 
         var posCard = MakeCard(false, "Belt Center Position");
-        AddFloatRow(posCard, "Pos X", (float)go.Transform.Position.X, v => { go.Transform.Position = new Vector3(v, go.Transform.Position.Y, go.Transform.Position.Z); NotifyLiveChange(refreshMap: true); });
-        AddFloatRow(posCard, "Pos Y", (float)go.Transform.Position.Y, v => { go.Transform.Position = new Vector3(go.Transform.Position.X, v, go.Transform.Position.Z); NotifyLiveChange(refreshMap: true); });
-        AddFloatRow(posCard, "Pos Z", (float)go.Transform.Position.Z, v => { go.Transform.Position = new Vector3(go.Transform.Position.X, go.Transform.Position.Y, v); NotifyLiveChange(refreshMap: true); });
+        TextBox? bPosX = null, bPosY = null, bPosZ = null;
+        _syncPositionFields = () =>
+        {
+            if (bPosX != null && !bPosX.IsFocused) bPosX.Text = go.Transform.Position.X.ToString("0.###", CultureInfo.InvariantCulture);
+            if (bPosY != null && !bPosY.IsFocused) bPosY.Text = go.Transform.Position.Y.ToString("0.###", CultureInfo.InvariantCulture);
+            if (bPosZ != null && !bPosZ.IsFocused) bPosZ.Text = go.Transform.Position.Z.ToString("0.###", CultureInfo.InvariantCulture);
+        };
+        bPosX = AddFloatRow(posCard, "Pos X", (float)go.Transform.Position.X, v => { go.Transform.Position = new Vector3(v, go.Transform.Position.Y, go.Transform.Position.Z); NotifyLiveChange(refreshMap: true); });
+        bPosY = AddFloatRow(posCard, "Pos Y", (float)go.Transform.Position.Y, v => { go.Transform.Position = new Vector3(go.Transform.Position.X, v, go.Transform.Position.Z); NotifyLiveChange(refreshMap: true); });
+        bPosZ = AddFloatRow(posCard, "Pos Z", (float)go.Transform.Position.Z, v => { go.Transform.Position = new Vector3(go.Transform.Position.X, go.Transform.Position.Y, v); NotifyLiveChange(refreshMap: true); });
     }
 
     void BuildSceneSetupInspector()
@@ -1278,7 +1382,24 @@ public partial class SolarSystemCreatorPanel : UserControl
 
             var texRow = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("118,*,Auto"), Margin = new Thickness(0, 0, 0, 4) };
             texRow.Children.Add(new TextBlock { Text = "Sky / HDRI", Classes = { "ss-label" } });
-            var pathBox = new TextBox { Text = sky.Mode == SkyMode.Hdri ? (sky.HdriPath ?? "") : (sky.TexturePath ?? ""), Height = 24, FontSize = 10.5 };
+            var pathBox = new TextBox { Text = sky.Mode == SkyMode.Hdri ? (sky.HdriPath ?? "") : (sky.TexturePath ?? "") };
+            void CommitSkyPath()
+            {
+                var p = pathBox.Text?.Trim() ?? "";
+                if (p.EndsWith(".hdr", StringComparison.OrdinalIgnoreCase))
+                {
+                    sky.Mode = SkyMode.Hdri;
+                    sky.HdriPath = p;
+                }
+                else
+                {
+                    sky.Mode = SkyMode.Gradient;
+                    sky.TexturePath = string.IsNullOrEmpty(p) ? null : p;
+                }
+                NotifyLiveChange();
+            }
+            pathBox.LostFocus += (_, _) => CommitSkyPath();
+            pathBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { CommitSkyPath(); e.Handled = true; } };
             Grid.SetColumn(pathBox, 1);
             texRow.Children.Add(pathBox);
             var pick = new Button { Classes = { "ss-pill" }, Content = "…", Margin = new Thickness(4, 0, 0, 0) };
@@ -1345,17 +1466,21 @@ public partial class SolarSystemCreatorPanel : UserControl
 
     bool IsInFloatingWindow() => TopLevel.GetTopLevel(this) is not MainWindow;
 
-    void OnCreateNewBiomeMap(GameObject planetGo, PlanetTerrain pt)
+    void OnCreateNewBiomeMap(GameObject planetGo, PlanetTerrain pt, bool forceVoxelWater = false)
     {
         try
         {
+            bool useVoxel = forceVoxelWater || pt.UseVoxelWater;
             var (rel, abs) = SolarSystemBuilder.CreateNewBiomeGraphFile(
                 $"{planetGo.Name}Biomes",
                 SelectedArchetype(),
-                assignToPlanet: pt);
+                assignToPlanet: pt,
+                useVoxelWater: useVoxel,
+                voxelWaterResolution: pt.VoxelWaterResolution,
+                voxelWaterFloodCaves: pt.VoxelWaterFloodCaves);
             NotifyLiveChange(refreshMap: true, refreshOutliner: true);
             RebuildInspector();
-            UpdateStatus($"Created & assigned new biome map '{rel}'.");
+            UpdateStatus($"Created & assigned new biome map '{rel}'" + (useVoxel ? " (3D Voxel Water ON)." : "."));
 
             var main = ResolveMainWindow();
             main?.OpenBiomeGraphEditor(abs, preferFloat: IsInFloatingWindow());

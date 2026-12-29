@@ -526,7 +526,10 @@ public static class SolarSystemBuilder
     public static (string RelPath, string AbsPath) CreateNewBiomeGraphFile(
         string graphName,
         PlanetArchetype archetype = PlanetArchetype.TemperateOcean,
-        PlanetTerrain? assignToPlanet = null)
+        PlanetTerrain? assignToPlanet = null,
+        bool useVoxelWater = false,
+        int voxelWaterResolution = 16,
+        bool voxelWaterFloodCaves = true)
     {
         string safeName = SanitizeFileName(string.IsNullOrWhiteSpace(graphName) ? "NewPlanetBiomes" : graphName.Trim());
         if (!safeName.EndsWith(".biomegraph", StringComparison.OrdinalIgnoreCase))
@@ -545,6 +548,12 @@ public static class SolarSystemBuilder
         }
 
         var graph = BuildBiomeGraphForArchetype(archetype);
+        if (graph.OutputNode is { } output)
+        {
+            output.UseVoxelWater = useVoxelWater;
+            output.VoxelWaterResolution = Math.Clamp(voxelWaterResolution, 8, 32);
+            output.VoxelWaterFloodCaves = voxelWaterFloodCaves;
+        }
         graph.SaveToFile(absPath);
 
         string relPath = Path.GetRelativePath(root, absPath).Replace('\\', '/');

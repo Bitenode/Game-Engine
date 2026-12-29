@@ -40,6 +40,10 @@ public sealed class PlanetTerrain : Behavior
     [Persist] public int Seed { get; set; } = 42;
     [Persist] public bool EnableCaves { get; set; } = true;
     [Persist] public bool EnableWater { get; set; } = true;
+    /// <summary>When true, builds 3D volumetric Transvoxel water chunks (can also be authored in the Biome Graph Output node).</summary>
+    [Persist] public bool UseVoxelWater { get; set; } = false;
+    [Persist, Range(8, 32)] public int VoxelWaterResolution { get; set; } = 16;
+    [Persist] public bool VoxelWaterFloodCaves { get; set; } = true;
 
     // ── Customizable planet water surface rendering ──
     [Persist, Range(0f, 3f)] public float WaterWaveScale { get; set; } = 1.0f;
@@ -343,6 +347,9 @@ public sealed class PlanetTerrain : Behavior
         _config.LodDistanceMultiplier = LodDistanceMultiplier;
         _config.Seed = Seed;
         _config.EnableCaves = EnableCaves;
+        _config.UseVoxelWater = UseVoxelWater;
+        _config.VoxelWaterResolution = Math.Clamp(VoxelWaterResolution, 8, 32);
+        _config.VoxelWaterFloodCaves = VoxelWaterFloodCaves;
         _config.MaxActiveChunks = Math.Max(64, MaxActiveChunks);
         _config.MacroFrequency = MacroFrequency;
         _config.RidgeStrength = RidgeStrength;
@@ -561,6 +568,9 @@ public sealed class PlanetTerrain : Behavior
         _config.MaxActiveChunks = Math.Max(16, MaxActiveChunks);
         _config.EnableAdaptiveScheduling = EnableAdaptiveScheduling;
         _config.EnableCaves = EnableCaves;
+        _config.UseVoxelWater = UseVoxelWater;
+        _config.VoxelWaterResolution = Math.Clamp(VoxelWaterResolution, 8, 32);
+        _config.VoxelWaterFloodCaves = VoxelWaterFloodCaves;
 
         if (updateWater)
         {
@@ -1194,9 +1204,12 @@ public sealed class PlanetTerrain : Behavior
 
         sphereDir = SN.Vector3.Normalize(sphereDir);
         int frame = Time.frameCount;
+        float worldR = MathF.Max(1f, _config.EffectiveWorldRadius * GetWorldRadiusScale());
+        // Meter-scaled ~0.35 m cache tolerance (old fixed dot > 0.9997 was 245 m on a 10x planet!).
+        float arcDistSq = (sphereDir - _waterColDir).LengthSquared() * (worldR * worldR);
         if (frame == _waterColFrame
-            && MathF.Abs(occupantRadius - _waterColOccupant) < 0.4f
-            && SN.Vector3.Dot(sphereDir, _waterColDir) > 0.9997f)
+            && MathF.Abs(occupantRadius - _waterColOccupant) < 0.35f
+            && arcDistSq < 0.12f)
         {
             waterWorldR = _waterColWaterR;
             crustWorldR = _waterColCrustR;
@@ -1207,6 +1220,34 @@ public sealed class PlanetTerrain : Behavior
         float scale = GetWorldRadiusScale();
         crustWorldR = SampleStandWorldRadius(sphereDir);
         float seaR = GetOceanFillWorldRadius();
+        bool voxelFlood = _config.UseVoxelWater && _config.VoxelWaterFloodCaves;
+
+        // Voxel water cave/canal flood: open cave air or dug pits below sea level become swimmable water.
+        // Only flood underground air when the column is actually an ocean/coastal basin or dug below sea level.
+        if (voxelFlood && occupantRadius <= seaR + 1.5f)
+        {
+            if (occupantRadius < crustWorldR - 0.75f)
+            {
+                bool coastalOrBasin = crustWorldR < seaR + 28f || PlanetSurfaceUtility.IsOceanBasinColumn(_config, sphereDir);
+                var occWorld = GetWorldCenter() + sphereDir * occupantRadius;
+                if (coastalOrBasin && TrySampleWorldDensity(occWorld, out float occDens) && occDens > 0.05f)
+                {
+                    var caveSample = new PlanetWaterSurfaceSample(
+                        seaR / MathF.Max(1e-4f, scale), 1f, 0, PlanetWaterKind.Ocean, 0);
+                    return CacheWaterColumn(sphereDir, occupantRadius, true, seaR, crustWorldR, caveSample,
+                        out waterWorldR, out crustWorldR, out sample);
+                }
+                return CacheWaterColumn(sphereDir, occupantRadius, false, 0f, crustWorldR, PlanetWaterSurfaceSample.Empty,
+                    out waterWorldR, out crustWorldR, out sample);
+            }
+            if (crustWorldR < seaR - 0.20f)
+            {
+                var canalSample = new PlanetWaterSurfaceSample(
+                    seaR / MathF.Max(1e-4f, scale), 1f, 0, PlanetWaterKind.Ocean, 0);
+                return CacheWaterColumn(sphereDir, occupantRadius, true, seaR, crustWorldR, canalSample,
+                    out waterWorldR, out crustWorldR, out sample);
+            }
+        }
 
         // Below the floor is ground, not a water column. A dig that drops the body
         // under the shell must not start swimming inside the planet.
@@ -3013,6 +3054,9 @@ public sealed class PlanetTerrain : Behavior
             RiverAllowedBiomes = src.RiverAllowedBiomes?.ToArray() ?? Array.Empty<string>(),
             WaterBodies = CloneWaterBodies(src.WaterBodies),
             WaterPaths = CloneWaterPaths(src.WaterPaths),
+            UseVoxelWater = src.UseVoxelWater,
+            VoxelWaterResolution = src.VoxelWaterResolution,
+            VoxelWaterFloodCaves = src.VoxelWaterFloodCaves,
             VoxelIsoSearchRange = src.VoxelIsoSearchRange,
             VoxelIsoSearchSteps = src.VoxelIsoSearchSteps,
             MaxEditCommandsPerUpdate = src.MaxEditCommandsPerUpdate,
@@ -3111,6 +3155,12 @@ public sealed class PlanetTerrain : Behavior
         _config.RiverAllowedBiomes = result.RiverAllowedBiomes ?? Array.Empty<string>();
         _config.WaterBodies = CloneWaterBodies(result.WaterBodies);
         _config.WaterPaths = CloneWaterPaths(result.WaterPaths);
+        _config.UseVoxelWater = result.UseVoxelWater;
+        _config.VoxelWaterResolution = Math.Clamp(result.VoxelWaterResolution, 8, 32);
+        _config.VoxelWaterFloodCaves = result.VoxelWaterFloodCaves;
+        UseVoxelWater = result.UseVoxelWater;
+        VoxelWaterResolution = _config.VoxelWaterResolution;
+        VoxelWaterFloodCaves = result.VoxelWaterFloodCaves;
         _config.RecipeHash = result.RecipeHash;
         _config.ScalarGraph = result.Recipe?.ScalarGraph;
         _config.HeightProgramSlot = result.Recipe?.HeightProgramSlot ?? -1;

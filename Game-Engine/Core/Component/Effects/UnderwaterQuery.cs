@@ -104,7 +104,12 @@ namespace Game_Engine.Core.Component
                 if (depth < 0.28f || depth <= bestDepth)
                     continue;
                 if (distToCenter < crustWorld - 2.5f)
-                    continue;
+                {
+                    bool floodedCave = planet.Config.UseVoxelWater && planet.Config.VoxelWaterFloodCaves
+                        && planet.TrySampleWorldDensity(worldPos, out float camDens) && camDens > 0.05f;
+                    if (!floodedCave)
+                        continue;
+                }
 
                 var tintSource = ResolveWaterTint(planet, waterSample);
                 bestDepth = depth;

@@ -67,6 +67,10 @@ public sealed class PlanetRecipe
     public AuroraRecipe[] Auroras { get; set; } = Array.Empty<AuroraRecipe>();
     public PlanetPhysicsRecipe[] PlanetPhysics { get; set; } = Array.Empty<PlanetPhysicsRecipe>();
     public AmbientSoundscapeRecipe[] AmbientSoundscapes { get; set; } = Array.Empty<AmbientSoundscapeRecipe>();
+    //  Voxel Water
+    public bool UseVoxelWater { get; set; } = false;
+    public int VoxelWaterResolution { get; set; } = 16;
+    public bool VoxelWaterFloodCaves { get; set; } = true;
 }
 
 public sealed class ClimateRecipe

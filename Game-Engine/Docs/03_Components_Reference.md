@@ -549,6 +549,7 @@ Planet terrain component for cube-sphere worlds with a **height-cubemap shell**,
 | `Seed`                  | `int`   | `42`    | Planet generation seed |
 | `EnableCaves`           | `bool`  | `true`  | Enable interior cave carving (per-biome `CavesEnabled` still applies) |
 | `EnableWater`           | `bool`  | `true`  | Enable planet water (orbit shell + per-chunk patches) |
+| `UseVoxelWater` / `VoxelWaterResolution` / `VoxelWaterFloodCaves` | `bool` / `int` / `bool` | `false` / `16` / `true` | Build 3D volumetric Transvoxel water chunks (`PlanetVoxelWaterGenerator`, synced from Biome Graph `Output` node) and flood dug trenches/caves below sea level |
 | `WaterWaveScale` / `WaterWaveSpeed` | `float` | `1` | Gerstner swell size and animation (0–3) |
 | `WaterRippleStrength` / `WaterRippleScale` | `float` | `1` / `1` | Procedural surface ripple normal strength and scale |
 | `WaterRoughness` | `float` | `0.08` | GGX sun-glint roughness |

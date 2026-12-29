@@ -952,7 +952,7 @@ static class EditorGuideContent
                 "Bake cache: Library/Cache/PlanetBake/ — reused when recipe, seed and radius match.",
                 "PlanetAtmosphere per planet draws sky and clouds (not the Skybox). PlanetWeatherController can drive soft land fog tinted by time-of-day on the planet; no rain or snow underwater.",
                 "Default Radius is 1000. Worlds can go to 10× (10000); continents stay planet-scale and mountain ranges are taller.",
-                "Water: per-chunk patches with Gerstner swells, procedural ripples, GGX sun glint, foam, and subsurface turquoise scatter — tune Water Wave/Ripple/Foam fields on PlanetTerrain. Lava (calderas + graph LavaRiver) uses procedural pahoehoe basalt (Voronoi crust, blackbody glow, thermal heave); lava is not swim water.",
+                "Water: per-chunk patches (or 3D volumetric Voxel Water — toggle Voxel Water (3D) in the Biome Graph toolbar / Output node or Solar System Creator so dug canals and caves below sea level flood!) with Gerstner swells, procedural ripples, GGX sun glint, foam, and subsurface turquoise scatter — tune Water Wave/Ripple/Foam fields on PlanetTerrain. Lava (calderas + graph LavaRiver) uses procedural pahoehoe basalt (Voronoi crust, blackbody glow, thermal heave); lava is not swim water.",
                 "Swim: PlanetPlayerSpawner + RigidbodyPlayer — surface float (camera dry), Ctrl dive, Space rise; underwater post when the head is ~0.3 m below the local water table.",
                 "PlanetTool (Play): digs along the Game View ray; [ and ] change radius, - and = change strength, R refreshes the target planet.",
             ],

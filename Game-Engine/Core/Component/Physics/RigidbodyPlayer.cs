@@ -171,6 +171,8 @@ namespace Game_Engine.Core.Component
             _collisionCacheTime = float.NegativeInfinity;
             _collisionCacheDir = new SN.Vector3(float.NaN);
             _collisionCacheR = 0f;
+            _cachedStandCrustR = 0f;
+            _cachedStandWaterR = 0f;
             // Remesh lag: keep steep eye clearance armed briefly after a dig.
             _steepSurfaceUntil = MathF.Max(Time.time, Time.fixedTime) + 0.75f;
         }
@@ -776,6 +778,58 @@ namespace Game_Engine.Core.Component
             };
         }
 
+        /// <summary>
+        /// Decide whether the player should be in planet swim mode given the local water table,
+        /// crust height, body radial distance, and capsule half-height. Requires real waist-deep
+        /// water to enter and exits cleanly on shallow shores / dry land so digging near water
+        /// never traps the player swimming across land.
+        /// </summary>
+        internal static bool ShouldPlanetSwim(
+            bool wasInWater,
+            float waterSurfaceR,
+            float crustR,
+            float bodyDist,
+            float capsuleHalfH)
+        {
+            float halfH = MathF.Max(0.4f, capsuleHalfH);
+            float waterDepth = waterSurfaceR - crustR;
+            // Enter only in genuinely swimmable water (~waist deep); exit cleanly on shallow banks.
+            float enterDepth = MathF.Max(0.85f, halfH * 0.72f);
+            float exitDepth = MathF.Max(0.45f, halfH * 0.42f);
+            if (waterDepth < (wasInWater ? exitDepth : enterDepth))
+                return false;
+
+            float maxAboveWater = wasInWater ? MathF.Max(0.9f, halfH * 0.65f) : MathF.Max(0.45f, halfH * 0.35f);
+            if (bodyDist > waterSurfaceR + maxAboveWater)
+                return false;
+
+            return true;
+        }
+
+        void ExitPlanetSwim(SN.Vector3 up, float dt)
+        {
+            bool wasSwimming = IsPlanetSwimming || _planetInWater;
+            _planetInWater = false;
+            _planetDiving = false;
+            _planetWasDiving = false;
+            IsPlanetSwimming = false;
+            IsPlanetSubmerged = false;
+            PlanetSubmergeDepth = 0f;
+            _planetSubmergedLatch = false;
+            _swimPlanarVel = SN.Vector3.Zero;
+            _swimRadialVel *= MathF.Max(0f, 1f - dt * 5f);
+            _cachedStandWaterR = 0f;
+            if (wasSwimming)
+            {
+                // Force upright re-alignment immediately — ApplyPlanetSwimPose laid the body flat
+                // and Update() would otherwise skip AlignLocalUp if the mouse yaw didn't move.
+                _lastAlignYaw = float.NaN;
+                _lastAlignUp = SN.Vector3.Zero;
+                var uprightUp = up.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(up) : SN.Vector3.UnitY;
+                TransformUtil.AlignLocalUp(Transform, uprightUp, SurfaceForward(uprightUp));
+            }
+        }
+
         void SwimOnPlanet(
             float dt,
             PlanetTerrain planet,
@@ -904,9 +958,32 @@ namespace Game_Engine.Core.Component
             dist = (pos - center).Length();
             depth = waterSurfaceR - dist;
 
+            // Re-sample crust height at the NEW post-move column so swimming onto dry land
+            // or a dug shoreline never clamps the player under the rising terrain!
+            float liveCrustR = SampleCollisionRadiusCached(planet, up);
+            if (liveCrustR > 1f)
+                crustR = liveCrustR;
+
+            float exitDepth = MathF.Max(0.45f, capsuleH * 0.42f);
+            if (waterSurfaceR - crustR < exitDepth)
+            {
+                // Swam onto shallow shore / dry land — stand upright on the crust and exit swim!
+                float standR = crustR + capsuleH;
+                pos = center + up * MathF.Max(dist, standR);
+                pos = SweepAgainstWorld(movedFrom, pos, center, radius, capsuleH);
+                Transform.Position = new Vector3(pos.X, pos.Y, pos.Z);
+                ExitPlanetSwim(up, dt);
+                if (_rb != null)
+                {
+                    _rb.Velocity = SN.Vector3.Zero;
+                    _rb.ApplyPlayerPlanetStand(true, up, up);
+                }
+                return;
+            }
+
             float bedR = crustR + radius;
             float minR = bedR;
-            float maxR = wantsDive ? waterSurfaceR + 0.35f : waterSurfaceR + 1.35f;
+            float maxR = MathF.Max(minR, wantsDive ? waterSurfaceR + 0.35f : waterSurfaceR + 1.35f);
             float clampedDist = Math.Clamp(dist, minR, maxR);
             if (MathF.Abs(clampedDist - dist) > 1e-4f)
             {
@@ -1543,12 +1620,11 @@ namespace Game_Engine.Core.Component
                         out var waterUp, out float bodyDist, out float waterSurfaceR, out float crustR, out var waterSample))
                 {
                     bool wantsDive = _diveHeld && !_jumpHeld;
-
                     bool wasInWater = _planetInWater;
-                    float wadeDepth = waterSurfaceR - bodyDist;
-                    bool inWater = true;
-                    if (wasInWater && (wadeDepth < -1.6f || crustR > waterSurfaceR + 1.4f))
-                        inWater = false;
+                    float capsuleHalfH = _capsule != null
+                        ? MathF.Max(MathF.Max(0.05f, _capsule.Radius), _capsule.Height * 0.5f)
+                        : 1f;
+                    bool inWater = ShouldPlanetSwim(wasInWater, waterSurfaceR, crustR, bodyDist, capsuleHalfH);
 
                     if (inWater)
                     {
@@ -1569,28 +1645,13 @@ namespace Game_Engine.Core.Component
                     }
                     else
                     {
-                        _planetDiving = false;
-                        IsPlanetSwimming = false;
-                        IsPlanetSubmerged = false;
-                        PlanetSubmergeDepth = 0f;
-                        _planetSubmergedLatch = false;
-                        _swimPlanarVel = SN.Vector3.Zero;
-                        _swimRadialVel *= MathF.Max(0f, 1f - dt * 5f);
-                        _cachedStandWaterR = 0f;
+                        ExitPlanetSwim(planetUp, dt);
                         WalkOnPlanetSurface(dt, planetUp, planet, _planetCenter);
                     }
                 }
                 else
                 {
-                    _planetInWater = false;
-                    _planetDiving = false;
-                    IsPlanetSwimming = false;
-                    IsPlanetSubmerged = false;
-                    PlanetSubmergeDepth = 0f;
-                    _planetSubmergedLatch = false;
-                    _swimPlanarVel = SN.Vector3.Zero;
-                    _swimRadialVel *= MathF.Max(0f, 1f - dt * 4f);
-                    _cachedStandWaterR = 0f;
+                    ExitPlanetSwim(planetUp, dt);
                     WalkOnPlanetSurface(dt, planetUp, planet, _planetCenter);
                 }
                 return;
