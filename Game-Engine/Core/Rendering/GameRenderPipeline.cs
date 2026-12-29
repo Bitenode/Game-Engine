@@ -451,8 +451,7 @@ public static class GameRenderPipeline
             if (planet?.Config == null) continue;
             // Drawn into the G-buffer by RenderPlanetTerrainGBuffer; vegetation below stays forward.
             if (TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, planetGBufferAvailable)) continue;
-            var tp = planet.gameObject?.Transform?.Position;
-            var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+            var pc = planet.GetWorldCenter();
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
             var planetLit = ShadowSampling.SelectLit(g, res.PlanetTerrain, ShaderSources.Paths.PlanetTerrainVert, ShaderSources.Paths.PlanetTerrainFrag);
             SceneRenderer.RenderPlanetTerrain(g, planetLit, res.Cache, view, proj, planet, atmo,
@@ -499,8 +498,7 @@ public static class GameRenderPipeline
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
             if (planet?.Config == null || !TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, deferredAvailable: true)) continue;
-            var tp = planet.gameObject?.Transform?.Position;
-            var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+            var pc = planet.GetWorldCenter();
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
             SceneRenderer.RenderPlanetTerrain(g, shader, res.Cache, view, proj, planet, atmo,
                 lightDir, diffuseK, camPos, pc, shadowFbo, shadowVP, cascadedShadow: cascadedShadow);
@@ -555,8 +553,7 @@ public static class GameRenderPipeline
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
                 if (planet?.Config == null) continue;
-                var tp = planet.gameObject?.Transform?.Position;
-                var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetAtmosphere(g, res.PlanetAtmosphere, res.Cache, view, proj, planet, atmo, camPos, pc);
             }
@@ -566,8 +563,7 @@ public static class GameRenderPipeline
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
                 if (planet?.Config == null) continue;
-                var tp = planet.gameObject?.Transform?.Position;
-                var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache, view, proj, planet, atmo, camPos, pc);
             }
@@ -580,8 +576,7 @@ public static class GameRenderPipeline
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
                 if (planet?.Config == null) continue;
-                var tp = planet.gameObject?.Transform?.Position;
-                var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetClouds(g, res.PlanetCloud, res.Cache, view, proj, planet, atmo, camPos, pc, Time.time);
             }
@@ -594,8 +589,7 @@ public static class GameRenderPipeline
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
                 if (planet?.Config == null) continue;
-                var tp = planet.gameObject?.Transform?.Position;
-                var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetWater(g, res.PlanetWater, res.Cache, view, proj, planet, atmo,
                     lightDir, diffuseK, camPos, pc, planet.Config.SeaLevel);

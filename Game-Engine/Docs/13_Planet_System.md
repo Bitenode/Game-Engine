@@ -664,7 +664,7 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 | `PlanetAssetIO.cs` | `.planet` DTO + `.planetvox` sidecar (atomic save, `.bak` load fallback) + path normalization |
 | `PlanetWaterSimulation.cs` | Runtime water simulation state for planet rendering integration |
 | `PlanetWaterVoxelGenerator.cs` | Water-related voxel contribution utilities |
-| `SolarSystemBuilder.cs` | Scene-side builder for the Solar System Creator: preset systems, planet/moon/star/belt creation, non-overlapping orbit placement, biome graph creation/assignment, and lat/lon surface object placement |
+| `SolarSystemBuilder.cs` | Scene-side builder for the Solar System Creator: preset systems, planet/moon/star/belt creation, non-overlapping orbit placement, 3D envelope overlap detection/resolution (`FindOverlappingBodies` / `ResolveAllOverlaps`), biome graph creation/assignment, and lat/lon surface object placement |
 
 ### Noise folder (`Core/Noise/`)
 
@@ -770,7 +770,7 @@ For planet traversal:
 - Scene compile applies graph results live and triggers `SceneService.NotifyChanged()`
 
 Recommended setup:
-- **Fastest path:** click **Solar System** in the top bar (or **Window → New ▸ New Solar System Tab**) to open the floating **Solar System Creator** (`SolarSystemCreatorPanel`), generate a preset system or click **`+ Planet`**, create/assign a `.biomegraph` right from the **Biome Map** card, and click **`Ensure Playable`** to add any missing Skybox, Sun, Main Camera, and Player Spawner.
+- **Fastest path:** click **Solar System** in the top bar (or **Window → New ▸ New Solar System Tab**) to open the floating **Solar System Creator** (`SolarSystemCreatorPanel`) with its true-scale 3D space viewport (`3D Iso` / `Top` / `Side`, `Fix Overlaps`), generate a preset system or click **`+ Planet`** / **`+ Moon`**, create/assign a `.biomegraph` right from the **Biome Map** card, and click **`Ensure Playable`** to add any missing Skybox, Sun, Main Camera, and Player Spawner. Parented moons render at their accumulated world transform across terrain, water, atmosphere, clouds, rings, and vegetation passes.
 - **Manual setup:**
 1. Add `PlanetTerrain` to a root GameObject
 2. Add `PlanetPlayerSpawner` to the planet (or any scene object) **or** manually add a player with `RigidbodyPlayer` + `Rigidbody` + `CapsuleCollider`. Spawn stands on `SampleCollisionRadius` (same radius the motor snaps to) — not an isosurface / density ray that can hit a pit. `EnsureSunLight` **enables** an existing directional light (and turns on shadows) instead of ignoring it or spawning a second sun. With **`AttachPostProcess`** (default **on**), spawn also adds a global `PostProcessVolume` on the player camera with lighter bloom (fewer iterations), ACES color grading, vignette, and FXAA; **SSAO is off on desktop** and **light SSAO (12 samples) on Xbox UWP** for deferred validation — for SSR, TAA or volumetric fog put your own `PostProcessVolume` on the camera (the spawner then leaves it alone) or turn on **Default effects** in Quality Settings (bloom, AO, TAA); set **`AttachPostProcess: false`** in the scene to skip. Fog stays off so `PlanetWeatherController` can drive it when present

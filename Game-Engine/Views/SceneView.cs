@@ -1962,8 +1962,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             var atmo = planet.Atmosphere;
             if (atmo == null || !atmo.Enabled) continue;
 
-            var p = planet.gameObject.Transform.Position;
-            var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+                var center = planet.GetWorldCenter();
             float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.EffectiveWorldRadius;
             float atmoR = groundR + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
             if ((camPos - center).LengthSquared() <= atmoR * atmoR)
@@ -2184,8 +2183,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
                     if (planet?.Config == null) continue;
-                    var tp = planet.gameObject?.Transform?.Position;
-                    var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                    var pc = planet.GetWorldCenter();
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetAtmosphere(g, res.PlanetAtmosphere, res.Cache,
                         view, proj, planet, atmo, camPos, pc);
@@ -2196,8 +2194,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
                     if (planet?.Config == null) continue;
-                    var tp = planet.gameObject?.Transform?.Position;
-                    var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                    var pc = planet.GetWorldCenter();
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache,
                         view, proj, planet, atmo, camPos, pc);
@@ -2210,8 +2207,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
                     if (planet?.Config == null) continue;
-                    var tp = planet.gameObject?.Transform?.Position;
-                    var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                    var pc = planet.GetWorldCenter();
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetClouds(g, res.PlanetCloud, res.Cache,
                         view, proj, planet, atmo, camPos, pc, (float)Core.Time.time);
@@ -2224,8 +2220,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
                     if (planet?.Config == null) continue;
-                    var tp = planet.gameObject?.Transform?.Position;
-                    var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                    var pc = planet.GetWorldCenter();
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetWater(g, res.PlanetWater, res.Cache,
                         view, proj, planet, atmo, SN.Vector3.Normalize(-L), DiffuseK, camPos,

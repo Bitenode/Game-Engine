@@ -120,7 +120,21 @@ public partial class SolarSystemCreatorPanel : UserControl
         BtnAddBelt.Click += (_, _) => OnAddBelt();
         BtnEnsurePlayable.Click += (_, _) => OnEnsurePlayable();
         BtnRefresh.Click += (_, _) => RefreshAll(fitMap: false);
+        BtnViewIso.Click += (_, _) => MapCanvas.SetViewIso();
+        BtnViewTop.Click += (_, _) => MapCanvas.SetViewTop();
+        BtnViewSide.Click += (_, _) => MapCanvas.SetViewSide();
         BtnFitMap.Click += (_, _) => MapCanvas.FitAll();
+        BtnFixOverlaps.Click += (_, _) =>
+        {
+            _suppressSceneRefresh = true;
+            int moved;
+            try { moved = SolarSystemBuilder.ResolveAllOverlaps(minGap: 600f); }
+            finally { _suppressSceneRefresh = false; }
+            RefreshAll(fitMap: true);
+            UpdateStatus(moved > 0
+                ? $"Resolved 3D overlaps (adjusted {moved} body clearance step(s))."
+                : "No overlapping planets, rings, or belts detected in 3D space.");
+        };
         BtnFrameSelected.Click += (_, _) => FrameSelectedInScene();
         BtnSceneSetup.Click += (_, _) =>
         {

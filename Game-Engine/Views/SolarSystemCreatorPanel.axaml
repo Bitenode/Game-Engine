@@ -240,11 +240,16 @@
 			<Grid Grid.Column="2">
 				<local:SolarSystemMapCanvas x:Name="MapCanvas"/>
 
-				<!-- Floating Map Controls Overlay -->
+				<!-- Floating 3D Map Controls Overlay -->
 				<Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10"
 						Background="#CC0F182A" BorderBrush="#2E456E" BorderThickness="1" CornerRadius="6" Padding="5,4">
 					<StackPanel Orientation="Horizontal" Spacing="5">
+						<Button x:Name="BtnViewIso" Classes="ss-pill" Content="3D Iso"/>
+						<Button x:Name="BtnViewTop" Classes="ss-pill" Content="Top"/>
+						<Button x:Name="BtnViewSide" Classes="ss-pill" Content="Side"/>
 						<Button x:Name="BtnFitMap" Classes="ss-pill" Content="Fit All"/>
+						<Button x:Name="BtnFixOverlaps" Classes="ss-pill" Content="Fix Overlaps"
+								ToolTip.Tip="Automatically push overlapping planets, rings, and belts apart in 3D space"/>
 						<Button x:Name="BtnFrameSelected" Classes="ss-pill" Content="Frame in Scene"/>
 						<Button x:Name="BtnSceneSetup" Classes="ss-pill" Content="Scene Setup"/>
 					</StackPanel>

@@ -184,4 +184,41 @@ public sealed class SolarSystemBuilderTests : IDisposable
         var sunMidnight = new V(atmo.SunDirectionX, atmo.SunDirectionY, atmo.SunDirectionZ);
         Assert.True(V.Distance(sunNoon, sunMidnight) > 0.25f);
     }
+
+    [Fact]
+    public void PresetSystems_HaveNo3DOverlaps_AndResolveOverlapsSeparatesBodies()
+    {
+        foreach (var preset in Enum.GetValues<SolarSystemPreset>())
+        {
+            SceneService.Clear();
+            SolarSystemBuilder.GeneratePresetSystem(preset, clearExistingBodies: true);
+            var snap = SolarSystemBuilder.ScanScene();
+            var overlaps = SolarSystemBuilder.FindOverlappingBodies(snap);
+            Assert.True(overlaps.Count == 0, $"Preset {preset} had {overlaps.Count} overlapping bodies: {string.Join(", ", overlaps.Select(o => o.Name))}");
+
+            // Parented moons must report world center including their parent planet's translation
+            foreach (var p in snap.Planets)
+            {
+                var pt = p.Behaviors.OfType<PlanetTerrain>().Single();
+                var expected = SceneGraphUtil.AccumulateWorld(p).Translation;
+                Assert.True(V.Distance(pt.GetWorldCenter(), expected) < 0.01f,
+                    $"Planet '{p.Name}' GetWorldCenter {pt.GetWorldCenter()} != AccumulateWorld {expected}");
+            }
+        }
+
+        // Deliberately overlap two planets and confirm FindOverlappingBodies + ResolveAllOverlaps fixes it
+        SceneService.Clear();
+        SolarSystemBuilder.CreatePlanet(new SolarSystemBuilder.PlanetCreateOptions
+        {
+            Name = "A", Radius = 1000f, WorldPosition = V.Zero, AddAtmosphere = true, AddWeather = false, AddVegetation = false
+        });
+        SolarSystemBuilder.CreatePlanet(new SolarSystemBuilder.PlanetCreateOptions
+        {
+            Name = "B", Radius = 1000f, WorldPosition = new V(500f, 0f, 0f), AddAtmosphere = true, AddWeather = false, AddVegetation = false
+        });
+        Assert.Equal(2, SolarSystemBuilder.FindOverlappingBodies().Count);
+        int moved = SolarSystemBuilder.ResolveAllOverlaps(minGap: 500f);
+        Assert.True(moved > 0);
+        Assert.Empty(SolarSystemBuilder.FindOverlappingBodies());
+    }
 }

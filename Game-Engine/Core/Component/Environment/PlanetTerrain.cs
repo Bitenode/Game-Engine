@@ -2101,7 +2101,7 @@ public sealed class PlanetTerrain : Behavior
     void RefreshWorldXformCache()
     {
         int f = Time.frameCount;
-        if (f == _worldXformFrame && f != 0)
+        if (SceneService.PlayMode && f == _worldXformFrame && f != 0)
             return;
         _worldXformFrame = f;
         if (gameObject == null)

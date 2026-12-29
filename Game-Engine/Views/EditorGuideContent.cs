@@ -945,7 +945,7 @@ static class EditorGuideContent
         new(true, "Planet system",
             "PlanetTerrain builds a cube-sphere planet from a biome graph, with chunked LOD, voxel dig/build edits, vegetation, fauna, atmosphere and weather.",
             [
-                "Solar System Creator (top bar Solar System button or Window → New ▸ New Solar System Tab): visual 2D orbital map, preset system generator (Earth & Moon, Binary Horizon, Alien Nebula, 4-World System), live planet/moon/star/asteroid-belt editor, one-click + New Biome Map or existing graph picker, and surface scene-object placement.",
+                "Solar System Creator (top bar Solar System button or Window → New ▸ New Solar System Tab, auto-floats): true-scale 3D space viewport (Right-drag orbit, Left-drag XZ, Shift+drag Y, 3D Iso / Top / Side, Fix Overlaps), preset system generator (Earth & Moon, Binary Horizon, Alien Nebula, 4-World System), live planet/moon/star/asteroid-belt editor, one-click + New Biome Map or existing graph picker, and surface scene-object placement.",
                 "Starter graph: Assets/Standard Assets/BiomeGraph/PlanetBiomes.biomegraph.",
                 "Biome Graph panel: + Add Node ▾, Delete, Save, Load, Compile, New Default, Preview, Validate, Undo, Redo.",
                 "Inspector planet brushes: Dig, Build, Smooth, Flatten with Radius / Strength / Falloff. Releasing the mouse saves the voxel edits (.planetvox sidecar).",

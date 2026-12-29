@@ -133,6 +133,118 @@ public static class SolarSystemBuilder
         return results;
     }
 
+    /// <summary>True 3D outer envelope radius of a planet (including atmosphere &amp; rings), belt, or star.</summary>
+    public static float GetBodyEnvelopeRadius(GameObject go)
+    {
+        if (go == null) return 0f;
+        var pt = go.Behaviors.OfType<PlanetTerrain>().FirstOrDefault();
+        if (pt != null)
+        {
+            float scale = pt.GetWorldRadiusScale();
+            float r = MathF.Max(1f, pt.Radius * scale);
+            var atmo = go.Behaviors.OfType<PlanetAtmosphere>().FirstOrDefault();
+            float env = r;
+            if (atmo != null && atmo.Enabled)
+            {
+                env = MathF.Max(env, r + MathF.Max(0f, atmo.AtmosphereHeight * scale));
+                if (atmo.EnableRings)
+                    env = MathF.Max(env, r * MathF.Max(1.1f, atmo.RingOuterRadiusMul));
+            }
+            return env;
+        }
+        var af = go.Behaviors.OfType<AsteroidField>().FirstOrDefault();
+        if (af != null)
+            return MathF.Max(10f, af.FieldRadius);
+        if (go.Behaviors.Any(b => b is Light))
+            return 260f;
+        return 100f;
+    }
+
+    /// <summary>Return every planet/moon/belt whose 3D envelope overlaps another body in the scene.</summary>
+    public static HashSet<GameObject> FindOverlappingBodies(SolarSystemSnapshot? snap = null, float extraMargin = 40f)
+    {
+        snap ??= ScanScene();
+        var bodies = new List<(GameObject Go, SN.Vector3 Pos, float Env)>();
+        foreach (var p in snap.Planets)
+            bodies.Add((p, SceneGraphUtil.AccumulateWorld(p).Translation, GetBodyEnvelopeRadius(p)));
+        foreach (var b in snap.AsteroidBelts)
+            bodies.Add((b, SceneGraphUtil.AccumulateWorld(b).Translation, GetBodyEnvelopeRadius(b)));
+
+        var overlaps = new HashSet<GameObject>();
+        for (int i = 0; i < bodies.Count; i++)
+        {
+            for (int j = i + 1; j < bodies.Count; j++)
+            {
+                float minDist = bodies[i].Env + bodies[j].Env + extraMargin;
+                float dist = SN.Vector3.Distance(bodies[i].Pos, bodies[j].Pos);
+                if (dist < minDist)
+                {
+                    overlaps.Add(bodies[i].Go);
+                    overlaps.Add(bodies[j].Go);
+                }
+            }
+        }
+        return overlaps;
+    }
+
+    /// <summary>Push overlapping planets, moons, and asteroid belts apart in 3D space until every envelope clears.</summary>
+    public static int ResolveAllOverlaps(float minGap = 500f)
+    {
+        var snap = ScanScene();
+        var bodies = new List<GameObject>();
+        bodies.AddRange(snap.Planets);
+        bodies.AddRange(snap.AsteroidBelts);
+        if (bodies.Count < 2) return 0;
+
+        int moved = 0;
+        for (int iter = 0; iter < 16; iter++)
+        {
+            bool anyMoved = false;
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                for (int j = i + 1; j < bodies.Count; j++)
+                {
+                    var a = bodies[i];
+                    var b = bodies[j];
+                    var pa = SceneGraphUtil.AccumulateWorld(a).Translation;
+                    var pb = SceneGraphUtil.AccumulateWorld(b).Translation;
+                    float envA = GetBodyEnvelopeRadius(a);
+                    float envB = GetBodyEnvelopeRadius(b);
+                    float want = envA + envB + minGap;
+                    var delta = pb - pa;
+                    float dist = delta.Length();
+                    if (dist >= want) continue;
+
+                    SN.Vector3 pushDir;
+                    if (dist < 1e-3f)
+                    {
+                        float ang = (i * 1.618f + j * 2.399f) % MathF.Tau;
+                        pushDir = new SN.Vector3(MathF.Cos(ang), 0f, MathF.Sin(ang));
+                    }
+                    else
+                    {
+                        pushDir = delta / dist;
+                    }
+
+                    // Keep the first (usually home/spawn) body anchored and push the outer body outward
+                    var target = b;
+                    var nextPos = pa + pushDir * (want + 80f);
+                    SceneGraphUtil.SetPositionWorld(target, nextPos);
+                    moved++;
+                    anyMoved = true;
+                }
+            }
+            if (!anyMoved) break;
+        }
+
+        if (moved > 0)
+        {
+            SceneService.NotifyChanged();
+            SceneService.RequestFrame();
+        }
+        return moved;
+    }
+
     /// <summary>
     /// Suggest a non-overlapping orbital world position along the XZ ecliptic plane
     /// for a new planet of <paramref name="newRadius"/>.
@@ -147,15 +259,22 @@ public static class SolarSystemBuilder
         for (int i = 0; i < snap.Planets.Count; i++)
         {
             var p = snap.Planets[i];
-            var pt = p.Behaviors.OfType<PlanetTerrain>().FirstOrDefault();
-            float r = pt?.Radius ?? 1000f;
+            float env = GetBodyEnvelopeRadius(p);
             var pos = SceneGraphUtil.AccumulateWorld(p).Translation;
-            float dist = new SN.Vector2(pos.X, pos.Z).Length() + r;
+            float dist = new SN.Vector2(pos.X, pos.Z).Length() + env;
+            if (dist > maxExtent) maxExtent = dist;
+        }
+        for (int i = 0; i < snap.AsteroidBelts.Count; i++)
+        {
+            var b = snap.AsteroidBelts[i];
+            float env = GetBodyEnvelopeRadius(b);
+            var pos = SceneGraphUtil.AccumulateWorld(b).Translation;
+            float dist = new SN.Vector2(pos.X, pos.Z).Length() + env;
             if (dist > maxExtent) maxExtent = dist;
         }
 
-        float gap = MathF.Max(1600f, newRadius * 2.2f);
-        float orbitDist = maxExtent + gap + newRadius;
+        float gap = MathF.Max(1800f, newRadius * 2.4f);
+        float orbitDist = maxExtent + gap + newRadius * 1.4f;
         float angleRad = (snap.Planets.Count * 1.18f) % MathF.Tau;
         return new SN.Vector3(MathF.Cos(angleRad) * orbitDist, 0f, MathF.Sin(angleRad) * orbitDist);
     }
@@ -163,17 +282,14 @@ public static class SolarSystemBuilder
     /// <summary>Suggest a safe moon position outside the host planet's atmosphere and ring envelope.</summary>
     public static SN.Vector3 SuggestMoonPosition(GameObject hostPlanet, float moonRadius)
     {
+        float hostEnv = GetBodyEnvelopeRadius(hostPlanet);
         var pt = hostPlanet.Behaviors.OfType<PlanetTerrain>().FirstOrDefault();
-        var atmo = hostPlanet.Behaviors.OfType<PlanetAtmosphere>().FirstOrDefault();
         float hostR = pt?.Radius ?? 1000f;
-        float outerClearance = atmo != null && atmo.EnableRings
-            ? hostR * MathF.Max(2.5f, atmo.RingOuterRadiusMul + 0.55f)
-            : hostR * 2.25f;
-        float dist = outerClearance + moonRadius * 2.2f;
+        float dist = MathF.Max(hostEnv + moonRadius * 2.6f + 650f, hostR * 2.5f + moonRadius * 2.2f);
         int moonIdx = hostPlanet.Children.Count(c => c.Behaviors.Any(b => b is PlanetTerrain));
         float angle = 0.65f + moonIdx * 2.1f;
         var hostCenter = SceneGraphUtil.AccumulateWorld(hostPlanet).Translation;
-        return hostCenter + new SN.Vector3(MathF.Cos(angle) * dist, hostR * 0.18f, MathF.Sin(angle) * dist);
+        return hostCenter + new SN.Vector3(MathF.Cos(angle) * dist, hostR * 0.22f, MathF.Sin(angle) * dist);
     }
 
     /// <summary>Create a fully configured planet GameObject and add it to the active scene.</summary>
@@ -643,7 +759,7 @@ public static class SolarSystemBuilder
                     AddVegetation = false,
                     Parent = ringed
                 }));
-                created.Add(CreateAsteroidBelt("Trojan Field", new SN.Vector3(3400f, -120f, 5200f), count: 96, fieldRadius: 900f, minRadius: 2f, maxRadius: 26f, seed: 515));
+                created.Add(CreateAsteroidBelt("Trojan Field", new SN.Vector3(-4200f, -180f, 5400f), count: 96, fieldRadius: 900f, minRadius: 2f, maxRadius: 26f, seed: 515));
                 break;
             }
 
@@ -735,13 +851,13 @@ public static class SolarSystemBuilder
                     Archetype = PlanetArchetype.RingedGiant,
                     Radius = 1650f,
                     Seed = 640,
-                    WorldPosition = new SN.Vector3(10800f, 420f, 5400f),
+                    WorldPosition = new SN.Vector3(12800f, 680f, 6600f),
                     EnableRings = true,
                     EnableWater = false,
                     AddWeather = false,
                     AddVegetation = false
                 }));
-                created.Add(CreateAsteroidBelt("Main Belt", new SN.Vector3(7800f, 80f, 2200f), count: 96, fieldRadius: 1100f, minRadius: 2f, maxRadius: 24f, seed: 808));
+                created.Add(CreateAsteroidBelt("Main Belt", new SN.Vector3(6400f, -240f, 5200f), count: 96, fieldRadius: 1100f, minRadius: 2f, maxRadius: 24f, seed: 808));
                 break;
             }
         }

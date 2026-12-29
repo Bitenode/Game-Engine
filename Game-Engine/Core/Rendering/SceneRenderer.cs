@@ -1896,7 +1896,7 @@ namespace Game_Engine.Core
                         var root = sys.RuntimeDrawRoot;
                         if (root == null || sys.TerrainGameObject == null)
                             continue;
-                        var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                        var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                         GatherDrawItems(root, planetWorld, view, proj, planes, vegOpaque, vegTransparent);
                     }
                 }
@@ -1919,7 +1919,7 @@ namespace Game_Engine.Core
                 if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
                     continue;
                 sys.EnsurePrebuiltWholePlanetTrees();
-                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                 PlanetGpuTrees.Render(
                     gl, shader, cache, sys, planetWorld, view, proj, camPos,
                     SN.Vector3.UnitY, 1f, 0.2f, false, SN.Vector3.Zero, 0f,
@@ -1939,7 +1939,7 @@ namespace Game_Engine.Core
                 var sys = systems[s];
                 if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
                     continue;
-                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                 PlanetGpuGrass.Render(gl, cache, sys, planetWorld, view, proj, camPos, SN.Vector3.UnitY, 0.2f, 1f,
                     velocityShader: shader, prevWindTime: prevWind);
             }
@@ -1972,7 +1972,7 @@ namespace Game_Engine.Core
                     }
                 }
 
-                var planetWorld = TransformUtil.WorldFromTransform(terrain.gameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(terrain.gameObject);
                 SN.Vector3 nearAnchorLocal = SN.Vector3.Zero;
                 float crossInner = 0f, crossOuter = 0f;
                 veg?.GetNearForestCrossfade(camPos, out nearAnchorLocal, out crossInner, out crossOuter);
@@ -1997,7 +1997,7 @@ namespace Game_Engine.Core
 
                 bool camInsideCrust = planet.TrySampleWorldDensity(camPos, out float camDensity) && camDensity <= 0f;
                 var waterObj = planet.WaterGO;
-                var parentWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+                var parentWorld = SceneGraphUtil.AccumulateWorld(planet.gameObject);
                 var world = waterObj != null
                     ? TransformUtil.WorldFromTransform(waterObj.Transform) * parentWorld
                     : parentWorld;
@@ -2120,8 +2120,7 @@ namespace Game_Engine.Core
                     || planet.gameObject == null || !planet.IsActiveAndEnabled)
                     continue;
 
-                var tp = planet.gameObject.Transform?.Position;
-                var planetCenter = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var planetCenter = planet.GetWorldCenter();
                 float cloudTopHeight = Math.Max(atmo.CloudBaseHeight + 1.0f, atmo.CloudTopHeight);
                 float camDist = (camPos - planetCenter).Length();
                 bool cameraInsideShell = XboxRenderingRuntime.CameraInsidePlanetSkyShell(
@@ -2163,10 +2162,9 @@ namespace Game_Engine.Core
                 var shellMf = planet.WaterGO?.Behaviors.OfType<MeshFilter>().FirstOrDefault();
                 if (shellMf?.Mesh == null || planet.WaterGO == null) continue;
 
-                var parentWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+                var parentWorld = SceneGraphUtil.AccumulateWorld(planet.gameObject);
                 var world = TransformUtil.WorldFromTransform(planet.WaterGO.Transform) * parentWorld;
-                var tp = planet.gameObject.Transform?.Position;
-                var planetCenter = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                var planetCenter = planet.GetWorldCenter();
 
                 shader.Use();
                 shader.SetMatrix4("uModel", world);
@@ -2322,7 +2320,7 @@ namespace Game_Engine.Core
                         var root = sys.RuntimeDrawRoot;
                         if (root == null || sys.TerrainGameObject == null)
                             continue;
-                        var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                        var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                         RenderShadowNode(gl, depthShader, cache, root, planetWorld, lightVP, planes);
                     }
                 }
@@ -2368,7 +2366,7 @@ namespace Game_Engine.Core
                 if (leaves == null || leaves.Count == 0)
                     continue;
 
-                var planetWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(planet.gameObject);
 
                 for (int i = 0; i < leaves.Count; i++)
                 {
@@ -2843,8 +2841,7 @@ namespace Game_Engine.Core
                         foreach (var planet in PlanetTerrain.ActivePlanets)
                         {
                             if (planet?.Config == null) continue;
-                            var tp = planet.gameObject?.Transform?.Position;
-                            var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+                            var pc = planet.GetWorldCenter();
                             var atmo = ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                             RenderPlanetTerrain(gl, res.PlanetTerrain, res.Cache, faceView, faceProj, planet, atmo,
                                 lightDir, diffuseK, probePos, pc, shadowFBO, shadowVP);
@@ -5183,8 +5180,7 @@ namespace Game_Engine.Core
                 if (atmo == null || !atmo.Enabled)
                     continue;
 
-                var p = planet.gameObject.Transform.Position;
-                var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+                var center = planet.GetWorldCenter();
                 float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.Radius;
                 float worldR = planet.Config.EffectiveWorldRadius;
                 float atmoR = Math.Max(groundR, worldR) + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
@@ -5237,8 +5233,7 @@ namespace Game_Engine.Core
                 if (atmo == null || !atmo.Enabled)
                     continue;
 
-                var p = planet.gameObject.Transform.Position;
-                var center = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+                var center = planet.GetWorldCenter();
                 float groundR = atmo.GroundRadiusOverride > 0.01f ? atmo.GroundRadiusOverride : planet.Config.EffectiveWorldRadius;
                 float atmoR = groundR + planet.Config.SkyShellHeight(atmo.AtmosphereHeight);
                 if ((camPosWorld - center).LengthSquared() > atmoR * atmoR)
@@ -5447,7 +5442,7 @@ namespace Game_Engine.Core
                     if (root == null || sys.TerrainGameObject == null)
                         continue;
 
-                    var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                    var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                     GatherDrawItems(root, planetWorld, view, proj, planes, vegOpaque, vegTransparent);
                 }
             }
@@ -5578,7 +5573,7 @@ namespace Game_Engine.Core
                     }
                 }
 
-                var planetWorld = TransformUtil.WorldFromTransform(terrain.gameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(terrain.gameObject);
                 SN.Vector3 nearAnchorLocal = SN.Vector3.Zero;
                 float crossInner = 0f, crossOuter = 0f;
                 veg?.GetNearForestCrossfade(camPos, out nearAnchorLocal, out crossInner, out crossOuter);
@@ -5616,7 +5611,7 @@ namespace Game_Engine.Core
                 if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
                     continue;
                 sys.EnsurePrebuiltWholePlanetTrees();
-                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                 PlanetGpuTrees.Render(
                     gl, standardShader, cache, sys, planetWorld, view, proj, camPos,
                     lightDir, diffuseK, ambient, lightIsPoint, lightPosW, lightRange,
@@ -5642,7 +5637,7 @@ namespace Game_Engine.Core
                 var sys = systems[s];
                 if (sys?.TerrainGameObject == null || !sys.IsActiveAndEnabled)
                     continue;
-                var planetWorld = TransformUtil.WorldFromTransform(sys.TerrainGameObject.Transform);
+                var planetWorld = SceneGraphUtil.AccumulateWorld(sys.TerrainGameObject);
                 PlanetGpuGrass.Render(gl, cache, sys, planetWorld, view, proj, camPos, lightDir, ambient, diffuseK, lightColor);
             }
         }
@@ -5727,7 +5722,7 @@ namespace Game_Engine.Core
             BindPlanetSplatAtlases(planetShader, cache, planet);
 
             var go = planet.gameObject;
-            var parentWorld = TransformUtil.WorldFromTransform(go.Transform);
+            var parentWorld = SceneGraphUtil.AccumulateWorld(go);
             var renderableLeaves = planet.ChunkManager?.GetRenderableLeaves();
             if (renderableLeaves == null)
             {
@@ -6376,7 +6371,7 @@ namespace Game_Engine.Core
             bool camInsideCrust = planet.TrySampleWorldDensity(camPos, out float camDensity) && camDensity <= 0f;
 
             var waterObj = planet.WaterGO;
-            var parentWorld = TransformUtil.WorldFromTransform(planet.gameObject.Transform);
+            var parentWorld = SceneGraphUtil.AccumulateWorld(planet.gameObject);
             var world = waterObj != null
                 ? TransformUtil.WorldFromTransform(waterObj.Transform) * parentWorld
                 : parentWorld;

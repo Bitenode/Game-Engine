@@ -70,8 +70,7 @@ public static class PlanetSkyPass
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
             if (planet?.Config == null) continue;
-            var tp = planet.gameObject?.Transform?.Position;
-            var pc = tp != null ? new SN.Vector3((float)tp.X, (float)tp.Y, (float)tp.Z) : SN.Vector3.Zero;
+            var pc = planet.GetWorldCenter();
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
             if (clouds)
                 SceneRenderer.RenderPlanetClouds(g, res.PlanetCloud!, res.Cache!, view, proj, planet, atmo, camPos, pc, Time.time);
