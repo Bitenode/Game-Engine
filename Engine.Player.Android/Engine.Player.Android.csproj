@@ -15,11 +15,11 @@
     <RunAOTCompilation>false</RunAOTCompilation>
     <ApplicationId>com.gameengine.player</ApplicationId>
     <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>1.0.1</ApplicationDisplayVersion>
-    <Version>1.0.1</Version>
-    <AssemblyVersion>1.0.1.0</AssemblyVersion>
-    <FileVersion>1.0.1.0</FileVersion>
-    <InformationalVersion>1.0.1</InformationalVersion>
+    <ApplicationDisplayVersion>1.0.2</ApplicationDisplayVersion>
+    <Version>1.0.2</Version>
+    <AssemblyVersion>1.0.2.0</AssemblyVersion>
+    <FileVersion>1.0.2.0</FileVersion>
+    <InformationalVersion>1.0.2</InformationalVersion>
     <Product>Game Engine</Product>
     <Copyright>Copyright (c) 2025 Bitenode</Copyright>
     <AndroidManifest>Properties\AndroidManifest.xml</AndroidManifest>

@@ -58,7 +58,7 @@ static class EditorGuideContent
             [
                 "Window → Reset Layout restores the default: Hierarchy left, Scene center, Game center-secondary, Inspector right, Project + Console bottom.",
                 "Window → Layout Presets: Save Preset 1–3 / Load Preset 1–3.",
-                "Window → New ▸ opens extra tabs: New Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline Tab; New Profiler, Shader Editor, Biome Graph, Solar System, Blueprint, Extensions Status Tab; plus add-on panels registered by extensions.",
+                "Window → New ▸ opens extra tabs: New Scene, Game, Inspector, Hierarchy, Project, Console, Animation, Timeline Tab; New Profiler, Shader Editor, Biome Graph, Solar System, Block Builder, Blueprint, Extensions Status Tab; plus add-on panels registered by extensions.",
                 "The Script Editor opens as its own window (double-click a .cs file).",
                 "Command palette (Ctrl+Shift+A) lists every command, including Window: New Scene View Tab / New Game View Tab and add-on commands.",
                 "Settings menu: Input Remapping, Physics Layers…, Quality Settings…, Audio Mixer…, Bake NavMesh, Clear Console on Play, Script editor: line numbers, Script editor: word wrap. Help menu: Guide (F1), About.",

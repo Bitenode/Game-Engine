@@ -918,6 +918,25 @@ Located in `Standard Assets/Shader/`:
 
 ---
 
+## Block Studio & 3D Structure Builder
+
+The **Block Studio & 3D Structure Builder** (`PrimitiveBuilderPanel`) is a project-wide system for authoring named, painted primitive blocks with automatic colliders and assembling them into 3D houses/structures that export directly to reusable `.prefab` assets.
+
+**How to open:** Click **Blocks** in the top bar, choose **Window → New ▸ New Block Builder Tab**, or run **`Window: Block Studio & 3D Structure Builder`** in the Command Palette (`Ctrl+Shift+A`). The panel **auto-floats** (`1320 × 800`).
+
+### 1. Project Primitive Library & Face Painter
+- Stored project-wide at **`ProjectSettings/primitives.library.json`** (`PrimitiveLibrary`) so every scene shares the same custom primitives and project texture palette.
+- **10 procedural shapes**: `Cube`, `Slab`, `Wall`, `Pillar`, `Slope`, `Stairs`, `Archway`, `Cylinder`, `Sphere`, `Cone`, with configurable `Size (X, Y, Z)` and **automatic colliders** (`Box`, `Mesh`, `Trigger`, or `None`) plus optional **Pass-Through (Door)** support.
+- **Project Texture Palette**: add textures via **`+ Add Texture…`** or **`Scan Assets/`** to display a thumbnail gallery of all project textures. Click any face directly on the 3D preview block to paint individual sides (`Top`, `Bottom`, `Front`, `Back`, `Left`, `Right`) or toggle **Paint All 6 Sides Together**; tune tint color, roughness, metallic, transparency, and UV tiling.
+- **Spawn in Scene** or **Save as .prefab** for any single block.
+
+### 2. 3D Structure Builder & Prefab Export
+- Switch to **`2. 3D Structure Builder`** to snap your project primitives onto an interactive 3D grid and build houses, cabins, towers, and props.
+- **Tools & shortcuts**: **Place (`1`)**, **Box Fill (`2`)** (click two corners to fill a whole wall/floor), **Paint (`3`)**, **Erase (`4` or quick right-click)**, **Rotate 90° (`R`)**, **Floor Layer Y- / Y+ (`Q` / `E`)**, **Middle-click** eyedropper, **Right-drag** 3D orbit, **Undo/Redo (`Ctrl+Z` / `Ctrl+Y`)**, plus starter **Room** / **Cabin** templates.
+- **Export Structure as .prefab**: merges blocks by material (default on, or individual block hierarchy) with automatic colliders and saves `Assets/Prefabs/<Name>.prefab` — ready to drop into any scene or assign to a planet's `LandmarkPOI` node. Also supports saving/loading editable `.structure.json` blueprints under `Assets/Structures/`.
+
+---
+
 ## Solar System Creator Panel
 
 The **Solar System Creator** (`SolarSystemCreatorPanel`) provides a dedicated floating world-building workspace for authoring multi-planet systems without manually wiring components.
@@ -1156,7 +1175,7 @@ Custom bindings for registered commands live in `ProjectSettings/editor_shortcut
 | Item | Description |
 |------|-------------|
 | **Guide** (F1) | Open the Engine Guide window |
-| **About Engine 1.0.1 Orrery...** | Version information |
+| **About Engine 1.0.2 Orrery...** | Version information |
 
 ### Extension Menus
 Additional menus appear dynamically when editor extensions are compiled. Each `EditorExtension` class can add top-level menus with items, separators, sub-menus, toggles, and command invocations.

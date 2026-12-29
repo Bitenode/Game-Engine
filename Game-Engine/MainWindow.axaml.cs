@@ -66,6 +66,7 @@ public partial class MainWindow : Window
             [typeof(ShaderEditorPanel)] = ("Shader Editor", DockRegion.Center, () => new ShaderEditorPanel()),
             [typeof(BiomeGraphPanel)] = ("Biome Graph", DockRegion.Center, () => new BiomeGraphPanel()),
             [typeof(SolarSystemCreatorPanel)] = ("Solar System", DockRegion.Center, () => new SolarSystemCreatorPanel()),
+            [typeof(PrimitiveBuilderPanel)] = ("Block Builder", DockRegion.Center, () => new PrimitiveBuilderPanel()),
             [typeof(BlueprintGraphPanel)] = ("Blueprint", DockRegion.Center, () => new BlueprintGraphPanel()),
             [typeof(ExtensionsStatusPanel)] = ("Extensions", DockRegion.Right, () => new ExtensionsStatusPanel()),
         };
@@ -113,6 +114,8 @@ public partial class MainWindow : Window
         BindNew("NewBiomeGraphTab", typeof(BiomeGraphPanel), DockRegion.Center);
         if (this.FindControl<MenuItem>("NewSolarSystemTab") is { } solarMenu)
             solarMenu.Click += (_, __) => OpenSolarSystemCreator();
+        if (this.FindControl<MenuItem>("NewPrimitiveBuilderTab") is { } blockMenu)
+            blockMenu.Click += (_, __) => OpenPrimitiveBuilder();
         BindNew("NewBlueprintTab", typeof(BlueprintGraphPanel), DockRegion.Center);
         BindNew("NewExtensionsStatusTab", typeof(ExtensionsStatusPanel), DockRegion.Right);
 
@@ -312,6 +315,7 @@ public partial class MainWindow : Window
         CommandRegistry.Register("editor.tab.shader", "Window: New Shader Editor Tab", () => AddPanel(typeof(ShaderEditorPanel)));
         CommandRegistry.Register("editor.tab.biome", "Window: New Biome Graph Tab", () => AddPanel(typeof(BiomeGraphPanel)));
         CommandRegistry.Register("editor.tab.solarSystem", "Window: Solar System Creator", OpenSolarSystemCreator);
+        CommandRegistry.Register("editor.tab.blockBuilder", "Window: Block Studio & 3D Structure Builder", OpenPrimitiveBuilder);
         CommandRegistry.Register("editor.tab.blueprint", "Window: New Blueprint Tab", () => AddPanel(typeof(BlueprintGraphPanel)));
         CommandRegistry.Register("editor.tab.extensionsStatus", "Window: New Extensions Status Tab", () => AddPanel(typeof(ExtensionsStatusPanel)));
 
@@ -487,6 +491,48 @@ public partial class MainWindow : Window
         }
 
         RefreshProjectUI();
+    }
+
+    private void OnTopBarBlockBuilder_Click(object? sender, RoutedEventArgs e)
+        => OpenPrimitiveBuilder();
+
+    /// <summary>Focus an existing Block Studio &amp; 3D Builder window/tab or open a new floating one.</summary>
+    public void OpenPrimitiveBuilder()
+    {
+        if (_dock != null)
+        {
+            foreach (var f in _dock.FloatingPanels)
+            {
+                if (f.Content is PrimitiveBuilderPanel)
+                {
+                    f.Window.Activate();
+                    return;
+                }
+            }
+        }
+
+        PrimitiveBuilderPanel? docked = null;
+        foreach (DockRegion region in Enum.GetValues<DockRegion>())
+        {
+            var tc = HostOf(region);
+            foreach (var obj in tc.Items)
+            {
+                if (obj is TabItem ti && ti.Content is PrimitiveBuilderPanel match)
+                {
+                    docked = match;
+                    break;
+                }
+            }
+            if (docked != null) break;
+        }
+
+        Control panel = docked ?? AddPanel(typeof(PrimitiveBuilderPanel), DockRegion.Center);
+        if (_dock != null)
+        {
+            var size = new Size(1320, 800);
+            var pos = new PixelPoint(Position.X + 70, Position.Y + 50);
+            _dock.Float(panel, pos, size);
+        }
     }
 
     private void OnTopBarSolarSystem_Click(object? sender, RoutedEventArgs e)

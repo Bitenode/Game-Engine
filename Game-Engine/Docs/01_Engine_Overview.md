@@ -2,7 +2,7 @@
 
 ## What Is It?
 
-**Engine 1.0.1 Orrery** is a full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalonia 12** for the cross-platform UI framework, and **Silk.NET OpenGL** for GPU-accelerated rendering. The architecture follows a component-based design similar to Unity, with a scene graph, inspector, hierarchy panel, play mode, runtime scripting, physics (**triggers**, **`TriggerVolume`** presets, tag/layer filtering), audio, animation, post-processing, and an extensible plugin system. The editor can offload heavy CPU work via **`EditorJobs`** / **`EditorJobScheduler`** (see [Scripting and Extensibility](06_Scripting_And_Extensibility.md)).
+**Engine 1.0.2 Orrery** is a full-featured 3D game engine and editor built with **C# (.NET 9.0)**, **Avalonia 12** for the cross-platform UI framework, and **Silk.NET OpenGL** for GPU-accelerated rendering. The architecture follows a component-based design similar to Unity, with a scene graph, inspector, hierarchy panel, play mode, runtime scripting, physics (**triggers**, **`TriggerVolume`** presets, tag/layer filtering), audio, animation, post-processing, and an extensible plugin system. The editor can offload heavy CPU work via **`EditorJobs`** / **`EditorJobScheduler`** (see [Scripting and Extensibility](06_Scripting_And_Extensibility.md)).
 
 ---
 
@@ -287,6 +287,8 @@ Game-Engine/
 │   ├── BiomeGraphPanel.axaml.cs # Biome graph editor for planet generation
 │   ├── SolarSystemCreatorPanel.axaml.cs # Floating Solar System Creator (presets, live planet/star/belt editing, biome maps)
 │   ├── SolarSystemMapCanvas.cs  # Interactive true-scale 3D space viewport for SolarSystemCreatorPanel
+│   ├── PrimitiveBuilderPanel.axaml.cs # Floating Block Studio & 3D Structure Builder (project primitives, texture painter, prefab export)
+│   ├── PrimitiveBuilderViewport.cs # Interactive 3D face painter & 3D block structure builder viewport
 │   ├── ProfilerPanel.axaml.cs   # Performance profiler view
 │   ├── BuildSettingsWindow.axaml.cs # Build configuration and packaging
 │   └── ColliderGizmos.cs        # Collider wireframe rendering

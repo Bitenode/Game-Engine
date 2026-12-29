@@ -35,7 +35,7 @@ body:
     id: version
     attributes:
       label: Version or commit
-      description: Branch name, tag (e.g. Engine 1.0.1 Orrery), or git commit SHA
+      description: Branch name, tag (e.g. Engine 1.0.2 Orrery), or git commit SHA
       placeholder: main @ abc1234
     validations:
       required: true

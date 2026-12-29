@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Game_Engine.MainWindow"
-        Title="Engine 1.0.1 Orrery" Width="1400" Height="900">
+        Title="Engine 1.0.2 Orrery" Width="1400" Height="900">
 	<Window.Styles>
 		<!-- Top Menu Bar: top-level MenuItems -->
 		<Style Selector="Menu#MainMenu">
@@ -167,7 +167,7 @@
 									  StrokeJoin="Round"/>
 							</Canvas>
 						</Viewbox>
-						<TextBlock Text="Engine 1.0.1 Orrery"
+						<TextBlock Text="Engine 1.0.2 Orrery"
 								   FontSize="12.5"
 								   FontWeight="SemiBold"
 								   Foreground="{DynamicResource SystemControlForegroundBaseHighBrush}"
@@ -305,6 +305,7 @@
 							<MenuItem Header="New Shader Editor Tab"  x:Name="NewShaderEditorTab"/>
 							<MenuItem Header="New Biome Graph Tab"    x:Name="NewBiomeGraphTab"/>
 							<MenuItem Header="New Solar System Tab"   x:Name="NewSolarSystemTab"/>
+							<MenuItem Header="New Block Builder Tab"  x:Name="NewPrimitiveBuilderTab"/>
 							<MenuItem Header="New Blueprint Tab"      x:Name="NewBlueprintTab"/>
 							<MenuItem Header="New Extensions Status Tab" x:Name="NewExtensionsStatusTab"/>
 							<Separator/>
@@ -325,7 +326,7 @@
 
 					<MenuItem Header="_Help" x:Name="MI_HelpRoot">
 						<MenuItem Header="_Guide" x:Name="MI_Guide" InputGesture="F1"/>
-						<MenuItem Header="_About Engine 1.0.1 Orrery..." x:Name="MI_About"/>
+						<MenuItem Header="_About Engine 1.0.2 Orrery..." x:Name="MI_About"/>
 					</MenuItem>
 				</Menu>
 
@@ -365,6 +366,21 @@
 							</Border>
 						</StackPanel>
 					</Border>
+
+					<Button x:Name="TopBarBlockBuilderButton"
+							Classes="topbar-action"
+							ToolTip.Tip="Open Block Studio &amp; 3D Structure Builder"
+							Click="OnTopBarBlockBuilder_Click">
+						<StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+							<Viewbox Width="13" Height="13" VerticalAlignment="Center">
+								<Canvas Width="24" Height="24">
+									<Path Data="M12,2 L21,7 L21,17 L12,22 L3,17 L3,7 Z M12,2 L12,12 L21,7 M12,12 L3,7 M12,12 L12,22"
+										  Stroke="{DynamicResource SystemControlForegroundBaseHighBrush}" StrokeThickness="1.8" Fill="Transparent"/>
+								</Canvas>
+							</Viewbox>
+							<TextBlock Text="Blocks" VerticalAlignment="Center"/>
+						</StackPanel>
+					</Button>
 
 					<Button x:Name="TopBarSolarSystemButton"
 							Classes="topbar-action"

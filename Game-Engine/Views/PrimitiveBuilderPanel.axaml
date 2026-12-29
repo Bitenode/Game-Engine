@@ -1,0 +1,217 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Game_Engine.Views"
+             x:Class="Game_Engine.Views.PrimitiveBuilderPanel">
+
+	<UserControl.Styles>
+		<Style Selector="Border.pb-topbar">
+			<Setter Property="Background" Value="#101726"/>
+			<Setter Property="BorderBrush" Value="#24324D"/>
+			<Setter Property="BorderThickness" Value="0,0,0,1"/>
+		</Style>
+		<Style Selector="Border.pb-card">
+			<Setter Property="Background" Value="#131B2B"/>
+			<Setter Property="BorderBrush" Value="#253552"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="CornerRadius" Value="7"/>
+			<Setter Property="Padding" Value="10,8"/>
+			<Setter Property="Margin" Value="0,0,0,8"/>
+		</Style>
+		<Style Selector="Border.pb-card-accent">
+			<Setter Property="Background" Value="#142038"/>
+			<Setter Property="BorderBrush" Value="#3D7EE6"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="CornerRadius" Value="7"/>
+			<Setter Property="Padding" Value="10,8"/>
+			<Setter Property="Margin" Value="0,0,0,8"/>
+		</Style>
+		<Style Selector="TextBlock.pb-title">
+			<Setter Property="FontSize" Value="11.5"/>
+			<Setter Property="FontWeight" Value="SemiBold"/>
+			<Setter Property="Foreground" Value="#DCE9FF"/>
+			<Setter Property="Margin" Value="0,0,0,6"/>
+		</Style>
+		<Style Selector="TextBlock.pb-label">
+			<Setter Property="FontSize" Value="11"/>
+			<Setter Property="Foreground" Value="#9BB0D0"/>
+			<Setter Property="VerticalAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Button.pb-btn">
+			<Setter Property="Height" Value="26"/>
+			<Setter Property="Padding" Value="9,0"/>
+			<Setter Property="CornerRadius" Value="5"/>
+			<Setter Property="FontSize" Value="11"/>
+			<Setter Property="Background" Value="#1C2740"/>
+			<Setter Property="BorderBrush" Value="#2E4166"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="Foreground" Value="#E2ECFF"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Button.pb-btn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="#263659"/>
+		</Style>
+		<Style Selector="Button.pb-pill">
+			<Setter Property="Height" Value="23"/>
+			<Setter Property="Padding" Value="8,0"/>
+			<Setter Property="CornerRadius" Value="11"/>
+			<Setter Property="FontSize" Value="10.5"/>
+			<Setter Property="Background" Value="#1B2844"/>
+			<Setter Property="BorderBrush" Value="#314873"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="Foreground" Value="#C8DCFF"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Button.pb-pill:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="#2A3E69"/>
+		</Style>
+		<Style Selector="Button.pb-accent">
+			<Setter Property="Height" Value="26"/>
+			<Setter Property="Padding" Value="11,0"/>
+			<Setter Property="CornerRadius" Value="5"/>
+			<Setter Property="FontSize" Value="11"/>
+			<Setter Property="FontWeight" Value="SemiBold"/>
+			<Setter Property="Background" Value="#2E74E8"/>
+			<Setter Property="BorderBrush" Value="#4D90FF"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="Foreground" Value="White"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Button.pb-accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="#3B82F6"/>
+		</Style>
+		<Style Selector="Button.pb-danger">
+			<Setter Property="Height" Value="26"/>
+			<Setter Property="Padding" Value="9,0"/>
+			<Setter Property="CornerRadius" Value="5"/>
+			<Setter Property="FontSize" Value="11"/>
+			<Setter Property="Background" Value="#2C1720"/>
+			<Setter Property="BorderBrush" Value="#B9414C"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="Foreground" Value="#FFD2D6"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+		</Style>
+		<Style Selector="Button.pb-list-item">
+			<Setter Property="HorizontalAlignment" Value="Stretch"/>
+			<Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+			<Setter Property="Padding" Value="7,6"/>
+			<Setter Property="Margin" Value="4,1"/>
+			<Setter Property="CornerRadius" Value="5"/>
+			<Setter Property="Background" Value="Transparent"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="BorderBrush" Value="Transparent"/>
+			<Setter Property="Foreground" Value="#DCE8FA"/>
+		</Style>
+		<Style Selector="Button.pb-list-item:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+			<Setter Property="Background" Value="#1B2740"/>
+		</Style>
+
+		<Style Selector="TextBox">
+			<Setter Property="Background" Value="#18233A"/>
+			<Setter Property="Foreground" Value="#EEF5FF"/>
+			<Setter Property="BorderBrush" Value="#31476E"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="CornerRadius" Value="4"/>
+			<Setter Property="CaretBrush" Value="#6DBBFF"/>
+			<Setter Property="SelectionBrush" Value="#3D7EE6"/>
+			<Setter Property="MinHeight" Value="28"/>
+			<Setter Property="Padding" Value="8,4"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+			<Setter Property="FontSize" Value="11.5"/>
+		</Style>
+		<Style Selector="ComboBox">
+			<Setter Property="Background" Value="#18233A"/>
+			<Setter Property="Foreground" Value="#EEF5FF"/>
+			<Setter Property="BorderBrush" Value="#31476E"/>
+			<Setter Property="BorderThickness" Value="1"/>
+			<Setter Property="CornerRadius" Value="4"/>
+			<Setter Property="MinHeight" Value="28"/>
+			<Setter Property="Padding" Value="8,3"/>
+			<Setter Property="VerticalContentAlignment" Value="Center"/>
+			<Setter Property="FontSize" Value="11.5"/>
+		</Style>
+		<Style Selector="CheckBox">
+			<Setter Property="Foreground" Value="#D6E4FA"/>
+			<Setter Property="FontSize" Value="11.5"/>
+		</Style>
+	</UserControl.Styles>
+
+	<DockPanel Background="#0B101B">
+		<!-- Top Mode & Actions Bar -->
+		<Border Classes="pb-topbar" DockPanel.Dock="Top" Padding="10,7">
+			<WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+				<!-- Brand Icon + Title -->
+				<StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" Margin="0,0,14,0">
+					<Border Width="26" Height="26" CornerRadius="6" Background="#1A2B4C" BorderBrush="#3D7EE6" BorderThickness="1">
+						<Viewbox Width="16" Height="16">
+							<Canvas Width="24" Height="24">
+								<Path Data="M12,2 L21,7 L21,17 L12,22 L3,17 L3,7 Z M12,2 L12,12 L21,7 M12,12 L3,7 M12,12 L12,22"
+									  Stroke="#8BC8FF" StrokeThickness="1.8" Fill="Transparent"/>
+							</Canvas>
+						</Viewbox>
+					</Border>
+					<StackPanel VerticalAlignment="Center">
+						<TextBlock Text="Block Studio &amp; 3D Builder" FontSize="12.5" FontWeight="SemiBold" Foreground="#ECF4FF"/>
+						<TextBlock x:Name="TxtLibrarySummary" Text="Project-wide Primitives &amp; Prefab Builder" FontSize="10" Foreground="#88A4CE"/>
+					</StackPanel>
+				</StackPanel>
+
+				<!-- Mode Switcher -->
+				<Border Background="#152036" BorderBrush="#26385C" BorderThickness="1" CornerRadius="6" Padding="3" Margin="0,0,12,0">
+					<StackPanel Orientation="Horizontal" Spacing="4">
+						<Button x:Name="BtnModePaint" Classes="pb-accent" Content="1. Primitive Painter" Height="24"/>
+						<Button x:Name="BtnModeBuild" Classes="pb-btn" Content="2. 3D Structure Builder" Height="24"/>
+					</StackPanel>
+				</Border>
+
+				<!-- Quick Actions -->
+				<StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+					<Button x:Name="BtnNewPrimitive" Classes="pb-btn" Content="+ New Primitive"/>
+					<Button x:Name="BtnSaveLibrary" Classes="pb-btn" Content="Save Library"/>
+					<Button x:Name="BtnResetCam" Classes="pb-btn" Content="Reset Camera"/>
+				</StackPanel>
+			</WrapPanel>
+		</Border>
+
+		<!-- Status Footer -->
+		<Border DockPanel.Dock="Bottom" Background="#0D1422" BorderBrush="#1F2D47" BorderThickness="0,1,0,0" Padding="10,4">
+			<Grid ColumnDefinitions="*,Auto">
+				<TextBlock x:Name="TxtStatus" Grid.Column="0" Text="Ready — paint primitives or switch to 3D Structure Builder to build houses &amp; export prefabs."
+						   FontSize="10.5" Foreground="#94ADCF" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+				<TextBlock Grid.Column="1" Text="Library saved in ProjectSettings/primitives.library.json"
+						   FontSize="10" Foreground="#5E769B" VerticalAlignment="Center"/>
+			</Grid>
+		</Border>
+
+		<!-- Main 3-Column Workspace -->
+		<Grid ColumnDefinitions="235,4,*,4,385">
+			<!-- Left Project Primitive Palette -->
+			<Border Grid.Column="0" Background="#0E1524" BorderBrush="#1E2C46" BorderThickness="0,0,1,0">
+				<DockPanel>
+					<StackPanel DockPanel.Dock="Top" Margin="6,6,6,4" Spacing="5">
+						<TextBlock Text="PROJECT PRIMITIVES" FontSize="10" FontWeight="SemiBold" Foreground="#6F8BB5" LetterSpacing="0.8"/>
+						<TextBox x:Name="TxtSearchPrimitives" PlaceholderText="Filter primitives…"/>
+					</StackPanel>
+					<ScrollViewer VerticalScrollBarVisibility="Auto">
+						<StackPanel x:Name="PrimitiveListPanel" Margin="2,2,2,12"/>
+					</ScrollViewer>
+				</DockPanel>
+			</Border>
+
+			<GridSplitter Grid.Column="1" Background="#1A263D" ResizeDirection="Columns"/>
+
+			<!-- Center Interactive 3D Viewport -->
+			<Grid Grid.Column="2">
+				<local:PrimitiveBuilderViewport x:Name="Viewport"/>
+			</Grid>
+
+			<GridSplitter Grid.Column="3" Background="#1A263D" ResizeDirection="Columns"/>
+
+			<!-- Right Context Drawer (Primitive Painter + Texture Palette OR 3D Builder Controls + Prefab Export) -->
+			<Border Grid.Column="4" Background="#0E1524" BorderBrush="#1E2C46" BorderThickness="1,0,0,0">
+				<ScrollViewer VerticalScrollBarVisibility="Auto">
+					<StackPanel x:Name="RightDrawer" Margin="10,10,10,18"/>
+				</ScrollViewer>
+			</Border>
+		</Grid>
+	</DockPanel>
+</UserControl>
