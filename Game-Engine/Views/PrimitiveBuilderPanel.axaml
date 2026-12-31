@@ -167,6 +167,10 @@
 				<StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
 					<Button x:Name="BtnNewPrimitive" Classes="pb-btn" Content="+ New Primitive"/>
 					<Button x:Name="BtnSaveLibrary" Classes="pb-btn" Content="Save Library"/>
+					<Button x:Name="BtnPlaceInScene" Classes="pb-accent" Content="Place in Scene"
+							ToolTip.Tip="Spawn the current structure or selected primitive in the scene, seated on the nearest planet if there is one"/>
+					<Button x:Name="BtnSyncToScene" Classes="pb-btn" Content="Sync to Scene"
+							ToolTip.Tip="Rebuild placed blocks in the scene from the current library"/>
 					<Button x:Name="BtnResetCam" Classes="pb-btn" Content="Reset Camera"/>
 				</StackPanel>
 			</WrapPanel>

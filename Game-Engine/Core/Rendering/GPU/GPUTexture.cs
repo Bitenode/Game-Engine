@@ -18,6 +18,7 @@ public sealed class GPUTexture : IDisposable
     public uint Handle { get; private set; }
     public int Width { get; private set; }
     public int Height { get; private set; }
+    public int Depth { get; private set; } = 1;
     public int Layers { get; private set; } = 1;
     public TextureTarget Target { get; private set; } = TextureTarget.Texture2D;
     /// <summary>Short format name of the last allocate (RGBA8, RGBA16F, RG16F, …) for Xbox probes.</summary>
@@ -1093,6 +1094,40 @@ public sealed class GPUTexture : IDisposable
         uint gm = (uint)Math.Clamp((int)MathF.Floor(g / denom + 0.5f), 0, 511);
         uint bm = (uint)Math.Clamp((int)MathF.Floor(b / denom + 0.5f), 0, 511);
         return rm | (gm << 9) | (bm << 18) | ((uint)Math.Clamp(expShared, 0, EMax) << 27);
+    }
+
+    /// <summary>
+    /// Upload an RGBA8 3D volume texture (OpenGL 3.3 and OpenGL ES 3.0 / ANGLE) with hardware trilinear filtering.
+    /// </summary>
+    public unsafe void Upload3DRgba8(int width, int height, int depth, byte[] rgba)
+    {
+        if (width <= 0 || height <= 0 || depth <= 0 || rgba == null || rgba.Length < width * height * depth * 4)
+            return;
+
+        Target = TextureTarget.Texture3D;
+        Width = width;
+        Height = height;
+        Depth = depth;
+        Layers = depth;
+        FormatLabel = "RGBA8_3D";
+
+        _gl.BindTexture(TextureTarget.Texture3D, Handle);
+        _gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
+
+        fixed (byte* ptr = rgba)
+        {
+            _gl.TexImage3D(TextureTarget.Texture3D, 0,
+                (int)InternalFormat.Rgba8,
+                (uint)width, (uint)height, (uint)depth, 0,
+                PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+        }
+
+        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+        _gl.TexParameter(TextureTarget.Texture3D, TextureParameterName.TextureWrapR, (int)TextureWrapMode.ClampToEdge);
+        TrackMemory(4, mipmapped: false, layers: depth);
     }
 
     public void Dispose()

@@ -31,8 +31,11 @@ public partial class MainWindow : Window
     private bool _closingAfterUnsavedOk;
     private IBrush? _windowBgBeforePlay;
     private DockManager? _dock;
+    private Border? _prefabStageBanner;
+    private TextBlock? _prefabStageLabel;
     private readonly DispatcherTimer _autosaveTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private bool _autosaveMissingPathLogged;
+    private readonly DispatcherTimer _surfaceBakeTimer = new() { Interval = TimeSpan.FromSeconds(0.5) };
 
     // Tracks how many of each tab we’ve created (for numbering)
     private readonly Dictionary<string, int> _counts = new();
@@ -213,11 +216,17 @@ public partial class MainWindow : Window
         RestoreWindowLayoutSettings();
         UndoService.MaxHistory = EditorSettings.UndoHistoryLimit;
         WireEditorMenus();
+        InstallPrefabStageBanner();
+        PrefabStage.StageChanged += UpdatePrefabStageUI;
         Closed += (_, __) =>
         {
             _closingAfterUnsavedOk = false;
+            PrefabStage.StageChanged -= UpdatePrefabStageUI;
+            _surfaceBakeTimer.Stop();
             ShaderHotReloader.Stop();
         };
+        _surfaceBakeTimer.Tick += (_, __) => UpdateSurfaceBakePill();
+        _surfaceBakeTimer.Start();
         ShaderHotReloader.Start();
         SceneService.DirtyStateChanged += _ => UpdateEditorWindowTitle();
 
@@ -354,6 +363,9 @@ public partial class MainWindow : Window
         CommandRegistry.Register("editor.edit.frameSelected", "Edit: Frame Selected", () => SelectionService.RequestFrame(SelectionService.Current), () => SelectionService.Current != null);
         CommandRegistry.Register("editor.preferences", "Edit: Preferences…", () => _ = PreferencesWindow.ShowAsync(this));
         CommandRegistry.Register("editor.assets.refresh", "Assets: Refresh", () => FindProjectPanel()?.RefreshFromDisk(), HasProject);
+        CommandRegistry.Register("editor.prefab.save", "Prefab Stage: Save Prefab", () => PrefabStage.Save(), () => PrefabStage.IsOpen);
+        CommandRegistry.Register("editor.prefab.exitSave", "Prefab Stage: Save and Exit", () => PrefabStage.Close(saveFirst: true), () => PrefabStage.IsOpen);
+        CommandRegistry.Register("editor.prefab.exit", "Prefab Stage: Exit Without Saving", () => PrefabStage.Close(saveFirst: false), () => PrefabStage.IsOpen);
     }
 
     private void WireEditorMenus()
@@ -585,6 +597,23 @@ public partial class MainWindow : Window
         _ = OpenBuildSettingsAsync();
     }
 
+    /// <summary>Progress of planet surface bakes. A bake runs in the background for minutes with nothing else to show for it.</summary>
+    private void UpdateSurfaceBakePill()
+    {
+        var active = Game_Engine.Core.Planet.PlanetSurfaceBakeJob.GetActive();
+        var text = Game_Engine.Core.Planet.PlanetSurfaceBakeJob.Describe(active);
+        SurfaceBakePill.IsVisible = text is not null;
+        if (text is null || text == SurfaceBakeText.Text)
+            return;
+
+        SurfaceBakeText.Text = text;
+        SurfaceBakeBar.IsIndeterminate = active[0].Phase != Game_Engine.Core.Planet.PlanetBakePhase.Baking;
+        SurfaceBakeBar.Value = active[0].Fraction * 100;
+        ToolTip.SetTip(SurfaceBakePill,
+            "Working out the detailed height and biome map of the planet.\n"
+            + "Until it is done, terrain refines slowly, so plants arrive late, and waterfalls stay off.\n"
+            + "It keeps going through Play and Stop, and carries on after a restart.");
+    }
     private void UpdateEditorWindowTitle()
     {
         if (!Dispatcher.UIThread.CheckAccess())
@@ -601,14 +630,17 @@ public partial class MainWindow : Window
             : ProjectService.EngineDisplayName;
         var prefix = playing ? "▶ " : "";
         var dirtyMark = dirty ? "* " : "";
-        Title = $"{prefix}{dirtyMark}{core}";
+        var prefabMark = PrefabStage.IsOpen ? $"[Prefab: {PrefabStage.CurrentPrefabName}] " : "";
+        Title = $"{prefix}{dirtyMark}{prefabMark}{core}";
 
         // Sync top-bar Project / Status pill
         if (ProjectStatusText is not null)
         {
-            ProjectStatusText.Text = project is { } active
-                ? (dirty ? $"{active.Name} •" : active.Name)
-                : "No Project";
+            ProjectStatusText.Text = PrefabStage.IsOpen
+                ? $"Prefab: {PrefabStage.CurrentPrefabName}"
+                : project is { } active
+                    ? (dirty ? $"{active.Name} •" : active.Name)
+                    : "No Project";
         }
         if (ProjectStatusDot is not null)
         {
@@ -696,7 +728,9 @@ public partial class MainWindow : Window
     private void OnMainWindowClosing(object? sender, WindowClosingEventArgs e)
     {
         if (_closingAfterUnsavedOk) return;
-        bool sceneDirty = SceneService.IsDirty && ProjectService.Current is not null;
+        if (PrefabStage.IsOpen && !SceneService.IsDirty && !PrefabStage.ParentSceneDirty)
+            PrefabStage.Close(saveFirst: false);
+        bool sceneDirty = (SceneService.IsDirty || PrefabStage.ParentSceneDirty) && ProjectService.Current is not null;
         if (!sceneDirty && !UnsavedPanels().Any()) return;
         e.Cancel = true;
         _ = PromptCloseWithOptionalSaveAsync();
@@ -1317,9 +1351,14 @@ public partial class MainWindow : Window
             return true;
         }
 
+        if (ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenPrefabStage(absPath);
+            return true;
+        }
+
         if (ext.Equals(".material", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".mat", StringComparison.OrdinalIgnoreCase) ||
-            ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase) ||
             Game_Engine.Views.Inspector.EditorModelDrop.IsModelExtension(ext) ||
             Game_Engine.Views.Inspector.ObjectReferenceEditor.IsImagePath(absPath))
         {
@@ -1363,6 +1402,131 @@ public partial class MainWindow : Window
     /// <summary>Focus or create a Shader Editor tab and open the given <c>.shader</c> / <c>.shadergraph</c>.</summary>
     public void OpenShaderEditor(string path)
         => OpenOrFocusPanelAndLoad<ShaderEditorPanel>(p => p.OpenFile(path));
+
+    /// <summary>Open a C# script or shader source file in <see cref="ScriptEditorWindow"/> at the given 1-based line.</summary>
+    public void OpenSourceLocation(string absPath, int line1Based, int column1Based = 1)
+    {
+        if (string.IsNullOrWhiteSpace(absPath) || !File.Exists(absPath)) return;
+        ScriptEditorWindow.OpenAtLine(this, absPath, Math.Max(1, line1Based));
+    }
+
+    /// <summary>Open a <c>.prefab</c> file in the isolated <see cref="PrefabStage"/>.</summary>
+    public async void OpenPrefabStage(string absPath)
+    {
+        if (SceneService.PlayMode || RuntimeLifecycle.IsPlaying)
+        {
+            Log.Warning("[PrefabStage] Stop Play mode before editing a prefab.");
+            return;
+        }
+        if (PrefabStage.IsOpen)
+        {
+            if (string.Equals(PrefabStage.CurrentPrefabPath, Path.GetFullPath(absPath), StringComparison.OrdinalIgnoreCase))
+                return;
+            if (!await ConfirmLeavePrefabStageAsync()) return;
+        }
+        if (PrefabStage.Open(absPath))
+            ProjectService.SelectAssetForInspector(absPath);
+    }
+
+    /// <summary>Ask about unsaved prefab edits and return to the parent scene. False when cancelled.</summary>
+    private async Task<bool> ConfirmLeavePrefabStageAsync()
+    {
+        if (!PrefabStage.IsOpen) return true;
+        if (!SceneService.IsDirty) return PrefabStage.Close(saveFirst: false);
+        var choice = await ShowUnsavedChangesPromptAsync($"Prefab '{PrefabStage.CurrentPrefabName}' has unsaved changes.\nSave before leaving?");
+        if (choice == UnsavedChoice.Cancel) return false;
+        return PrefabStage.Close(saveFirst: choice == UnsavedChoice.Save);
+    }
+
+    private void InstallPrefabStageBanner()
+    {
+        if (Content is not DockPanel rootDock) return;
+
+        _prefabStageLabel = new TextBlock
+        {
+            Text = "Prefab Stage",
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Brushes.White,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+
+        var btnSave = new Button
+        {
+            Content = "Save Prefab",
+            Padding = new Thickness(10, 3),
+            FontSize = 12
+        };
+        btnSave.Click += (_, __) => PrefabStage.Save();
+
+        var btnSaveExit = new Button
+        {
+            Content = "Save & Exit",
+            Padding = new Thickness(10, 3),
+            FontSize = 12
+        };
+        btnSaveExit.Click += (_, __) => PrefabStage.Close(saveFirst: true);
+
+        var btnExit = new Button
+        {
+            Content = "Exit Prefab",
+            Padding = new Thickness(10, 3),
+            FontSize = 12
+        };
+        btnExit.Click += async (_, __) => await ConfirmLeavePrefabStageAsync();
+
+        var actions = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            Children = { btnSave, btnSaveExit, btnExit }
+        };
+
+        var grid = new Avalonia.Controls.Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        grid.Children.Add(_prefabStageLabel);
+        Avalonia.Controls.Grid.SetColumn(actions, 1);
+        grid.Children.Add(actions);
+
+        _prefabStageBanner = new Border
+        {
+            IsVisible = false,
+            Background = new SolidColorBrush(Color.Parse("#1D4ED8")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#3B82F6")),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(12, 5),
+            Child = grid
+        };
+        DockPanel.SetDock(_prefabStageBanner, Dock.Top);
+
+        int insertAt = rootDock.Children.Count > 0 ? 1 : 0;
+        rootDock.Children.Insert(insertAt, _prefabStageBanner);
+        UpdatePrefabStageUI();
+    }
+
+    private void UpdatePrefabStageUI()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(UpdatePrefabStageUI);
+            return;
+        }
+
+        if (_prefabStageBanner != null)
+            _prefabStageBanner.IsVisible = PrefabStage.IsOpen;
+        if (_prefabStageLabel != null)
+        {
+            _prefabStageLabel.Text = PrefabStage.IsOpen
+                ? $"Editing Prefab: {PrefabStage.CurrentPrefabName}"
+                : string.Empty;
+            ToolTip.SetTip(_prefabStageLabel, PrefabStage.CurrentPrefabPath);
+        }
+        UpdateEditorWindowTitle();
+    }
 
     /// <summary>Focus or create a Biome Graph tab/window and optionally open the given <c>.biomegraph</c>.</summary>
     public void OpenBiomeGraphEditor(string? path, bool preferFloat = false)
@@ -1512,6 +1676,7 @@ public partial class MainWindow : Window
             await ShowCompileError(error ?? "Script compile failed.");
             return;
         }
+        if (files > 0 && !RuntimeLifecycle.IsPlaying) ScriptTypeReload.MigrateScene();
         ExtensionService.RefreshForCurrentProject();
         RefreshProjectUI();
         RebuildExtensionMenus();
@@ -1899,6 +2064,7 @@ public partial class MainWindow : Window
             if (ok)
             {
                 Game_Engine.Views.Inspector.ComponentCatalog.InvalidateScripts();
+                if (!RuntimeLifecycle.IsPlaying) ScriptTypeReload.MigrateScene();
                 ExtensionService.RefreshForCurrentProject();
                 RebuildExtensionMenus();
             }
@@ -1972,6 +2138,13 @@ public partial class MainWindow : Window
 
     private async Task<bool> SaveSceneAsync(bool forceSaveAsDialog)
     {
+        if (PrefabStage.IsOpen)
+        {
+            if (!forceSaveAsDialog) return PrefabStage.Save();
+            // Save As applies to the scene, so leave the stage first.
+            if (!await ConfirmLeavePrefabStageAsync()) return false;
+        }
+
         string? path = forceSaveAsDialog ? null : SceneService.CurrentScenePath;
 
         if (string.IsNullOrWhiteSpace(path))
@@ -2016,7 +2189,8 @@ public partial class MainWindow : Window
     private async Task TryAutosaveTickAsync()
     {
         var proj = ProjectService.Current;
-        if (proj is null || !proj.AutosaveEnabled || !SceneService.IsDirty || RuntimeLifecycle.IsPlaying) return;
+        bool dirty = PrefabStage.IsOpen ? PrefabStage.ParentSceneDirty : SceneService.IsDirty;
+        if (proj is null || !proj.AutosaveEnabled || !dirty || RuntimeLifecycle.IsPlaying) return;
 
         var interval = TimeSpan.FromMinutes(Math.Clamp(proj.AutosaveIntervalMinutes, 1, 60));
         var last = SceneRecovery.LastWriteUtc > proj.ModifiedUtc ? SceneRecovery.LastWriteUtc : proj.ModifiedUtc;
@@ -2041,6 +2215,9 @@ public partial class MainWindow : Window
 
     internal async Task<bool> EnsureSafeToLoseUnsavedSceneAsync()
     {
+        // Bring the parent scene back so its own unsaved changes are checked below.
+        if (!await ConfirmLeavePrefabStageAsync()) return false;
+
         if (!SceneService.IsDirty) return true;
 
         var choice = await ShowUnsavedChangesPromptAsync();

@@ -361,6 +361,24 @@ namespace Game_Engine.Core.Component
             _frustumFar = Math.Clamp(10f + liftMeters, 14f, 36f);
         }
 
+        /// <summary>Particles live in world space; move them with a floating-origin or orbit shift.</summary>
+        internal void ShiftCachedWorld(SN.Vector3 delta)
+        {
+            int n = Math.Min(AliveCount, Particles.Length);
+            for (int i = 0; i < n; i++)
+                Particles[i].Position += delta;
+            _frustumOrigin += delta;
+            _invView.Translation += delta;
+            _lastFollowOrigin += delta;
+            _cachedNearestPlanetCenter += delta;
+            _planetCachePos += delta;
+            if (Collision == ParticleCollisionMode.Plane)
+            {
+                var normal = SafeNormalize(CollisionPlaneNormal, SN.Vector3.UnitY);
+                CollisionPlaneOffset += SN.Vector3.Dot(normal, delta);
+            }
+        }
+
         SN.Vector3 GetWorldPosition()
         {
             if (gameObject != null)

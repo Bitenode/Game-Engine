@@ -1,4 +1,4 @@
-# Engine 1.0.2 Orrery — Planet System
+# Engine 1.0.3 Orrery — Planet System
 
 ## Overview
 
@@ -77,9 +77,10 @@ Core goals:
 - Registers itself in `PlanetTerrain.ActivePlanets` for global planet queries
 - Loads `.planet` data first (if `PlanetAssetPath` is set), then loads/compiles `BiomeGraphPath`
 - Rebuilds biome map, **surface cubemap**, noise caches, chunk manager, and water after graph apply
-- On **scene load**, surface cubemap bake runs **async** on a background thread (`ScheduleSurfaceBakeAsync` via `EditorJobs`) so the UI stays responsive; `SurfaceBakePending` is true until the bake finishes and remeshes apply. Until then, chunk shells and brushes use **live graph heights** (`PlanetSurfaceUtility.SampleHeight`) — not zero-height placeholder data
+- On **scene load**, surface cubemap bake runs **async** on a background thread (`ScheduleSurfaceBakeAsync` claims a shared `PlanetSurfaceBakeJob`) so the UI stays responsive; `SurfaceBakePending` is true until the bake finishes and remeshes apply. Until then, chunk shells and brushes use **live graph heights** (`PlanetSurfaceUtility.SampleHeight`) — not zero-height placeholder data
 - If you sculpt while the bake is still pending, a **scratch** `PlanetSurfaceCubemap` may be created with `HasBaseHeights = false`. It stores **HeightDelta only**; meshing and shading keep using live graph heights plus those deltas until the real bake lands
 - When the async bake completes, `ApplySurfaceBakeResult` copies **current** dig deltas from the live/scratch cubemap into the baked result before swapping, then invalidates stale remesh jobs and requests a full shell rebuild
+- **Progress and resuming:** the editor top bar shows the running bake, percent done and time left. A bake belongs to the settings, not to the terrain, so the scene reload on Stop rejoins it; it stops when the settings change or nothing has claimed it for 30 s. The ground around the camera is baked first and chunks read finished texels. Finished faces are saved as `*.surfbake.face0`-`face5`, so a bake cut short by closing the editor resumes from them
 - **Bake cache:** completed cubemap + climate atlas bakes can be loaded from `Library/Cache/PlanetBake/*.surfbake` (`PlanetBakeCacheIO`, keyed by recipe hash / seed / radius / resolution). Dig overlays are **not** in the cache — they still load from `.planetvox`
 - Scene load sets `SceneService.DeferPlanetVegetationImport` so heavy vegetation import waits until after the scene replace
 - Updates chunk streaming on interval and movement threshold (not every frame)
@@ -491,10 +492,10 @@ When `PlanetConfig.Continents` is non-empty:
 - `SampleContinentLand` builds a 0–1 land mask from continent frequency / threshold / strength.
 - Ocean floor sits ~**10 m** below radius; a **narrow coastal band** (`Smooth01(0.50, 0.57, land)`) lifts land instead of a 200 m ramp that LOD would flatten into two triangles.
 - Extra range noise (~42 m) applies only on land (`land > 0.42`).
-- **Mountain ranges** are lifted (`PlanetConfig.MountainHeightBoost` 3.5×, scaled with radius) so peaks read as mountains. Collision, density, and biome altitude use `MaxSurfaceRelief` so tall peaks are not clipped. A 10× planet grows those heights with its continents.
+- **Mountain ranges** are lifted (`PlanetConfig.MountainHeightBoost` 3.5×, scaled with radius) so peaks read as mountains. Collision and density use `MaxSurfaceRelief` so tall peaks and volcanoes are not clipped; biome altitude uses `BiomeAltitudeRelief`, which leaves volcanoes out. A 10× planet grows those heights with its continents.
 
 Other compiled features:
-- **Volcanoes** — stratovolcano cones on **inland** land only. Candidate centers are filtered with `TryNearestInlandVolcanoFeature`: center land ≥ **0.72**, caldera ring samples must stay above the coastal shelf (land ≥ **0.58**). Cones fade before the cliff band (`VolcanoColumnFade` on land **0.50–0.68**). **Cliffs never carve through a volcano column** (`insideVolcanoCone` skips cliff drop/lip).
+- **Volcanoes** — stratovolcano cones on **inland** land only. Candidate centers are filtered with `TryNearestInlandVolcanoFeature`: center land ≥ **0.72**, caldera ring samples must stay above the coastal shelf (land ≥ **0.58**). Cones fade before the cliff band (`VolcanoColumnFade` on land **0.50–0.68**). **Cliffs never carve through a volcano column** (`insideVolcanoCone` skips cliff drop/lip). `Height` is authored for a 1000-radius planet: with an angular `Radius` (1.5 or less) the cone, its level base and the lava lake grow with the planet, so a 10× planet keeps the slope. A `Radius` in meters keeps the authored height.
 - **Lava lakes** — flat pool inside the caldera only (`TryGetLavaLake`). Lake height is reconstructed from the volcano center (`terrain − volcanoAdd + lakeAdd`), not draped on local crust, so cliffs cannot park lava on a rim shelf. Requires column land ≥ **0.55**. Lava is **not** swim water.
 - **Craters** — bowl subtract + rim add; fade under volcano influence so impact bowls cannot replace calderas.
 - **Cliffs** — ocean-side drop + land-side lip on the coastal land band (**0.35–0.78** land), with fade near volcano influence.
@@ -648,6 +649,8 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 | `PlanetSurfaceCubemap.cs` | Height / HeightDelta / splat faces + sample APIs |
 | `PlanetCubemapBaker.cs` | Bake cubemap + climate atlas from biome graph |
 | `CrustCaveSampler.cs` | Crust-band cave occupancy; dig air through shell skin at tunnel mouths |
+| `PlanetSurfaceBakeJob.cs` | Shared background bake: joined by reloaded terrains, resumable, reports progress |
+| `PlanetBakeProgress.cs` | Row batches nearest the camera first, fraction done, finished texel lookup |
 | `PlanetBakeCacheIO.cs` | On-disk surface/climate bake cache (`Library/Cache/PlanetBake`) |
 | `PlanetShellDeformer.cs` | In-place shell preview deform + dig mouth triangle punch |
 | `PlanetMeshGenerator.cs` | Height cubemap shell + optional crust-cave Transvoxel |
@@ -1028,4 +1031,17 @@ Recommended runtime tuning for weak CPUs:
 - `MaxActivePrecipitationLayers = 1`
 - `DisableSurfaceHitForWeatherPrecipitation = true`
 - lower `RainEmissionRatePerLayer` and `SnowEmissionRatePerLayer` first before adding layers
+
+---
+
+## Solar System Gameplay, Floating Origin & Planet Navigation
+
+- **Floating Origin (`FloatingOrigin`, `FloatingOriginTracker`):** Accumulates double-precision world shifts (`WorldOffsetX/Y/Z`) and automatically translates root scene objects back near `(0, 0, 0)` whenever the tracked player/camera exceeds `RebaseThreshold` (default 2,500 m, quantized to 1 m steps). Raises `FloatingOrigin.OriginRebased` so `PlanetTerrain`, `SpacecraftController`, `RigidbodyPlayer`, `ParticleEmitter`, `PlanetLifeStreaming`, `PlanetVegetationSystem`, `LightProbeVolume`, `VirtualCamera`, and `StaticRenderBvh` keep cached positions synced.
+- **Keplerian Orbits & Axial Spin (`OrbitalBody`):** Drives elliptical orbits (`SemiMajorAxis`, `Eccentricity`, `InclinationDeg`, `OrbitalPeriodSeconds`) and axial spin (`AxialTiltDeg`, `RotationPeriodSeconds`) around a parent or `HostBodyName`. `PlanetSpace` provides rotation-aware `WorldToLocal` / `LocalToWorld` overloads, and `SolarSystemBuilder.AttachOrbitalBody` / `SolarSystemCreatorPanel` expose opt-in orbit setup and ship spawning.
+- **Spaceflight & Gravity Handoff (`SpacecraftController`):** Supports surface takeoff, atmospheric drag (`PlanetAtmosphere`), zero-G 6-DOF flight, multi-planet inverse-square gravity capture (`FindDominantPlanet`), atmospheric reentry & landing, and boarding/disembarking with `RigidbodyPlayer` aligned via `PlanetSurfaceFrame`.
+- **Budgeted Streaming (`StreamingUploadBudget`):** `PlanetChunkManager.ApplyCompletedMeshJobs` applies a per-frame main-thread time budget (default 3.5 ms) during Play mode, guaranteeing at least one chunk apply per frame so initial loading never starves while automatically trimming per-frame applies during high-speed spacecraft flight (> 60 m/s).
+- **Planet-Aware AI & Navigation (`PlanetNavGrid`, `PlanetFaunaBehaviors`):** Builds local `PlanetSurfaceFrame` tangent-plane navigation grids around the player/POIs, sampling planet slope, water/lava hazards, and `CollisionWorld` obstacles (including Block Studio buildings) for 8-directional surface-projected A* pathfinding. `PlanetFaunaTableBehavior` integrates opt-in `UseBehaviorTreeAi` and `UsePlanetNavGrid` with data-driven `FaunaArchetype` (`HerbivoreHerd`, `Predator`, `Aquatic`, `Nocturnal`) trees built on `Core/AI/BehaviorTree`.
+- **Resumable Shared Surface Baking (`PlanetSurfaceBakeJob`, `PlanetBakeProgress`):** Surface cubemap bakes are shared across `PlanetTerrain` instances so Play/Stop scene reloads reclaim an in-flight bake instead of restarting. Rows bake nearest to camera `Focus` first, completed faces checkpoint to disk incrementally, and the editor top bar shows live progress and ETA.
+- **10 km Mega-Planet Scale, Runtime Landmark Pads & Hydrology:** Large planets switch automatically to camera-following GPU tree streaming (`PlantsTreesAroundCamera`), scale volcano cones/pedestals by `ReliefScale` while keeping biome altitude normalization intact, filter `SpawnWater` biomes on dry land for fauna, scale streaming cells with planet radius, and stream large-planet POI cells (`StreamLargePlanetPoiCells`). Streamed landmarks register `RuntimeLandmarkPad` flattening zones directly into `PlanetDensitySampler` and `PlanetTerrain` (no cubemap rebake needed), seat idempotently across LOD refinements, hide from the Hierarchy (`HideInHierarchy`), and suppress stream/river carving inside pad zones. River channels differentiate the smooth signed field (`SampleRiverSignedField`) to prevent centerline spikes, dampen micro-relief inside carved beds, and validate dug-river water meshes against pre-dig baselines.
+
 

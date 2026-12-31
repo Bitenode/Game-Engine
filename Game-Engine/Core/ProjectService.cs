@@ -41,9 +41,9 @@ namespace Game_Engine.Core
     /// <summary>Handles creating/opening/closing projects and writing the manifest.</summary>
     public static partial class ProjectService
     {
-        public const string EngineVersion = "1.0.2";
+        public const string EngineVersion = "1.0.3";
         public const string EngineCodename = "Orrery";
-        public const string EngineDisplayName = "Engine 1.0.2 Orrery";
+        public const string EngineDisplayName = "Engine 1.0.3 Orrery";
 
 
         public static Project? Current { get; private set; }

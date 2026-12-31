@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.0.3 — Engine 1.0.3 Orrery (2026-12-31)
+
+Mega-planet scale & hydrology release alongside playable solar-system travel, Play-mode base building, interior & planetary volumetric lighting, planet-aware fauna AI/navigation, resumable surface bakes, and editor workflow upgrades.
+
+### Highlights
+- **10 km Mega-Planet Ecosystems & Landmarks** — Camera-following GPU tree streaming when cubemap cells become too coarse, relief-scaled volcanoes that preserve biome altitude normalization, dry-land fauna biome filtering with radius-scaled streaming cells, large-planet POI cell streaming, and runtime landmark terrain-flattening pads that seat buildings flat across LOD refinements without a full cubemap rebake.
+- **Stream & River Hydrology Fixes** — Signed-field gradient evaluation eliminates uncarved centerline spikes, micro-relief roughness is dampened inside carved channels, river fill aligns to carved trenches without raised walls, dug rivers validate against pre-dig baselines, and streams/waterfalls are suppressed inside landmark pad zones.
+- **Resumable Shared Planet Surface Bake (`PlanetSurfaceBakeJob`)** — Shared background cubemap bakes survive Play/Stop scene reloads, prioritize rows around the camera focus direction, persist finished faces to disk incrementally, and surface live progress + ETA in the editor top bar.
+- **Playable Solar System & Spaceflight** — Double-precision `FloatingOrigin` rebasing across engine subsystems, Keplerian `OrbitalBody` orbits and axial spin, rotation-aware `PlanetSpace`, and `SpacecraftController` supporting takeoff, atmospheric drag, 6-DOF zero-G flight, multi-planet gravity capture, reentry, landing, and boarding/disembarking.
+- **Play-Mode Base Building & Block Studio PBR** — `StructureBuilderBehavior` + `StructurePersistence` for planet-aligned in-game block placement/demolition with per-game save persistence, plus Block Studio PBR face maps (Normal/Roughness/Emissive/UV rotation & offset), shape-aware `PrimitiveSocket` snapping, and live **Sync to Scene**.
+- **Interior Lighting, Planetary Volumetric Fog & Spatial Culling** — Oriented 3D `LightProbeVolume` sky-visibility/bounce grids with automatic planet cave occlusion, forward `PlanetTerrain` clustered + 8-light point/spot support, spherical `VolumetricFog` + local `FogVolume` components, and `StaticRenderBvh` frustum culling.
+- **Planet-Aware AI & Navigation** — Local tangent-plane `PlanetNavGrid` 8-directional A* pathfinding avoiding steep slopes, water/lava, and colliders, paired with `PlanetFaunaBehaviors` `BehaviorTree` archetypes (`HerbivoreHerd`, `Predator`, `Aquatic`, `Nocturnal`).
+- **Editor Workflow & Diagnostics** — Isolated `PrefabStage` with override-preserving `PrefabInstanceMerge`, `ScriptTypeReload` state preservation for `[Persist]` and public fields across hot-reloads, Console double-click → `ScriptEditorWindow` line jump, and `SmokePerfBudget` automated performance reports in `Engine.Player --smoke` and CI.
+
+### Mega-Planets, Life & Hydrology
+- **Vegetation (`PlanetVegetationSystem`, `PlanetTerrain`)**: Local camera-following GPU tree streaming (`PlantsTreesAroundCamera`) on large planets, crust-relative altitude culling (`GetTier1TreeRenderRadiusLocal`), and radius-scaled `QuantizeSphereDir` preventing anchor stacking.
+- **Volcanoes & Biome Altitude (`PlanetConfig`, `PlanetSurfaceUtility`)**: `VolcanoHeightMeters` and pedestal base height scale with `ReliefScale` while `BiomeAltitudeRelief` preserves baseline altitude normalization so dry lowlands are not misclassified as ocean.
+- **Land Fauna & Streamed POIs (`PlanetFaunaTableBehavior`, `PlanetLifeStreaming`)**: Dry-land `SpawnWater` filtering and secondary transition biome matching, relaxed frame-hitch spawn gating, radius-scaled streaming cells (~87 m), large-planet POI cell streaming (`StreamLargePlanetPoiCells`), idempotent `SeatLandmarkOnCrust` across LOD refinements, and `HideInHierarchy = true` on streamed POIs so stopping Play leaves the Hierarchy clean.
+- **Runtime Landmark Pads (`PlanetConfig`, `PlanetSurfaceUtility`, `PlanetDensitySampler`, `PlanetTerrain`)**: `RegisterRuntimeLandmarkPad` flattens undug terrain smoothly across chunks, meshes, colliders, stand queries, and vegetation footprints with versioned chunk invalidation.
+- **Rivers & Streams (`PlanetWaterSampler`, `PlanetDensitySampler`, `PlanetMeshGenerator`)**: Differentiated `SampleRiverSignedField` in `ChannelFollowsDownhill`, `DampenMicroReliefInChannel`, carved-bed `RiverFillAboveBed`, `SampleUndugUncarvedSurfaceRadius` for dug-river preservation, sloped `ShoreEdgeVert`, steep vertical river face culling, and `InsideLandmarkPadZone` hydrology suppression.
+- **Resumable Surface Baking (`PlanetSurfaceBakeJob`, `PlanetBakeProgress`, `PlanetBakeCacheIO`, `PlanetCubemapBaker`, `MainWindow`)**: Shared bake claims with unclaimed grace window, focus-ordered row batches, per-face disk checkpointing, and live top-bar `SurfaceBakePill` status bar.
+
+### Solar System, Building & Performance
+- **Solar System (`FloatingOrigin`, `OrbitalBody`, `PlanetSpace`, `SpacecraftController`, `SolarSystemBuilder`, `SolarSystemCreatorPanel`)**: Automatic origin rebasing (`OriginRebased` listeners across terrain, physics, particles, vegetation, POIs, cameras, light probes, and BVH), elliptical orbits + spin, and one-click orbit/ship authoring.
+- **Building (`StructureBuilderBehavior`, `StructurePersistence`, `PrimitiveLibrary`, `PrimitiveMeshBuilder`, `PrimitiveBuilderPanel`, `PrimitiveBuilderViewport`, `BuildAssetCollector`)**: Play-mode cycle/rotate/snap-place/demolish aligned to `PlanetSurfaceFrame`, persisted per planet/scene with `primitives.library.json` packaged into builds; Block Studio PBR material slots, socket snap points, and live **Sync to Scene**.
+- **Streaming & Culling (`StreamingUploadBudget`, `PlanetChunkManager`, `ColumnSampleMemo`, `StaticRenderBvh`, `SceneRenderer`)**: 3.5 ms Play-mode chunk-apply budget (trimmed during >60 m/s spaceflight) with guaranteed forward progress, and per-frame `StaticRenderBvh` culling for scenes with 64+ renderables.
+
+### Rendering, AI & Editor
+- **Lighting & Fog (`LightProbeVolume`, `FogVolume`, `DeferredLighting.frag.glsl`, `Standard.frag.glsl`, `PlanetTerrain.frag.glsl`, `VolumetricFog.frag.glsl`, `PlanetWeatherController`)**: Oriented 3D probe baking with Base64 persistence and `AutoPlanetCaveOcclusion`, clustered + 8-light forward planet terrain lighting, spherical planetary volumetric fog, and up to 8 oriented Box/Sphere `FogVolume` regions.
+- **Navigation & Fauna AI (`PlanetNavGrid`, `PlanetFaunaBehaviors`)**: Opt-in `UsePlanetNavGrid` and `UseBehaviorTreeAi` on `PlanetFaunaTableBehavior` with surface-projected A* and archetype behavior trees.
+- **Editor & CI (`PrefabStage`, `PrefabInstanceMerge`, `ScriptTypeReload`, `ConsolePanel`, `SmokePerfBudget`, `PlayerSmokeRunner`, `.github/workflows/tests.yml`)**: Double-click `.prefab` isolation banner + commands, state-preserving C# hot-reload, Console → Script source navigation, and JSON smoke perf budget reports uploaded on CI.
+
+### Docs & Tests
+- Updated `Game-Engine/Docs/*` (`01`, `02`, `04`, `09`, `13`), `README.md`, and the in-editor F1 Guide (`EditorGuideContent.cs`).
+- Expanded `Engine.Tests` to **1,063 passing tests** with 11 new test suites: `SolarSystemGameplayTests`, `RuntimeBuildingTests`, `StreamingPerformanceTests`, `InteriorLightingTests`, `PlanetNavigationAiTests`, `EditorWorkflowAndSmokeTests`, `PlanetSurfaceBakeJobTests`, `PlanetBakeCacheTests`, `PlanetRefineSettleTests`, `PlanetTreePlantingTests`, and `DugRiverMeshTests`, plus expanded `PlanetLandmarkWalkingTests` and `PlanetScaleTests`.
+
 ## 1.0.2 — Engine 1.0.2 Orrery (2026-12-29)
 
 Major world-building, planet rendering, and editor tooling release: a true-scale 3D **Solar System Creator**, a project-wide **Block Studio & 3D Structure Builder**, **3D volumetric Voxel Water**, a complete water/lava/underwater rendering overhaul, GPU uniform buffer speedups, and dynamic data-driven planet ecosystems.

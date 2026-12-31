@@ -36,6 +36,7 @@ public sealed class PlanetLifeStreaming : Behavior
     struct RoofShelter
     {
         public string Key;
+        public GameObject Owner;
         public SN.Vector3 Origin;
         public SN.Vector3 Up;
         public float RadiusSq;
@@ -44,6 +45,23 @@ public sealed class PlanetLifeStreaming : Behavior
     }
 
     static readonly List<RoofShelter> s_roofs = new();
+
+    /// <summary>Move cached roof shelters with the world, or only those under <paramref name="subtree"/>.</summary>
+    internal static void ShiftRoofs(SN.Vector3 delta, GameObject? subtree)
+    {
+        for (int i = 0; i < s_roofs.Count; i++)
+        {
+            var s = s_roofs[i];
+            if (subtree != null)
+            {
+                var p = s.Owner;
+                while (p != null && !ReferenceEquals(p, subtree)) p = p.Parent;
+                if (p == null) continue;
+            }
+            s.Origin += delta;
+            s_roofs[i] = s;
+        }
+    }
 
     /// <summary>True when <paramref name="worldPos"/> is under a streamed landmark roof.</summary>
     public static bool BlocksPrecipitation(SN.Vector3 worldPos)
@@ -184,7 +202,9 @@ public sealed class PlanetLifeStreaming : Behavior
         public GameObject Go = null!;
         public SN.Vector3 SeedDir;
         public SN.Vector3 PlaceUp;
-        public float LastCrustRadius;
+        public float PadHeight;
+        public float PadOuterMeters;
+        public bool IsCellPoi;
     }
 
     static readonly List<PlanetLifeStreaming> s_active = new();
@@ -192,8 +212,11 @@ public sealed class PlanetLifeStreaming : Behavior
 
     readonly Dictionary<string, StreamedEmitter> _activeEmitters = new(StringComparer.Ordinal);
     readonly Dictionary<string, StreamedPoi> _activePois = new(StringComparer.Ordinal);
+    readonly HashSet<string> _rejectedPoiCells = new(StringComparer.Ordinal);
+    readonly HashSet<string> _visitedPoiCellsScratch = new(StringComparer.Ordinal);
     readonly List<string> _pruneBuf = new();
     float _streamTimer;
+    float _waterfallRefreshTimer;
     float _scenePoiTimer;
     GameObject? _waterfallRoot;
 
@@ -326,6 +349,10 @@ public sealed class PlanetLifeStreaming : Behavior
     public override void Update()
     {
         if (gameObject == null) return;
+        var terrainCheck = GetComponent<PlanetTerrain>();
+        if (terrainCheck?.Config is { CameraIsFarFromPlanet: true }
+            && _activeEmitters.Count == 0 && _activePois.Count == 0)
+            return;
         SyncRecipesFromTerrain();
         bool hasEmitters = _geysers.Length > 0 || _waterfallSprings.Length > 0;
         bool hasPois = _landmarkPois.Length > 0;
@@ -345,6 +372,27 @@ public sealed class PlanetLifeStreaming : Behavior
             float phase = ((now + se.PhaseOffset) % se.EruptionInterval) / se.EruptionInterval;
             // Erupt strongly for ~22% of the cycle, simmer gently otherwise
             se.Emitter.EmissionRate = phase < 0.22f ? se.BaseRate : se.BaseRate * 0.14f;
+        }
+
+        // Fast waterfall re-drape cadence (~4 Hz) so stream/waterfall ribbons stay hugged to
+        // the live terrain mesh while 10x planet LOD chunks refine underneath them.
+        if (!_waterfallFaulted && _waterfallSprings.Length > 0 && _activeEmitters.Count > 0)
+        {
+            _waterfallRefreshTimer -= dt;
+            if (_waterfallRefreshTimer <= 0f)
+            {
+                _waterfallRefreshTimer = 0.25f;
+                var fastTerrain = GetComponent<PlanetTerrain>();
+                if (fastTerrain?.Config != null)
+                {
+                    try { RefreshWaterfalls(fastTerrain, fastTerrain.Config); }
+                    catch (Exception ex)
+                    {
+                        _waterfallFaulted = true;
+                        Log.Warning($"[Waterfall] Refresh stopped after an error: {ex.Message}");
+                    }
+                }
+            }
         }
 
         _streamTimer -= dt;
@@ -514,6 +562,14 @@ public sealed class PlanetLifeStreaming : Behavior
         return r > 1f ? r : 0f;
     }
 
+    static float CrustRadiusForRedrape(PlanetTerrain terrain, SN.Vector3 dir)
+    {
+        float r = terrain.SampleRenderedCrustLocal(dir).Length();
+        if (r > 1f) return r;
+        float fallback = terrain.SampleLocalCrustRadius(dir);
+        return fallback > 1f ? fallback : 0f;
+    }
+
     static float SeaRadius(PlanetConfig config)
         => PlanetWaterSampler.UsesMultiLevelWater(config)
             ? PlanetWaterSampler.GetOceanFillRadius(config)
@@ -591,8 +647,18 @@ public sealed class PlanetLifeStreaming : Behavior
     void SearchWaterfalls(PlanetTerrain terrain, PlanetConfig config, SN.Vector3 camDir, float cosCut)
     {
         DebugWaterfallProbes = 0;
+        // Wait until surface bake and active terrain LOD chunk refinement finish before
+        // tracing or spawning waterfalls, so ribbons never spawn onto coarse pre-LOD shells.
+        if (terrain.SurfaceBakePending)
+            return;
+        var chunks = terrain.ChunkManager;
+        if (chunks == null || chunks.ActiveJobs > 0 || chunks.PendingCompletedJobs > 0)
+            return;
+
         if (_plannedFall != null)
         {
+            if (!terrain.IsTerrainFinalForVegetation(_plannedFall.Root))
+                return;
             var plan = _plannedFall;
             _plannedFall = null;
             BuildPlannedWaterfall(terrain, config, plan);
@@ -654,9 +720,9 @@ public sealed class PlanetLifeStreaming : Behavior
             DebugWaterfallProbes++;
 
             if (!TrySnapToStream(terrain, radius, ref seed)) continue;
-            // Wait for a mesh before judging the ground, and do not write the spot off: the
-            // walk along the stream would stop here for good if it were simply dropped.
-            if (!terrain.IsTerrainSettledForVegetation(seed))
+            // Wait for the final refined LOD mesh before judging the ground, and do not write
+            // the spot off: keep it queued until terrain LOD finishes refining here.
+            if (!terrain.IsTerrainFinalForVegetation(seed))
             {
                 if (_streamWaiting.Count < 64) _streamWaiting.Add(seed);
                 continue;
@@ -1064,31 +1130,32 @@ public sealed class PlanetLifeStreaming : Behavior
         foreach (var se in _activeEmitters.Values)
         {
             if (!se.IsWaterfall || se.Sheet == null) continue;
-            // Chunks near the camera can swap back and forth between two levels. The fall
-            // follows, but not on every swap.
-            if (se.RebuildHold > 0)
+
+            float worst = 0f;
+            int validProbes = 0;
+            for (int i = 0; i < se.ProbeDirs.Length; i++)
+            {
+                float r = CrustRadius(terrain, se.ProbeDirs[i]);
+                if (r <= 1f) continue;
+                validProbes++;
+                worst = MathF.Max(worst, MathF.Abs(r - se.ProbeRadii[i]));
+            }
+            if (validProbes == 0) continue;
+
+            int liveLod = FallLod(terrain, se);
+            bool lodChanged = liveLod != se.TracedLod;
+
+            // Bypass RebuildHold immediately if LOD refinement shifted the terrain by >= 1.5 m
+            // so ribbons never hang in mid-air on 10x planets.
+            if (se.RebuildHold > 0 && worst < 1.5f && !lodChanged)
             {
                 se.RebuildHold--;
                 continue;
             }
+            if (worst < 0.30f && !lodChanged) continue;
 
-            float worst = 0f;
-            for (int i = 0; i < se.ProbeDirs.Length; i++)
-            {
-                float r = CrustRadius(terrain, se.ProbeDirs[i]);
-                if (r <= 1f)
-                {
-                    // No mesh there this instant: judge it next tick.
-                    worst = 0f;
-                    break;
-                }
-                worst = MathF.Max(worst, MathF.Abs(r - se.ProbeRadii[i]));
-            }
-            if (worst < 0.45f) continue;
-            if (!terrain.IsTerrainSettledForVegetation(se.StartDir)) continue;
-
-            bool finer = se.Path == null || FallLod(terrain, se) > se.TracedLod;
-            if (finer && traced) continue; // this one's trace waits for the next tick
+            bool finer = se.Path == null || liveLod > se.TracedLod;
+            if (finer && traced && worst < 1.5f) continue; // this one's trace waits for the next tick
             traced |= finer;
             se.RebuildHold = 1;
             if (!RebuildWaterfall(terrain, config, se, finer))
@@ -1100,7 +1167,7 @@ public sealed class PlanetLifeStreaming : Behavior
     /// <summary>False when the fall should be taken away.</summary>
     bool RebuildWaterfall(PlanetTerrain terrain, PlanetConfig config, StreamedEmitter se, bool trace)
     {
-        PlanetWaterfallGeometry.RadiusSampler crust = d => CrustRadius(terrain, d);
+        PlanetWaterfallGeometry.RadiusSampler crust = d => CrustRadiusForRedrape(terrain, d);
         var settings = MakeWaterfallSettings(config, se.Relax);
         var water = MakeWaterSampler(terrain, config);
         var path = se.Path;
@@ -1125,8 +1192,9 @@ public sealed class PlanetLifeStreaming : Behavior
 
         settings.Width = se.Width;
         settings.BrookWidth = BrookWidth(se.BaseWidth);
-        var p = se.Go.Transform.Position;
-        var origin = new SN.Vector3((float)p.X, (float)p.Y, (float)p.Z);
+        var topNode = path.Nodes[0];
+        var origin = topNode.Dir * topNode.Radius;
+        se.Go.Transform.Position = new Vector3(origin.X, origin.Y, origin.Z);
         var ribbon = PlanetWaterfallGeometry.BuildRibbon(path, crust, origin, settings, water);
         if (ribbon == null)
             return true;
@@ -1170,7 +1238,7 @@ public sealed class PlanetLifeStreaming : Behavior
 
                 float r = terrain.SampleSurfaceRadius(dir) / worldScale;
                 var localPos = dir * (r + 0.4f);
-                var go = new GameObject($"GeyserSteam_{i}_{k}") { IsRuntimeGenerated = true };
+                var go = new GameObject($"GeyserSteam_{i}_{k}") { IsRuntimeGenerated = true, HideInHierarchy = true };
                 go.Transform.Position = new Vector3(localPos.X, localPos.Y, localPos.Z);
                 var pe = new ParticleEmitter
                 {
@@ -1209,6 +1277,53 @@ public sealed class PlanetLifeStreaming : Behavior
 
     // ───────────────────────────── landmark POIs ─────────────────────────────
 
+    /// <summary>
+    /// Planets larger than 1.5× the 1 km reference radius have up to 100× the surface area, so a
+    /// fixed 28-anchor globe scatter leaves kilometers of empty continent between buildings.
+    /// Supplement with deterministic planet-fixed cells around the camera (no re-bake needed).
+    /// </summary>
+    internal static bool UsesLargePlanetPoiCells(PlanetConfig? config)
+        => config != null && config.Radius > PlanetConfig.ReferenceRadius * 1.5f;
+
+    /// <summary>Cell width (meters) matching the authored 1 km planet's building spacing.</summary>
+    internal static float PoiCellSpacingMeters(LandmarkPoiRecipe poi)
+    {
+        int count = Math.Clamp(poi.MaxCount, 1, 64);
+        float refArea = 4f * MathF.PI * PlanetConfig.ReferenceRadius * PlanetConfig.ReferenceRadius * 0.65f;
+        float areaPerPoi = refArea / count;
+        float minCell = MathF.Max(poi.MinSpacing * 1.5f, 180f);
+        return Math.Clamp(MathF.Sqrt(areaPerPoi), minCell, 2400f);
+    }
+
+    internal static int PoiCellsPerEdge(float planetRadius, float cellMeters)
+        => Math.Clamp((int)MathF.Round(MathF.Max(1f, planetRadius) * (MathF.PI * 0.5f) / MathF.Max(40f, cellMeters)), 4, 512);
+
+    internal static SN.Vector3 PoiCellCandidateDir(int poiIndex, int seed, int face, int cx, int cy, int cellsPerEdge, int subAttempt)
+    {
+        uint h = HashPoiCell((uint)poiIndex, (uint)seed, (uint)face, (uint)cx, (uint)cy, (uint)subAttempt);
+        float ju = 0.18f + 0.64f * ((h & 0xFFFFu) * (1f / 65536f));
+        float jv = 0.18f + 0.64f * (((h >> 16) & 0xFFFFu) * (1f / 65536f));
+        float inv = 1f / Math.Max(1, cellsPerEdge);
+        return CubeSphereMath.FaceUVToDirection(face, (cx + ju) * inv, (cy + jv) * inv);
+    }
+
+    static uint HashPoiCell(uint poiIndex, uint seed, uint face, uint cx, uint cy, uint sub)
+    {
+        uint h = 2166136261u;
+        h = (h ^ (poiIndex + 17u)) * 16777619u;
+        h = (h ^ (seed + 0x9E3779B9u)) * 16777619u;
+        h = (h ^ (face * 73856093u)) * 16777619u;
+        h = (h ^ (cx * 19349663u)) * 16777619u;
+        h = (h ^ (cy * 83492791u)) * 16777619u;
+        h = (h ^ (sub * 2654435761u)) * 16777619u;
+        h ^= h >> 16;
+        h *= 0x7FEB352Du;
+        h ^= h >> 15;
+        h *= 0x846CA68Bu;
+        h ^= h >> 16;
+        return h;
+    }
+
     void UpdateLandmarkPois(
         PlanetTerrain terrain,
         PlanetConfig config,
@@ -1217,8 +1332,10 @@ public sealed class PlanetLifeStreaming : Behavior
         float worldScale,
         int maxSpawnsPerTick = 3)
     {
+        float radius = MathF.Max(1f, config.Radius);
         float cosCut = MathF.Cos(maxAng * 1.4f);
         float cosDespawn = MathF.Cos(maxAng * 1.85f);
+        float cosCellDespawn = MathF.Cos(Math.Clamp(1650f / radius, 0.04f, 0.75f));
 
         _pruneBuf.Clear();
         foreach (var kv in _activePois)
@@ -1228,7 +1345,8 @@ public sealed class PlanetLifeStreaming : Behavior
                                           (float)sp.Go.Transform.Position.Y,
                                           (float)sp.Go.Transform.Position.Z);
             float len = localPos.Length();
-            if (len < 1e-3f || SN.Vector3.Dot(localPos / len, camDir) < cosDespawn)
+            float despawnCos = sp.IsCellPoi ? cosCellDespawn : cosDespawn;
+            if (len < 1e-3f || SN.Vector3.Dot(localPos / len, camDir) < despawnCos)
                 _pruneBuf.Add(kv.Key);
         }
         for (int i = 0; i < _pruneBuf.Count; i++)
@@ -1236,21 +1354,8 @@ public sealed class PlanetLifeStreaming : Behavior
             if (_activePois.Remove(_pruneBuf[i], out var sp))
             {
                 RemoveRoofShelter(_pruneBuf[i]);
-                sp.Go.RemoveFromParent();
-            }
-        }
-
-        // Re-seat already-spawned POIs when chunk LOD refines underneath them so
-        // buildings spawned at coarse LOD do not float or sink underground on approach.
-        foreach (var sp in _activePois.Values)
-        {
-            var fresh = terrain.SampleVegetationAnchorLocal(sp.SeedDir);
-            float freshR = fresh.Length();
-            if (freshR > 1f && MathF.Abs(freshR - sp.LastCrustRadius) > 0.15f)
-            {
-                SeatLandmarkOnCrust(sp.Go, fresh, sp.PlaceUp);
-                RegisterRoofShelter(sp.Key, sp.Go, sp.PlaceUp);
-                sp.LastCrustRadius = freshR;
+                terrain.UnregisterRuntimeLandmarkPad(sp.Key, sp.SeedDir, sp.PadHeight, sp.PadOuterMeters);
+                DestroyStreamed(sp.Go);
             }
         }
 
@@ -1258,6 +1363,7 @@ public sealed class PlanetLifeStreaming : Behavior
 
         int spawnedThisTick = 0;
         var biomeMap = terrain.BiomeMap;
+        bool useCells = UsesLargePlanetPoiCells(config);
         for (int i = 0; i < _landmarkPois.Length && _activePois.Count < MaxActivePois && spawnedThisTick < maxSpawnsPerTick; i++)
         {
             var poi = _landmarkPois[i];
@@ -1271,39 +1377,219 @@ public sealed class PlanetLifeStreaming : Behavior
                 if (_activePois.ContainsKey(key)) continue;
                 // Sit on the same FeatureDirs anchor the height bake flattens — no jitter,
                 // or the building would leave the leveled pad and hills would clip through.
-                if (!TryValidateLandmarkSite(terrain, config, biomeMap, poi, seedDir, out var crustLocal, out var placeUp))
+                if (!TryValidateLandmarkSite(terrain, config, biomeMap, poi, seedDir, checkWideSlope: false, out var crustLocal, out var placeUp, out _))
                     continue;
 
-                var spawned = TryInstantiatePoiAsset(poi.PrefabPath);
-                if (spawned == null) continue;
-                spawned.Name = $"{(string.IsNullOrWhiteSpace(poi.PoiId) ? "POI" : poi.PoiId)}_{i}_{k}";
-                spawned.IsRuntimeGenerated = true;
-
-                float sc = MathF.Max(0.05f, poi.Scale);
-                spawned.Transform.Scale = new Vector3(sc, sc, sc);
-                spawned.Transform.Position = new Vector3(crustLocal.X, crustLocal.Y, crustLocal.Z);
-
-                // Explicit matrix alignment (same path as trees) — Euler from quaternion drifts off radial up.
                 float yawDeg = ((poi.Seed * 17 + k * 47) & 1023) * (360f / 1024f);
-                AlignLandmarkUp(spawned, placeUp, yawDeg);
-                SeatLandmarkOnCrust(spawned, crustLocal, placeUp);
-                EnsureLandmarkCollidersForTokens(spawned, PassThroughNodeTokens);
-                gameObject?.AddChild(spawned);
-                AttachLandmarkClearZone(spawned, placeUp);
-                RegisterRoofShelter(key, spawned, placeUp);
+                string name = $"{(string.IsNullOrWhiteSpace(poi.PoiId) ? "POI" : poi.PoiId)}_{i}_{k}";
+                if (TrySpawnLandmarkInstance(terrain, config, key, name, poi, seedDir, crustLocal, placeUp, yawDeg, isCellPoi: false))
+                    spawnedThisTick++;
+            }
 
-                _activePois[key] = new StreamedPoi
-                {
-                    Key = key,
-                    Go = spawned,
-                    SeedDir = SN.Vector3.Normalize(seedDir),
-                    PlaceUp = placeUp,
-                    LastCrustRadius = crustLocal.Length()
-                };
-                spawnedThisTick++;
-                Log.Info($"[LandmarkPOI] Spawned '{spawned.Name}' from '{poi.PrefabPath}' (active={_activePois.Count})");
+            if (useCells && _activePois.Count < MaxActivePois && spawnedThisTick < maxSpawnsPerTick)
+            {
+                spawnedThisTick += StreamLargePlanetPoiCells(
+                    terrain, config, biomeMap, poi, i, dirs, camDir,
+                    maxSpawnsPerTick - spawnedThisTick);
             }
         }
+    }
+
+    int StreamLargePlanetPoiCells(
+        PlanetTerrain terrain,
+        PlanetConfig config,
+        BiomeMap? biomeMap,
+        LandmarkPoiRecipe poi,
+        int poiIndex,
+        SN.Vector3[] primaryAnchors,
+        SN.Vector3 camDir,
+        int spawnBudget)
+    {
+        if (spawnBudget <= 0) return 0;
+        if (_rejectedPoiCells.Count > 4096)
+            _rejectedPoiCells.Clear();
+
+        float radius = MathF.Max(1f, config.Radius);
+        float cellMeters = PoiCellSpacingMeters(poi);
+        int cellsPerEdge = PoiCellsPerEdge(radius, cellMeters);
+        float spawnRangeM = Math.Clamp(cellMeters * 2.1f, 900f, 1300f);
+        float probeStepM = cellMeters * 0.65f;
+        int rings = Math.Clamp((int)MathF.Ceiling(spawnRangeM / MathF.Max(60f, probeStepM)), 1, 6);
+        float cosRange = MathF.Cos(Math.Clamp(spawnRangeM / radius, 0.02f, 0.6f));
+        float minSpaceM = MathF.Max(poi.MinSpacing, 80f);
+        float cosTooClose = MathF.Cos(Math.Clamp(minSpaceM / radius, 0.001f, 0.35f));
+
+        // Tangent basis around the camera for cross-face ring traversal (nearest buildings spawn first).
+        var refAxis = MathF.Abs(camDir.Y) < 0.95f ? SN.Vector3.UnitY : SN.Vector3.UnitX;
+        var tanU = SN.Vector3.Normalize(SN.Vector3.Cross(refAxis, camDir));
+        var tanV = SN.Vector3.Normalize(SN.Vector3.Cross(camDir, tanU));
+        var origin = camDir * radius;
+
+        _visitedPoiCellsScratch.Clear();
+        int spawned = 0;
+        int cellChecks = 0;
+        const int maxCellChecksPerTick = 24;
+
+        for (int ring = 0; ring <= rings && spawned < spawnBudget && _activePois.Count < MaxActivePois && cellChecks < maxCellChecksPerTick; ring++)
+        {
+            int perim = ring == 0 ? 1 : ring * 8;
+            for (int k = 0; k < perim && spawned < spawnBudget && _activePois.Count < MaxActivePois && cellChecks < maxCellChecksPerTick; k++)
+            {
+                PoiRingOffset(ring, k, out int ix, out int iy);
+                float px = ix * probeStepM;
+                float py = iy * probeStepM;
+                if (px * px + py * py > spawnRangeM * spawnRangeM)
+                    continue;
+
+                var probeDir = SN.Vector3.Normalize(origin + tanU * px + tanV * py);
+                var (face, u, v) = CubeSphereMath.SphereToCubeExact(probeDir);
+                int cx = Math.Clamp((int)(u * cellsPerEdge), 0, cellsPerEdge - 1);
+                int cy = Math.Clamp((int)(v * cellsPerEdge), 0, cellsPerEdge - 1);
+
+                string key = $"poi:{poiIndex}:c:{face}:{cx}:{cy}";
+                if (!_visitedPoiCellsScratch.Add(key)) continue;
+                if (_activePois.ContainsKey(key) || _rejectedPoiCells.Contains(key)) continue;
+                cellChecks++;
+
+                // Try up to 10 deterministic spots inside the cell and pick the flattest valid bench.
+                bool found = false;
+                SN.Vector3 bestDir = default;
+                SN.Vector3 bestCrust = default;
+                SN.Vector3 bestUp = default;
+                float bestSlope = float.MaxValue;
+                int bestSub = 0;
+
+                for (int sub = 0; sub < 10; sub++)
+                {
+                    var candDir = PoiCellCandidateDir(poiIndex, poi.Seed, face, cx, cy, cellsPerEdge, sub);
+                    if (SN.Vector3.Dot(candDir, camDir) < cosRange)
+                        continue;
+                    if (!TryValidateLandmarkSite(terrain, config, biomeMap, poi, candDir, checkWideSlope: true, out var cLocal, out var cUp, out float slopeDeg))
+                        continue;
+                    if (IsPoiTooClose(candDir, primaryAnchors, cosTooClose))
+                        continue;
+                    if (slopeDeg < bestSlope)
+                    {
+                        found = true;
+                        bestSlope = slopeDeg;
+                        bestDir = candDir;
+                        bestCrust = cLocal;
+                        bestUp = cUp;
+                        bestSub = sub;
+                        if (slopeDeg <= 2.0f) break; // already very flat
+                    }
+                }
+
+                if (!found)
+                {
+                    _rejectedPoiCells.Add(key);
+                    continue;
+                }
+
+                uint hYaw = HashPoiCell((uint)poiIndex, (uint)poi.Seed, (uint)face, (uint)cx, (uint)cy, (uint)(bestSub + 19));
+                float yawDeg = (hYaw & 1023u) * (360f / 1024f);
+                string name = $"{(string.IsNullOrWhiteSpace(poi.PoiId) ? "POI" : poi.PoiId)}_{poiIndex}_c{face}_{cx}_{cy}";
+                if (TrySpawnLandmarkInstance(terrain, config, key, name, poi, bestDir, bestCrust, bestUp, yawDeg, isCellPoi: true))
+                    spawned++;
+                else
+                    _rejectedPoiCells.Add(key);
+            }
+        }
+        return spawned;
+    }
+
+    static void PoiRingOffset(int ring, int k, out int ix, out int iy)
+    {
+        if (ring == 0) { ix = 0; iy = 0; return; }
+        int side = k / (2 * ring);
+        int off = k - side * 2 * ring;
+        switch (side)
+        {
+            case 0: ix = -ring + off; iy = -ring; break;
+            case 1: ix = ring; iy = -ring + off; break;
+            case 2: ix = ring - off; iy = ring; break;
+            default: ix = -ring; iy = ring - off; break;
+        }
+    }
+
+    bool IsPoiTooClose(SN.Vector3 dir, SN.Vector3[] primaryAnchors, float cosLimit)
+    {
+        for (int i = 0; i < primaryAnchors.Length; i++)
+            if (SN.Vector3.Dot(dir, primaryAnchors[i]) > cosLimit)
+                return true;
+        foreach (var sp in _activePois.Values)
+            if (SN.Vector3.Dot(dir, sp.SeedDir) > cosLimit)
+                return true;
+        return false;
+    }
+
+    /// <summary>Compute flat inner radius and outer hillside blend radius (meters) for a building pad.</summary>
+    internal static (float FlatMeters, float OuterMeters) ComputeLandmarkPadRadii(float footprintRadius, float authoredFlattenRadius)
+    {
+        float fp = Math.Clamp(footprintRadius, 4f, 45f);
+        float authored = authoredFlattenRadius > 1f ? MathF.Min(authoredFlattenRadius, 55f) : 24f;
+        float flat = Math.Clamp(MathF.Max(fp * 1.45f, authored), 20f, 70f);
+        float outer = flat * 1.6f;
+        return (flat, outer);
+    }
+
+    bool TrySpawnLandmarkInstance(
+        PlanetTerrain terrain,
+        PlanetConfig config,
+        string key,
+        string name,
+        LandmarkPoiRecipe poi,
+        SN.Vector3 seedDir,
+        SN.Vector3 crustLocal,
+        SN.Vector3 placeUp,
+        float yawDeg,
+        bool isCellPoi)
+    {
+        var spawned = TryInstantiatePoiAsset(poi.PrefabPath);
+        if (spawned == null) return false;
+        spawned.Name = name;
+        spawned.IsRuntimeGenerated = true;
+        // Keep streamed landmarks out of the scene Hierarchy tree (in Play and Edit Scene View).
+        spawned.HideInHierarchy = true;
+
+        var normDir = SN.Vector3.Normalize(seedDir);
+        // Flatten the terrain into a level radial pad under the building (same system as baked
+        // primary pads, extended to runtime cell POIs and micro-relief with zero re-bake).
+        float padR = terrain.SampleLocalCrustRadius(normDir);
+        if (padR <= 1f) padR = crustLocal.Length();
+        float padHeight = padR - config.Radius;
+        var padPos = normDir * padR;
+        var flatUp = normDir;
+
+        float sc = MathF.Max(0.05f, poi.Scale);
+        spawned.Transform.Scale = new Vector3(sc, sc, sc);
+        spawned.Transform.Position = new Vector3(padPos.X, padPos.Y, padPos.Z);
+
+        // Explicit matrix alignment (same path as trees) — Euler from quaternion drifts off radial up.
+        AlignLandmarkUp(spawned, flatUp, yawDeg);
+
+        float footprintR = Math.Clamp(MeasureLocalHorizontalRadius(spawned, flatUp), 4f, 45f);
+        var (flatMeters, outerMeters) = ComputeLandmarkPadRadii(footprintR, poi.FlattenRadius);
+        terrain.RegisterRuntimeLandmarkPad(key, normDir, padHeight, flatMeters, outerMeters);
+
+        SeatLandmarkOnCrust(spawned, padPos, flatUp);
+        EnsureLandmarkCollidersForTokens(spawned, PassThroughNodeTokens);
+        gameObject?.AddChild(spawned);
+        AttachLandmarkClearZone(spawned, flatUp);
+        RegisterRoofShelter(key, spawned, flatUp);
+
+        _activePois[key] = new StreamedPoi
+        {
+            Key = key,
+            Go = spawned,
+            SeedDir = normDir,
+            PlaceUp = flatUp,
+            PadHeight = padHeight,
+            PadOuterMeters = outerMeters,
+            IsCellPoi = isCellPoi
+        };
+        Log.Info($"[LandmarkPOI] Spawned '{spawned.Name}' from '{poi.PrefabPath}' (active={_activePois.Count}, flatPad={flatMeters:F0}m)");
+        return true;
     }
 
     static bool TryValidateLandmarkSite(
@@ -1312,31 +1598,50 @@ public sealed class PlanetLifeStreaming : Behavior
         BiomeMap? biomeMap,
         LandmarkPoiRecipe poi,
         SN.Vector3 dir,
+        bool checkWideSlope,
         out SN.Vector3 crustLocal,
-        out SN.Vector3 placeUp)
+        out SN.Vector3 placeUp,
+        out float slopeDeg)
     {
         crustLocal = SN.Vector3.Zero;
         placeUp = dir;
+        slopeDeg = 0f;
         dir = SN.Vector3.Normalize(dir);
 
         // True ocean basin only — coastal shelf / inland lakes handled by water depth.
         if (PlanetSurfaceUtility.IsOceanBasinColumn(config, dir))
             return false;
 
+        // Keep buildings off active volcano cones/calderas and lava channels.
+        if (PlanetSurfaceUtility.SampleVolcanoRockMask(config, dir) > 0.15f
+            || PlanetSurfaceUtility.SampleLavaRiverMask(config, dir, biomeMap) > 0.08f)
+            return false;
+
         float crustR = terrain.SampleLocalCrustRadius(dir);
+        bool confirmedDryLand = false;
         if (terrain.EnableWater)
         {
+            if (crustR < config.SeaLevel + 0.5f)
+                return false;
             var water = terrain.SampleWaterSurface(dir);
-            // Require dry footing: crust clearly above the water table.
+            // Require dry footing: crust clearly above the water table, and avoid placing new
+            // buildings directly on top of a stream/river course.
             if (water.Mask >= 0.22f && water.Kind != PlanetWaterKind.Lava && crustR < water.Radius + 0.8f)
                 return false;
+            if (checkWideSlope && (water.Kind == PlanetWaterKind.River && water.Mask >= 0.1f || terrain.SampleStreamBand(dir, 5f) > 0.25f))
+                return false;
+            confirmedDryLand = true;
+        }
+        else if (crustR >= config.Radius + 0.5f)
+        {
+            confirmedDryLand = true;
         }
 
         if (biomeMap != null)
         {
             float alt = biomeMap.NormalizeAltitude(crustR - config.Radius);
             var blends = biomeMap.GetBiomes(dir, alt);
-            if (!LandmarkBiomeAllowed(poi.TargetBiome, blends))
+            if (!LandmarkBiomeAllowed(poi.TargetBiome, blends, confirmedDryLand))
                 return false;
         }
 
@@ -1357,35 +1662,71 @@ public sealed class PlanetLifeStreaming : Behavior
         if (hasSlopeNormal)
         {
             float align = Math.Clamp(SN.Vector3.Dot(SN.Vector3.Normalize(surfN), dir), -1f, 1f);
-            float slopeDeg = MathF.Acos(align) * (180f / MathF.PI);
+            slopeDeg = MathF.Acos(align) * (180f / MathF.PI);
             if (slopeDeg < minSlope || slopeDeg > maxSlope)
                 return false;
+        }
+
+        // For un-flattened natural cell POIs, also measure the wider 14 m slope so the cell
+        // picker prefers the flattest bench without rejecting authored MaxSlope hillsides.
+        if (checkWideSlope)
+        {
+            var refAxis = MathF.Abs(dir.Y) < 0.95f ? SN.Vector3.UnitY : SN.Vector3.UnitX;
+            var t = SN.Vector3.Normalize(SN.Vector3.Cross(refAxis, dir));
+            var b = SN.Vector3.Normalize(SN.Vector3.Cross(dir, t));
+            float wideEps = Math.Clamp(14f / MathF.Max(1f, config.Radius), 0.0004f, 0.015f);
+            float minW = crustR, maxW = crustR;
+            for (int k = 0; k < 4; k++)
+            {
+                float a = k * (MathF.PI * 0.5f);
+                var p = SN.Vector3.Normalize(dir + (t * MathF.Cos(a) + b * MathF.Sin(a)) * wideEps);
+                float r = terrain.SampleLocalCrustRadius(p);
+                if (r < minW) minW = r;
+                if (r > maxW) maxW = r;
+            }
+            float wideSlopeDeg = MathF.Atan2((maxW - minW) * 0.5f, 14f) * (180f / MathF.PI);
+            if (wideSlopeDeg > slopeDeg)
+                slopeDeg = wideSlopeDeg;
         }
 
         return true;
     }
 
-    static bool LandmarkBiomeAllowed(string? targetBiome, BiomeBlend[] blends)
+    internal static bool LandmarkBiomeAllowed(string? targetBiome, BiomeBlend[] blends, bool confirmedDryLand = false)
     {
         if (blends == null || blends.Length == 0) return true;
 
-        // Reject only when water biomes dominate the blend (partial coastal mix is OK if dry).
-        float waterW = 0f;
-        for (int i = 0; i < blends.Length; i++)
+        // When water checks have not already verified dry ground, reject water-dominated blends.
+        // On confirmed dry inland plains, low normalized altitude (e.g. on 10 km worlds with tall
+        // boosted mountains) can still list Ocean in the blend and must not block buildings.
+        if (!confirmedDryLand)
         {
-            if (blends[i].Weight < 0.15f) continue;
-            if (blends[i].Biome?.SpawnWater == true)
-                waterW += blends[i].Weight;
+            float waterW = 0f;
+            for (int i = 0; i < blends.Length; i++)
+            {
+                if (blends[i].Weight < 0.15f) continue;
+                if (blends[i].Biome?.SpawnWater == true)
+                    waterW += blends[i].Weight;
+            }
+            if (waterW >= 0.45f)
+                return false;
         }
-        if (waterW >= 0.45f)
-            return false;
 
         if (string.IsNullOrWhiteSpace(targetBiome))
             return true;
 
+        float landTotal = 0f;
         for (int i = 0; i < blends.Length; i++)
         {
-            if (blends[i].Weight > 0.2f
+            if (blends[i].Biome?.SpawnWater == true && confirmedDryLand) continue;
+            landTotal += MathF.Max(0f, blends[i].Weight);
+        }
+
+        for (int i = 0; i < blends.Length; i++)
+        {
+            if (blends[i].Biome?.SpawnWater == true && confirmedDryLand) continue;
+            float share = landTotal > 1e-4f ? blends[i].Weight / landTotal : blends[i].Weight;
+            if ((blends[i].Weight > 0.2f || share >= 0.2f)
                 && string.Equals(blends[i].Biome?.Name, targetBiome, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
@@ -1431,22 +1772,63 @@ public sealed class PlanetLifeStreaming : Behavior
         TransformUtil.AlignLocalUp(go.Transform, up, yawedFwd);
     }
 
-    /// <summary>Shift so the mesh's lowest point sits on the crust (handles center-pivoted FBX).</summary>
-    static void SeatLandmarkOnCrust(GameObject go, SN.Vector3 crustLocal, SN.Vector3 up)
+    /// <summary>
+    /// Shift so the mesh's lowest point sits on the crust (handles center-pivoted FBX).
+    /// Snaps to <paramref name="crustLocal"/> before measuring so repeated calls during
+    /// LOD re-seating are strictly idempotent and never undo prior lift/sink offsets.
+    /// </summary>
+    internal static void SeatLandmarkOnCrust(GameObject go, SN.Vector3 crustLocal, SN.Vector3 up, float extraSink = 0f)
     {
         up = SN.Vector3.Normalize(up);
+        go.Transform.Position = new Vector3(crustLocal.X, crustLocal.Y, crustLocal.Z);
         if (!TryGetHierarchyMinAlongAxis(go, crustLocal, up, out float minAlong))
             return;
 
         // Put the lowest vertex on the pad with a small bite so the base meets the ground.
-        float lift = -minAlong - 0.35f;
+        float lift = -minAlong - 0.35f - MathF.Max(0f, extraSink);
         var pos = crustLocal + up * lift;
         go.Transform.Position = new Vector3(pos.X, pos.Y, pos.Z);
     }
 
-    static bool TryGetHierarchyMinAlongAxis(GameObject root, SN.Vector3 origin, SN.Vector3 axis, out float minAlong)
+    static float MeasureLocalHorizontalRadius(GameObject root, SN.Vector3 localUp)
     {
-        float best = float.MaxValue;
+        var up = SN.Vector3.Normalize(localUp);
+        var origin = new SN.Vector3(
+            (float)root.Transform.Position.X,
+            (float)root.Transform.Position.Y,
+            (float)root.Transform.Position.Z);
+        float max = 0f;
+        void Walk(GameObject node, SN.Matrix4x4 parentW)
+        {
+            var W = TransformUtil.WorldFromTransform(node.Transform) * parentW;
+            foreach (var b in node.Behaviors)
+            {
+                if (b is not MeshFilter mf || mf.Mesh?.Vertices is not { Length: > 0 } vtx)
+                    continue;
+                int step = Math.Max(1, vtx.Length / 128);
+                for (int i = 0; i < vtx.Length; i += step)
+                {
+                    var p = SN.Vector3.Transform(vtx[i], W);
+                    var d = p - origin;
+                    d -= up * SN.Vector3.Dot(d, up);
+                    float len = d.Length();
+                    if (len > max) max = len;
+                }
+            }
+            foreach (var c in node.Children)
+                Walk(c, W);
+        }
+        Walk(root, SN.Matrix4x4.Identity);
+        return max;
+    }
+
+    static bool TryGetHierarchyMinAlongAxis(GameObject root, SN.Vector3 origin, SN.Vector3 axis, out float minAlong)
+        => TryGetHierarchyBoundsAlongAxis(root, origin, axis, out minAlong, out _);
+
+    static bool TryGetHierarchyBoundsAlongAxis(GameObject root, SN.Vector3 origin, SN.Vector3 axis, out float minAlong, out float maxAlong)
+    {
+        float bestMin = float.MaxValue;
+        float bestMax = float.MinValue;
         axis = SN.Vector3.Normalize(axis);
         bool any = false;
         void Walk(GameObject node, SN.Matrix4x4 parentW)
@@ -1460,23 +1842,29 @@ public sealed class PlanetLifeStreaming : Behavior
                 float ay = W.M21 * axis.X + W.M22 * axis.Y + W.M23 * axis.Z;
                 float az = W.M31 * axis.X + W.M32 * axis.Y + W.M33 * axis.Z;
                 float lowest = float.MaxValue;
+                float highest = float.MinValue;
                 for (int i = 0; i < vtx.Length; i++)
                 {
                     ref readonly var p = ref vtx[i];
                     float h = p.X * ax + p.Y * ay + p.Z * az;
                     if (h < lowest) lowest = h;
+                    if (h > highest) highest = h;
                 }
-                lowest += (W.M41 - origin.X) * axis.X
-                          + (W.M42 - origin.Y) * axis.Y
-                          + (W.M43 - origin.Z) * axis.Z;
-                if (lowest < best) best = lowest;
+                float shift = (W.M41 - origin.X) * axis.X
+                              + (W.M42 - origin.Y) * axis.Y
+                              + (W.M43 - origin.Z) * axis.Z;
+                lowest += shift;
+                highest += shift;
+                if (lowest < bestMin) bestMin = lowest;
+                if (highest > bestMax) bestMax = highest;
                 any = true;
             }
             foreach (var c in node.Children)
                 Walk(c, W);
         }
         Walk(root, SN.Matrix4x4.Identity);
-        minAlong = best;
+        minAlong = bestMin;
+        maxAlong = bestMax;
         return any;
     }
 
@@ -1530,6 +1918,7 @@ public sealed class PlanetLifeStreaming : Behavior
         s_roofs.Add(new RoofShelter
         {
             Key = key,
+            Owner = go,
             Origin = origin,
             Up = up,
             RadiusSq = radius * radius,
@@ -1684,10 +2073,12 @@ public sealed class PlanetLifeStreaming : Behavior
         foreach (var se in _activeEmitters.Values)
             DestroyStreamed(se.Go);
         foreach (var sp in _activePois.Values)
-            sp.Go.RemoveFromParent();
+            DestroyStreamed(sp.Go);
         _activeEmitters.Clear();
         _activePois.Clear();
+        _rejectedPoiCells.Clear();
         s_roofs.Clear();
+        GetComponent<PlanetTerrain>()?.ClearRuntimeLandmarkPads();
 
         _streamSeeds.Clear();
         _streamWaiting.Clear();

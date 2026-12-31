@@ -83,8 +83,11 @@ jobs:
         run: |
           $exe = (Resolve-Path 'artifacts/player/Engine.Player.exe').Path
           $cfg = (Resolve-Path 'Engine.Tests/Fixtures/SmokeBuild/Data/build.json').Path
-          $p = Start-Process -FilePath $exe -ArgumentList @('--smoke', "`"$cfg`"") -Wait -PassThru -NoNewWindow
+          New-Item -ItemType Directory -Force -Path 'TestResults' | Out-Null
+          $report = Join-Path (Resolve-Path 'TestResults').Path 'smoke-perf.json'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--smoke', "`"$cfg`"", '--smoke-report', "`"$report`"") -Wait -PassThru -NoNewWindow
           Write-Host "Engine.Player --smoke exit code: $($p.ExitCode)"
+          if (Test-Path $report) { Get-Content $report | Write-Host }
           if ($p.ExitCode -ne 0) { throw "Player smoke run failed with exit code $($p.ExitCode)" }
 
       - name: Upload test results
@@ -92,7 +95,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-results
-          path: TestResults/*.trx
+          path: |
+            TestResults/*.trx
+            TestResults/smoke-perf.json
           if-no-files-found: ignore
 
       - name: Upload coverage

@@ -135,8 +135,9 @@ public sealed class PlanetMeshGenerator
         float vertexSpacing = EstimateCell(face, u0, v0, u1, v1, resolution);
         // When Voxel Water is enabled on the biome graph, build true 3D volumetric
         // Transvoxel water chunks for all surface & mid-range LOD leaves. Far orbit
-        // leaves keep the lightweight heightfield patch silhouette.
-        if (_config.UseVoxelWater && vertexSpacing <= 140f)
+        // leaves (or distant planets in a multi-planet solar system) keep the lightweight
+        // heightfield patch silhouette until approached.
+        if (_config.UseVoxelWater && !_config.CameraIsFarFromPlanet && vertexSpacing <= 140f)
             return _voxelWaterGen.Generate(face, u0, v0, u1, v1, vertexSpacing, _climateAtlas);
 
         int size = Math.Max(1, resolution);
@@ -195,6 +196,20 @@ public sealed class PlanetMeshGenerator
                     ResolveBiomeIndex,
                     _climateAtlas,
                     d => _sampler.SampleUncarvedSurfaceRadius(d, vertexSpacing));
+                // Streams/rivers must only exist inside an actually carved trench and never
+                // stick above the uncarved bank lip on steep hills. Compare undug-carved vs
+                // undug-uncarved so player digs below the bed still keep their river via RestRiverOnDugBed.
+                if (sample.Kind == PlanetWaterKind.River
+                    && MathF.Abs(sample.Radius - oceanFillR) > 0.01f)
+                {
+                    float uncarvedR = _sampler.SampleUndugUncarvedSurfaceRadius(dir);
+                    float maxStreamR = uncarvedR - 0.20f;
+                    if (undugR >= uncarvedR - 0.12f || maxStreamR <= undugR + 0.06f)
+                        sample = PlanetWaterSurfaceSample.Empty;
+                    else if (sample.Radius > maxStreamR)
+                        sample = new PlanetWaterSurfaceSample(maxStreamR, sample.Mask, sample.ShoreBiomeIndex, sample.Kind, sample.BodyIndex);
+                }
+                sample = PlanetWaterSampler.RestRiverOnDugBed(sample, undugR, terrainR, _config);
 
                 // Classify lava against the visible bowl, not undug height.
                 if (sample.Kind != PlanetWaterKind.Lava
@@ -242,8 +257,9 @@ public sealed class PlanetMeshGenerator
                     isLava = false;
                 }
 
+                // Rivers rest on the edited bed, so they are not measured against the undug one.
                 bool spawnWater = sample.Mask >= 0.01f && (
-                    isLava
+                    isLava || sample.Kind == PlanetWaterKind.River
                         ? sample.Radius > terrainR + 0.06f
                         : sample.Radius > undugR + 0.05f && sample.Radius > terrainR + 0.05f);
                 if (spawnWater)
@@ -253,7 +269,7 @@ public sealed class PlanetMeshGenerator
                     // the continent at sea level. Rivers follow the bed.
                     float radius = sample.Kind == PlanetWaterKind.Ocean
                         ? oceanFillR
-                        : sample.Kind == PlanetWaterKind.Lava
+                        : sample.Kind is PlanetWaterKind.Lava or PlanetWaterKind.River
                             ? sample.Radius
                             : MathF.Max(sample.Radius, terrainR + 0.2f);
                     positions[idx] = dir * radius;
@@ -311,15 +327,26 @@ public sealed class PlanetMeshGenerator
         }
 
         // Match the terrain shell's T-junction ramps so water corners sit on
-        // the same stretched LOD edge the player sees.
+        // the same stretched LOD edge the player sees (including sloped river/stream edges).
+        float[]? preSnapTerrainR = transitionMask != 0 ? (float[])terrainRAt.Clone() : null;
         SnapWaterTerrainLod(terrainPos, terrainRAt, n, size, transitionMask, transitionStride);
         for (int i = 0; i < terrainPos.Length; i++)
         {
-            if (!wet[i] || (int)(uvs[i].X / 8f) >= 7)
+            if (!wet[i])
                 continue;
             var dir = terrainPos[i].LengthSquared() > 1e-8f
                 ? SN.Vector3.Normalize(terrainPos[i])
                 : SN.Vector3.UnitY;
+            if ((int)(uvs[i].X / 8f) >= 7)
+            {
+                if (preSnapTerrainR != null && MathF.Abs(terrainRAt[i] - preSnapTerrainR[i]) > 1e-3f)
+                {
+                    float depthAboveBed = MathF.Max(0.15f, waterRAt[i] - preSnapTerrainR[i]);
+                    waterRAt[i] = terrainRAt[i] + depthAboveBed;
+                    positions[i] = dir * waterRAt[i];
+                }
+                continue;
+            }
             positions[i] = dir * waterRAt[i];
         }
 
@@ -669,7 +696,13 @@ public sealed class PlanetMeshGenerator
                 // intersection with zero gap (even under wave displacement).
                 t = 1f;
 
-            var shorePos = ProjectToRadius(SN.Vector3.Lerp(pW, pD, t), wr);
+            float shoreR = wr;
+            if (riverEdge && trD < wr)
+                // Downhill dry neighbor below the water level: hug the ground instead of
+                // cantilevering a sharp blue fin out into thin air off the hillside.
+                shoreR = MathF.Min(wr, trW + (trD - trW) * t + 0.02f);
+
+            var shorePos = ProjectToRadius(SN.Vector3.Lerp(pW, pD, t), shoreR);
             var uv = uvs[wetIdx];
             uv.Y = MathF.Max(0.35f, uv.Y * 0.75f);
             return AddVert(shorePos, uv);
@@ -715,7 +748,21 @@ public sealed class PlanetMeshGenerator
                 ? MathF.Max(10f, vertexSpacing * 2.5f)
                 : maxSpan;
             if (span > faceMax) return;
-            // Cull near-vertical lava faces only (ocean/river still need steep coastal ramps).
+            // Cull near-vertical spikes/walls on rivers and lava (a channel lies on the bed,
+            // never standing vertically like a fence on a hillside).
+            bool riverFace = ka >= 7 && kb >= 7 && kc >= 7;
+            if (riverFace && span > MathF.Max(1.6f, vertexSpacing * 1.15f))
+            {
+                var faceN = SN.Vector3.Cross(pb - pa, pc - pa);
+                if (faceN.LengthSquared() > 1e-8f)
+                {
+                    faceN = SN.Vector3.Normalize(faceN);
+                    var radial = pa.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(pa) : SN.Vector3.UnitY;
+                    if (MathF.Abs(SN.Vector3.Dot(faceN, radial)) < 0.32f)
+                        return;
+                }
+            }
+            // Cull near-vertical lava faces only (ocean still needs steep coastal ramps).
             if (lavaA)
             {
                 float ab = (pb - pa).Length();
@@ -992,11 +1039,13 @@ public sealed class PlanetMeshGenerator
     /// </summary>
     public static float CaveCellLimit(PlanetConfig config)
     {
+        if (config.CameraIsFarFromPlanet)
+            return 0f;
         float maxCell = MathF.Max(8f, config.VolumetricMaxCellSize);
-        // Playing on the surface: a 25–50 m cell chunk's caves sit under tens of
-        // metres of rock and are never seen, yet each one cost seconds of density
-        // sampling and skin stripping — the whole LOD chain under the spawn point.
-        if (SceneService.PlayMode && !config.CameraBelowCrust)
+        // Above the surface (both Play and Edit): a 25–50 m cell chunk's caves sit under
+        // tens of metres of rock and are never seen, yet each one cost seconds of density
+        // sampling and skin stripping across the entire globe.
+        if (!config.CameraBelowCrust)
             maxCell = MathF.Min(maxCell, 7f);
         return maxCell;
     }

@@ -77,6 +77,7 @@ namespace Game_Engine.Core.Component
         PlanetTerrain? _boundPlanet;
         SN.Vector3 _boundPlanetCenter;
         SN.Vector3 _boundPlanetQueryPos;
+        internal void ShiftCachedWorld(SN.Vector3 delta) { _boundPlanetCenter += delta; _boundPlanetQueryPos += delta; }
         int _boundPlanetCount = -1;
 
         float _coyoteTimer = 0f;

@@ -1,8 +1,11 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using Game_Engine.Core.Diagnostics;
+using Game_Engine.Core.Rendering;
 
 namespace Game_Engine.Core
 {
@@ -18,6 +21,12 @@ namespace Game_Engine.Core
             public int Frames = 120;
             /// <summary>Fail when any Error is logged (default: only exceptions and a missing scene fail).</summary>
             public bool Strict;
+            /// <summary>Optional path to write a JSON <see cref="SmokePerfReport"/>.</summary>
+            public string? SmokeReportPath;
+            /// <summary>Optional path to a JSON <see cref="SmokePerfBudget"/> to enforce.</summary>
+            public string? SmokeBudgetPath;
+            /// <summary>Optional in-memory <see cref="SmokePerfBudget"/> (takes precedence over <see cref="SmokeBudgetPath"/>).</summary>
+            public SmokePerfBudget? Budget;
             public TextWriter? Output;
         }
 
@@ -29,9 +38,14 @@ namespace Game_Engine.Core
             public string? Scene;
             public readonly List<string> Errors = new();
             public string? Failure;
+            public SmokePerfReport? PerfReport;
+            public SmokeBudgetResult? BudgetResult;
         }
 
-        /// <summary>Parse <c>--smoke [frames]</c> / <c>--smoke=N</c> / <c>--smoke-strict</c>. Null when absent.</summary>
+        /// <summary>
+        /// Parse <c>--smoke [frames]</c> / <c>--smoke=N</c> / <c>--smoke-strict</c> /
+        /// <c>--smoke-report &lt;path&gt;</c> / <c>--smoke-budget &lt;path&gt;</c>. Null when absent.
+        /// </summary>
         public static Options? TryParseArgs(string[] args)
         {
             Options? opts = null;
@@ -57,6 +71,34 @@ namespace Game_Engine.Core
                 {
                     opts ??= new Options();
                     opts.Strict = true;
+                }
+                else if (a.StartsWith("--smoke-report=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts ??= new Options();
+                    var val = a["--smoke-report=".Length..].Trim();
+                    if (val.Length > 0) opts.SmokeReportPath = val;
+                }
+                else if (string.Equals(a, "--smoke-report", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts ??= new Options();
+                    if (i + 1 < args.Length)
+                    {
+                        opts.SmokeReportPath = args[++i];
+                    }
+                }
+                else if (a.StartsWith("--smoke-budget=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts ??= new Options();
+                    var val = a["--smoke-budget=".Length..].Trim();
+                    if (val.Length > 0) opts.SmokeBudgetPath = val;
+                }
+                else if (string.Equals(a, "--smoke-budget", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts ??= new Options();
+                    if (i + 1 < args.Length)
+                    {
+                        opts.SmokeBudgetPath = args[++i];
+                    }
                 }
                 else if (path == null && !a.StartsWith("-", StringComparison.Ordinal) && File.Exists(a))
                 {
@@ -94,24 +136,75 @@ namespace Game_Engine.Core
                 if (!string.IsNullOrEmpty(cfg.StartupScene) && string.IsNullOrEmpty(SceneService.CurrentScenePath))
                     return Fail(result, output, $"Startup scene '{cfg.StartupScene}' did not load.");
 
+                var frameMs = new List<double>(Math.Max(1, opts.Frames));
+                var frameWatch = new Stopwatch();
+
                 sim = new PlayerSimulation();
                 sim.Start();
+                FrameProfile.StartWindow();
+                long allocBefore = GC.GetTotalAllocatedBytes(false);
+
                 for (int i = 0; i < opts.Frames; i++)
                 {
+                    frameWatch.Restart();
+                    FrameProfile.Enter(FrameProfile.Part.Scripts);
                     sim.TickUpdate(1280, 720, pointerCapturedOrOver: false);
+                    FrameProfile.Enter(FrameProfile.Part.SceneUpkeep);
                     EngineDispatcher.Drain();
+                    FrameProfile.EndFrame();
+                    frameWatch.Stop();
+
+                    frameMs.Add(frameWatch.Elapsed.TotalMilliseconds);
                     result.FramesRun++;
                     Thread.Sleep(1);
                 }
+
+                long totalAllocated = Math.Max(0L, GC.GetTotalAllocatedBytes(false) - allocBefore);
+                var profileLines = FrameProfile.TakeReport();
+                var partAvgMs = SmokePerfBudget.ParseFrameProfilePartAvgMs(profileLines);
+
                 sim.Stop();
                 sim = null;
 
                 result.RootObjects = SceneService.Root.Count;
-                if (opts.Strict && result.Errors.Count > 0)
-                    return Fail(result, output, $"{result.Errors.Count} error(s) logged (strict mode).");
+
+                int errorCount;
+                lock (result.Errors) errorCount = result.Errors.Count;
+
+                var report = SmokePerfReport.FromSamples(frameMs, totalAllocated, errorCount, partAvgMs, result.Scene);
+                result.PerfReport = report;
+
+                if (!string.IsNullOrWhiteSpace(opts.SmokeReportPath))
+                {
+                    report.SaveToFile(opts.SmokeReportPath);
+                    output.WriteLine($"[Smoke] Wrote perf report: {Path.GetFullPath(opts.SmokeReportPath)}");
+                }
+
+                output.WriteLine(report.ToSummaryLine());
+
+                SmokePerfBudget? budget = opts.Budget;
+                if (budget == null && !string.IsNullOrWhiteSpace(opts.SmokeBudgetPath))
+                {
+                    if (!File.Exists(opts.SmokeBudgetPath))
+                        return Fail(result, output, $"Smoke budget file not found: {opts.SmokeBudgetPath}");
+                    budget = SmokePerfBudget.LoadFromFile(opts.SmokeBudgetPath);
+                    if (budget == null)
+                        return Fail(result, output, $"Smoke budget file is invalid: {opts.SmokeBudgetPath}");
+                }
+
+                if (budget != null)
+                {
+                    var eval = budget.Evaluate(report);
+                    result.BudgetResult = eval;
+                    if (!eval.Passed)
+                        return Fail(result, output, "Performance budget violated: " + string.Join("; ", eval.Violations));
+                }
+
+                if (opts.Strict && errorCount > 0)
+                    return Fail(result, output, $"{errorCount} error(s) logged (strict mode).");
 
                 result.ExitCode = 0;
-                output.WriteLine($"[Smoke] OK: scene '{result.Scene}', {result.RootObjects} root object(s), {result.FramesRun} frame(s), {result.Errors.Count} error(s) logged.");
+                output.WriteLine($"[Smoke] OK: scene '{result.Scene}', {result.RootObjects} root object(s), {result.FramesRun} frame(s), {errorCount} error(s) logged.");
                 foreach (var e in result.Errors) output.WriteLine("[Smoke] error: " + e);
                 return result;
             }

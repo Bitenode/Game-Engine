@@ -31,11 +31,14 @@ public static class PlanetManipulationApi
         for (int i = 0; i < PlanetTerrain.ActivePlanets.Count; i++)
         {
             var planet = PlanetTerrain.ActivePlanets[i];
-            var t = planet.gameObject?.Transform?.Position;
-            var center = t == null
-                ? SN.Vector3.Zero
-                : new SN.Vector3((float)t.X, (float)t.Y, (float)t.Z);
+            // World position: moons are parented under their host planet.
+            var center = planet.gameObject?.Transform.WorldPosition ?? SN.Vector3.Zero;
             float d = SN.Vector3.DistanceSquared(center, worldPos);
+            if (PlanetTerrain.ActivePlanets.Count > 1)
+            {
+                float r = MathF.Max(1f, (planet.Config?.Radius ?? planet.Radius) * planet.GetWorldRadiusScale());
+                d /= r * r;
+            }
             if (d < bestDist)
             {
                 bestDist = d;

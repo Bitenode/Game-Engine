@@ -2260,7 +2260,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         // --- VOLUMETRIC FOG PASS ---
         GPUTexture? postInputTex = res.SceneFbo?.ColorTexture;
         GPUTexture? postDepthTex = res.SceneFbo?.DepthTexture;
-        if (res.VolFog != null && postSettings?.VolumetricFogEnabled == true
+        bool wantSceneVolFog = (postSettings?.VolumetricFogEnabled == true)
+            || (Game_Engine.Core.Rendering.ProjectQualitySettings.Current.AllowVolumetricFog && FogVolume.HasAnyActive());
+        if (res.VolFog != null && wantSceneVolFog
             && res.SceneFbo?.ColorTexture != null && postDepthTex != null)
         {
             if (res.VolFogFbo == null) res.VolFogFbo = new GPUFramebuffer(g);
@@ -2281,7 +2283,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 res.SceneFbo.ColorTexture, postDepthTex,
                 view, proj, camPos,
                 volFogSunDir, lightColorNorm,
-                shadowFBO, shadowVP, postSettings,
+                shadowFBO, shadowVP, postSettings ?? new PostProcessSettings(),
                 (float)Core.Time.time, activeCsm);
             g.BindVertexArray(0);
 

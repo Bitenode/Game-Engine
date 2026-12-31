@@ -21,6 +21,19 @@ in vec4 vBlendWt;
 #include "Common/Shadows.glsl"
 #include "Common/PBR.glsl"
 #include "Common/GBufferNormal.glsl"
+#ifndef GBUFFER_PASS
+#include "Common/ClusteredLights.glsl"
+#include "Common/LocalLights.glsl"
+#define MAX_PLANET_FWD_LIGHTS 8
+uniform int  uPlanetClusteredLights;
+uniform int  uPlanetFwdLightCount;
+uniform vec4 uPlanetFwdPosRange[MAX_PLANET_FWD_LIGHTS];
+uniform vec4 uPlanetFwdColor[MAX_PLANET_FWD_LIGHTS];
+uniform vec4 uPlanetFwdDirType[MAX_PLANET_FWD_LIGHTS];
+uniform vec4 uPlanetFwdCone[MAX_PLANET_FWD_LIGHTS];
+uniform int  uHasLightProbeSample;
+uniform vec4 uLightProbeSample;
+#endif
 
 uniform vec3 uPlanetCenter;
 uniform int uAtmoEnabled;
@@ -459,23 +472,71 @@ void main()
     vec3 radiance = uLightColor * max(uDiffuseK, 0.0) * sunScale;
     vec3 Lo = EvaluateCookTorrance(N, V, L, finalColor, metallic, roughness, F0, radiance) * shadow * PI;
 
-    if (uPointCount > 0) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[0], uPointColor[0]);
-    if (uPointCount > 1) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[1], uPointColor[1]);
-    if (uPointCount > 2) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[2], uPointColor[2]);
-    if (uPointCount > 3) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[3], uPointColor[3]);
+    if (uPlanetClusteredLights != 0)
+    {
+        float viewDepth = max(-(uView * vec4(vWorldPos, 1.0)).z, 0.0);
+        ivec2 cl = ClusterLookup(gl_FragCoord.xy, viewDepth);
+        int maxPer = min(int(uClusterDims.w), 16);
+        for (int k = 0; k < 16; k++)
+        {
+            if (k >= cl.y || k >= maxPer) break;
+            vec4 r0, r1, r2, r3;
+            ClusterLightData(ClusterLightIndex(cl.x + k), r0, r1, r2, r3);
+            vec3 toP = r0.xyz - vWorldPos;
+            float pDist = length(toP);
+            float pRange = max(r0.w, 0.001);
+            if (pDist >= pRange) continue;
+            vec3 pL = toP / max(pDist, 0.0001);
+            float pAtten = LocalLightAttenuation(pDist, pRange, int(r3.w + 0.5));
+            if (r2.w > 0.5)
+                pAtten *= smoothstep(r3.y, max(r3.x, r3.y + 0.0001), dot(-pL, normalize(r2.xyz)));
+            if (pAtten <= 0.0001) continue;
+            Lo += EvaluateCookTorrance(N, V, pL, finalColor, metallic, roughness, F0, r1.rgb * max(r1.a, 0.0) * pAtten) * PI;
+        }
+    }
+    else if (uPlanetFwdLightCount > 0)
+    {
+        for (int i = 0; i < MAX_PLANET_FWD_LIGHTS; i++)
+        {
+            if (i >= uPlanetFwdLightCount) break;
+            vec4 pr = uPlanetFwdPosRange[i];
+            vec3 toP = pr.xyz - vWorldPos;
+            float pDist = length(toP);
+            float pRange = max(pr.w, 0.001);
+            if (pDist >= pRange) continue;
+            vec3 pL = toP / max(pDist, 0.0001);
+            vec4 dt = uPlanetFwdDirType[i];
+            vec4 cn = uPlanetFwdCone[i];
+            float pAtten = LocalLightAttenuation(pDist, pRange, int(cn.w + 0.5));
+            if (dt.w > 0.5)
+                pAtten *= smoothstep(cn.y, max(cn.x, cn.y + 0.0001), dot(-pL, normalize(dt.xyz)));
+            if (pAtten <= 0.0001) continue;
+            vec4 pc = uPlanetFwdColor[i];
+            Lo += EvaluateCookTorrance(N, V, pL, finalColor, metallic, roughness, F0, pc.rgb * max(pc.a, 0.0) * pAtten) * PI;
+        }
+    }
+    else
+    {
+        if (uPointCount > 0) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[0], uPointColor[0]);
+        if (uPointCount > 1) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[1], uPointColor[1]);
+        if (uPointCount > 2) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[2], uPointColor[2]);
+        if (uPointCount > 3) addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos, uPointPosRange[3], uPointColor[3]);
+    }
 
+    float probeSkyVis = uHasLightProbeSample != 0 ? clamp(uLightProbeSample.x, 0.0, 1.0) : 1.0;
+    vec3  probeBounce = uHasLightProbeSample != 0 ? uLightProbeSample.yzw : vec3(0.0);
     float ambLevel = max(uAmbient, 0.12) * mix(1.0, 0.75, interior) * mix(1.0, 1.18, clouds);
     float ambShadow = mix(0.55, 1.0, shadow);
     vec3 Fenv = FresnelSchlickRoughness(max(dot(N, V), 0.0), F0, roughness);
     vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
     float sky = clamp(dot(N, radialDir), 0.0, 1.0);
-    vec3 irr = DiffuseIrradianceApprox(radialDir, ambLevel) * (0.90 + 0.55 * sky);
+    vec3 irr = DiffuseIrradianceApprox(radialDir, ambLevel) * (0.90 + 0.55 * sky) * probeSkyVis + probeBounce;
     vec3 ambient = kD * finalColor * irr * ambShadow * ao;
 
     vec3 R = reflect(-V, N);
     vec3 skyRefCol = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
     vec3 prefiltered = mix(ProceduralSkyIBL(R, roughness, ambLevel), skyRefCol, puddle * 0.55);
-    vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, max(dot(N, V), 0.0), 0.5) * ao;
+    vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, max(dot(N, V), 0.0), 0.5) * (ao * probeSkyVis);
     envSpec *= mix(1.0, 1.35, puddle);
 
     vec3 lit = ambient + Lo + envSpec;
@@ -781,25 +842,72 @@ void main()
     vec3 radiance = uLightColor * max(uDiffuseK, 0.0) * sunScale;
     vec3 Lo = EvaluateCookTorrance(N, V, L, finalColor, metallic, roughness, F0, radiance) * shadow * PI;
 
-    for (int i = 0; i < 4; i++)
+    if (uPlanetClusteredLights != 0)
     {
-        if (i >= uPointCount) break;
-        addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos,
-            uPointPosRange[i], uPointColor[i]);
+        float viewDepth = max(-(uView * vec4(vWorldPos, 1.0)).z, 0.0);
+        ivec2 cl = ClusterLookup(gl_FragCoord.xy, viewDepth);
+        int maxPer = int(uClusterDims.w);
+        for (int k = 0; k < cl.y && k < maxPer; k++)
+        {
+            vec4 r0, r1, r2, r3;
+            ClusterLightData(ClusterLightIndex(cl.x + k), r0, r1, r2, r3);
+            vec3 toP = r0.xyz - vWorldPos;
+            float pDist = length(toP);
+            float pRange = max(r0.w, 0.001);
+            if (pDist >= pRange) continue;
+            vec3 pL = toP / max(pDist, 0.0001);
+            float pAtten = LocalLightAttenuation(pDist, pRange, int(r3.w + 0.5));
+            if (r2.w > 0.5)
+                pAtten *= smoothstep(r3.y, max(r3.x, r3.y + 0.0001), dot(-pL, normalize(r2.xyz)));
+            if (pAtten <= 0.0001) continue;
+            Lo += EvaluateCookTorrance(N, V, pL, finalColor, metallic, roughness, F0, r1.rgb * max(r1.a, 0.0) * pAtten) * PI;
+        }
+    }
+    else if (uPlanetFwdLightCount > 0)
+    {
+        for (int i = 0; i < MAX_PLANET_FWD_LIGHTS; i++)
+        {
+            if (i >= uPlanetFwdLightCount) break;
+            vec4 pr = uPlanetFwdPosRange[i];
+            vec3 toP = pr.xyz - vWorldPos;
+            float pDist = length(toP);
+            float pRange = max(pr.w, 0.001);
+            if (pDist >= pRange) continue;
+            vec3 pL = toP / max(pDist, 0.0001);
+            vec4 dt = uPlanetFwdDirType[i];
+            vec4 cn = uPlanetFwdCone[i];
+            float pAtten = LocalLightAttenuation(pDist, pRange, int(cn.w + 0.5));
+            if (dt.w > 0.5)
+                pAtten *= smoothstep(cn.y, max(cn.x, cn.y + 0.0001), dot(-pL, normalize(dt.xyz)));
+            if (pAtten <= 0.0001) continue;
+            vec4 pc = uPlanetFwdColor[i];
+            Lo += EvaluateCookTorrance(N, V, pL, finalColor, metallic, roughness, F0, pc.rgb * max(pc.a, 0.0) * pAtten) * PI;
+        }
+    }
+    else
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            if (i >= uPointCount) break;
+            addPointLightPbr(Lo, finalColor, metallic, roughness, F0, N, V, vWorldPos,
+                uPointPosRange[i], uPointColor[i]);
+        }
     }
 
+    float probeSkyVis = uHasLightProbeSample != 0 ? clamp(uLightProbeSample.x, 0.0, 1.0) : 1.0;
+    vec3  probeBounce = uHasLightProbeSample != 0 ? uLightProbeSample.yzw : vec3(0.0);
     float ambLevel = max(uAmbient, 0.12) * mix(1.0, 0.75, interior) * mix(1.0, 1.18, clouds);
     float ambShadow = mix(0.55, 1.0, shadow);
     vec3 Fenv = FresnelSchlickRoughness(max(dot(N, V), 0.0), F0, roughness);
     vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
     float sky = clamp(dot(N, radialDir), 0.0, 1.0);
-    vec3 irr = DiffuseIrradianceApprox(radialDir, ambLevel) * (0.90 + 0.55 * sky);
+    vec3 irr = DiffuseIrradianceApprox(radialDir, ambLevel) * (0.90 + 0.55 * sky) * probeSkyVis + probeBounce;
     vec3 ambient = kD * finalColor * irr * ambShadow * ao;
 
     vec3 R = reflect(-V, N);
     vec3 skyRefCol = mix(uAtmoHorizonTint, uAtmoZenithTint, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
     vec3 prefiltered = mix(ProceduralSkyIBL(R, roughness, ambLevel), skyRefCol, puddle * 0.55);
-    vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, max(dot(N, V), 0.0), 0.5) * ao;
+    vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, max(dot(N, V), 0.0), 0.5) * (ao * probeSkyVis);
     envSpec *= mix(1.0, 1.35, puddle);
 
     vec3 lit = ambient + Lo + envSpec;

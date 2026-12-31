@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Game_Engine.Views.EditorGuideWindow"
-        Title="Guide — Engine 1.0.2 Orrery"
+        Title="Guide — Engine 1.0.3 Orrery"
         Width="1080"
         Height="800"
         MinWidth="820"

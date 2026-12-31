@@ -1795,7 +1795,7 @@ namespace Game_Engine.Views
                 Log.Info("[Build] Copied rendering.json");
             }
 
-            foreach (var extra in new[] { "physics.layers.json", "physics.json", "audio.mixer.json" })
+            foreach (var extra in new[] { "physics.layers.json", "physics.json", "audio.mixer.json", "primitives.library.json" })
             {
                 var src = Path.Combine(srcDir, extra);
                 if (!File.Exists(src)) continue;

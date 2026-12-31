@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Game_Engine.Core.AI;
 using Game_Engine.Core.Biome;
 using Game_Engine.Core.Biome.Graph;
 using Game_Engine.Core.Importers;
@@ -30,6 +31,14 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     readonly List<MeshFilter> _filterScratch = new();
     readonly List<MeshRenderer> _rendererScratch = new();
     readonly Dictionary<string, string[]> _dirFiles = new(StringComparer.OrdinalIgnoreCase);
+    PlanetNavGrid? _landNavGrid;
+    PlanetNavGrid? _aquaticNavGrid;
+    PlanetNavGrid? _bakingGrid;
+    PlanetNavGrid? _spareNavGrid;
+    bool _bakingAquatic;
+    int _navGeneration;
+    int _pathSearchesLeft;
+    float _navBakeCooldown;
     GameObject? _root;
     float _spawnWait;
     /// <summary>After a kill, block refill spawns so a new animal does not pop next to the player.</summary>
@@ -42,6 +51,9 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     /// <summary>Layer the next spawn pass starts on, so one layer with no room does not hold up the rest.</summary>
     int _nextLayer;
     int _spawnPass;
+    int _lateFrameSkips;
+    readonly List<BiomeDefinition> _homeBiomeScratch = new(4);
+    readonly List<BiomeDefinition> _surfaceBiomeScratch = new(4);
     static readonly Random s_rng = new();
 
     /// <summary>Spot searches run per spawn pass. Kept to 1 so failed searches spread smoothly across passes.</summary>
@@ -60,6 +72,14 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     [Persist] public float DespawnRadius { get; set; } = 120f;
     /// <summary>Subfolder under Assets/ searched when a FaunaLayer does not specify an explicit ModelPath.</summary>
     [Persist] public string FaunaAssetsFolder { get; set; } = "Animals";
+    /// <summary>Drive fauna steering and reactions via composable <see cref="BehaviorTree"/> graphs.</summary>
+    [Persist] public bool UseBehaviorTreeAi { get; set; } = true;
+    /// <summary>Route fauna around cliffs, water/lava hazards, and solid buildings using a local tangent-plane <see cref="PlanetNavGrid"/>.</summary>
+    [Persist] public bool UsePlanetNavGrid { get; set; } = true;
+    /// <summary>Cell size in meters for the shared local tangent-plane navigation grid.</summary>
+    [Persist] public float NavGridCellSize { get; set; } = 3.0f;
+    /// <summary>Grid width and height in cells for the shared local tangent-plane navigation grid.</summary>
+    [Persist] public int NavGridCells { get; set; } = 25;
 
     public FaunaLayerRecipe[] Layers => _layers;
     bool _habitatResolvedFromPlanet;
@@ -86,6 +106,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             };
         }
         _nextLayer = 0;
+        _lateFrameSkips = 0;
         // A new bind looks at the asset folders afresh.
         _dirFiles.Clear();
         _species.Clear();
@@ -146,6 +167,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         }
         var terrain = _terrain;
         if (terrain == null || terrain.Config == null) return;
+        if (terrain.Config.CameraIsFarFromPlanet && _herd.Count == 0) return;
         if (!_habitatResolvedFromPlanet && terrain.Config.Biomes is { Length: > 0 } liveBiomes)
         {
             for (int i = 0; i < _layers.Length && i < _layerInfo.Length; i++)
@@ -164,9 +186,24 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         SN.Vector3 camDir = haveCam ? SN.Vector3.Normalize(anchor - center) : SN.Vector3.UnitY;
         float despawnR = MathF.Max(25f, DespawnRadius);
         float despawnSq = despawnR * despawnR;
+        float worldRadius = MathF.Max(1f, terrain.Config.EffectiveWorldRadius);
         // The camera's cell is the same for the whole herd this frame.
         int edge = StreamingCellsPerEdge();
         var camCell = haveCam ? CellFor(camDir, edge) : default;
+
+        _navBakeCooldown = MathF.Max(0f, _navBakeCooldown - dt);
+        _pathSearchesLeft = MaxPathSearchesPerFrame;
+        if (UseBehaviorTreeAi && UsePlanetNavGrid && haveCam && _herd.Count > 0 && terrain.HasBakedStandSurface)
+            UpdateNavGridsBudgeted(terrain, anchor);
+
+        bool hasSun = false;
+        SN.Vector3 sunDir = SN.Vector3.UnitY;
+        float timeOfDay01 = 0f;
+        if (UseBehaviorTreeAi && _herd.Count > 0)
+        {
+            ReadAtmosphereDayNight(terrain, out hasSun, out sunDir, out timeOfDay01);
+        }
+
         for (int i = _herd.Count - 1; i >= 0; i--)
         {
             var animal = _herd[i];
@@ -177,7 +214,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                 ArmKillRespawnLock();
                 continue;
             }
-            if (haveCam && (!CellInCameraRing(animal, camCell, camDir)
+            if (haveCam && (!CellInCameraRing(animal, camCell, camDir, despawnR, worldRadius)
                 || SN.Vector3.DistanceSquared(animal.WorldPos, anchor) > despawnSq))
             {
                 DespawnAnimal(animal);
@@ -186,7 +223,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             }
             if (!animal.Go.Enabled)
                 animal.Go.Enabled = true;
-            StepAnimal(terrain, animal, dt);
+            StepAnimal(terrain, animal, dt, haveCam, anchor, hasSun, sunDir, timeOfDay01);
             // Only a walking animal changes cell.
             if (animal.Cell.Edge != edge || animal.Dir != animal.CellDir)
             {
@@ -217,9 +254,14 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         _spawnWait -= dt;
         _killRespawnLock = Math.Max(0f, _killRespawnLock - dt);
         if (_spawnWait > 0f || _killRespawnLock > 0f) return;
-        // A rig copy is a frame hitch. Don't stack it on a frame that is already late.
-        if (dt > 0.04f)
+        // Defer spawning on a sudden frame hitch, but never permanently starve fauna when
+        // Play Mode runs steadily below 25 FPS (common on large planets with dense foliage).
+        if (dt > 0.08f && _lateFrameSkips < 2)
+        {
+            _lateFrameSkips++;
             return;
+        }
+        _lateFrameSkips = 0;
 #if XBOX_UWP
         _spawnWait = 0.45f;
 #else
@@ -255,16 +297,23 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         int maxPerSpecies = Math.Max(1, MaxPerSpecies);
 
         // The search budget used to be spent on Deer while the player stood in the ocean,
-        // so nothing that lives there was reached. Most passes only try this biome.
-        BiomeDefinition? homeBiome = null;
+        // or on Crocodile while standing on dry inland hills classified as Ocean at low
+        // normalized altitude. Match the player's actual habitat (dry land vs water).
+        _homeBiomeScratch.Clear();
+        bool homeSubmerged = false;
         var homeCenter = terrain.GetWorldCenter();
         if (TryPlayerAnchor(terrain, homeCenter, out var homeAnchor))
         {
             var homeDir = homeAnchor - homeCenter;
             if (homeDir.LengthSquared() > 1e-6f)
-                TryReadSurface(terrain, SN.Vector3.Normalize(homeDir), false, true, out homeBiome, out _, out _);
+            {
+                var homeNorm = SN.Vector3.Normalize(homeDir);
+                float homeR = terrain.SampleStandWorldRadius(homeNorm);
+                homeSubmerged = IsSubmerged(terrain, homeNorm, 0.8f, homeR);
+                TryReadSurfaceBiomes(terrain, homeNorm, false, homeSubmerged, _homeBiomeScratch, out _, out _);
+            }
         }
-        bool homeOnly = homeBiome != null && (_spawnPass++ % 3) != 2;
+        bool homeOnly = _homeBiomeScratch.Count > 0 && (_spawnPass++ % 3) != 2;
 
         for (int step = 0; step < count; step++)
         {
@@ -276,8 +325,11 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             if (species.Length == 0) continue;
             any = true;
             if (_missing.Contains(species)) continue;
-            if (homeOnly && !AllowsBiome(layer, info.Mask, homeBiome!))
-                continue;
+            if (homeOnly)
+            {
+                if (info.Aquatic != homeSubmerged) continue;
+                if (!AllowsAnyBiome(layer, info.Mask, _homeBiomeScratch)) continue;
+            }
 
             float fish = info.Aquatic ? AquaticFishScale(terrain) : 1f;
             float scaledDensity = layer.Density * fish;
@@ -437,13 +489,12 @@ public sealed class PlanetFaunaTableBehavior : Behavior
                 : Math.Clamp(22f + Hash01(species, 90 + attempt) * reach, 22f, reach);
             var tangent = Tangent(camDir, ang);
             dir = SN.Vector3.Normalize(camDir + tangent * (dist / stand));
-            if (!TryReadSurface(terrain, dir, wantNote, aquatic, out var biome, out float ground, out last))
+            if (!TryReadSurfaceBiomes(terrain, dir, wantNote, aquatic, _surfaceBiomeScratch, out float ground, out last))
                 continue;
-            biomeName = biome?.Name ?? "land";
-            if (biome != null && !AllowsBiome(layer, info.Mask, biome))
+            BiomeDefinition? matched = FindAllowedBiome(layer, info.Mask, _surfaceBiomeScratch);
+            if (matched == null)
                 continue;
-            if (biome == null)
-                continue;
+            biomeName = matched.Name ?? "land";
             // Biome name "Ocean" still covers dry shore. Swimmers need real water.
             if (aquatic)
             {
@@ -462,13 +513,35 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         return false;
     }
 
-    /// <summary>
-    /// Same land test the vegetation spawner uses: heightfield vs sea, biome from
-    /// normalized altitude. The world-position blend crushed near-shore land into Ocean.
-    /// </summary>
-    static bool TryReadSurface(PlanetTerrain terrain, SN.Vector3 dir, bool wantNote, bool allowUnderwater, out BiomeDefinition? biome, out float worldR, out string note)
+    static bool AllowsAnyBiome(FaunaLayerRecipe layer, string[] mask, List<BiomeDefinition> biomes)
+        => FindAllowedBiome(layer, mask, biomes) != null;
+
+    static BiomeDefinition? FindAllowedBiome(FaunaLayerRecipe layer, string[] mask, List<BiomeDefinition> biomes)
     {
-        biome = null;
+        for (int i = 0; i < biomes.Count; i++)
+        {
+            if (AllowsBiome(layer, mask, biomes[i]))
+                return biomes[i];
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Collect candidate biomes at <paramref name="dir"/> for fauna placement.
+    /// On dry land (<paramref name="allowUnderwater"/> false), <see cref="BiomeDefinition.SpawnWater"/>
+    /// biomes are excluded so low normalized altitude on large planets (with tall boosted mountains)
+    /// never turns dry inland plains into "Ocean" and starves land fauna.
+    /// </summary>
+    internal static bool TryReadSurfaceBiomes(
+        PlanetTerrain terrain,
+        SN.Vector3 dir,
+        bool wantNote,
+        bool allowUnderwater,
+        List<BiomeDefinition> dst,
+        out float worldR,
+        out string note)
+    {
+        dst.Clear();
         note = "";
         worldR = terrain.SampleStandWorldRadius(dir);
         if (terrain.Config == null)
@@ -484,49 +557,118 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             return false;
         }
         float height = localR - terrain.Config.Radius;
-        biome = SampleDominantBiomeFast(terrain, dir, height);
+        CollectSurfaceBiomes(terrain, dir, height, allowUnderwater, dst);
         if (wantNote)
         {
             float alt = terrain.Map?.NormalizeAltitude(height) ?? -1f;
-            note = $"{biome?.Name ?? "none"} h={height:F1} alt={alt:F2}";
+            string top = dst.Count > 0 ? dst[0].Name : "none";
+            note = $"{top} h={height:F1} alt={alt:F2}";
         }
-        return true;
+        return dst.Count > 0;
     }
 
     /// <summary>
-    /// O(1) dominant biome lookup from the baked surface cubemap splat atlas when available,
-    /// avoiding full CPU biome-graph noise evaluation on every fauna spot search.
+    /// Resolve the active biomes at (<paramref name="dir"/>, <paramref name="height"/>).
+    /// Prefers the memoized <see cref="BiomeMap.GetBiomes(SN.Vector3, float)"/> blend so planets
+    /// with more than 8 biomes do not collapse indices 7..N into slot 7, and filters out
+    /// <see cref="BiomeDefinition.SpawnWater"/> biomes when sampling dry land.
     /// </summary>
-    static BiomeDefinition? SampleDominantBiomeFast(PlanetTerrain terrain, SN.Vector3 dir, float height)
+    internal static void CollectSurfaceBiomes(
+        PlanetTerrain terrain,
+        SN.Vector3 dir,
+        float height,
+        bool allowUnderwater,
+        List<BiomeDefinition> dst)
     {
+        dst.Clear();
+        var map = terrain.Map;
+        if (map != null)
+        {
+            float alt = map.NormalizeAltitude(height);
+            var blends = map.GetBiomes(dir, alt);
+            if (blends != null && blends.Length > 0)
+            {
+                CollectFilteredBlends(blends, allowUnderwater, dst);
+                if (dst.Count > 0) return;
+            }
+        }
+
         var cubemap = terrain.SurfaceCubemap;
         var biomes = terrain.Config?.Biomes;
         if (cubemap != null && terrain.HasBakedStandSurface && biomes != null && biomes.Length > 0)
         {
             Span<float> w = stackalloc float[PlanetSurfaceCubemap.SplatLayerCount];
             cubemap.SampleSplatWeights(dir, w);
-            int bestSlot = -1;
-            float bestW = 0.01f;
+            float total = 0f;
             for (int i = 0; i < w.Length; i++)
             {
-                if (w[i] > bestW) { bestW = w[i]; bestSlot = i; }
+                if (w[i] <= 0.01f) continue;
+                var b = MatchBiomeForSplatSlot(biomes, i, allowUnderwater);
+                if (b != null) total += w[i];
             }
-            if (bestSlot >= 0)
+            if (total > 1e-4f)
             {
-                BiomeDefinition? fallback = null;
-                for (int i = 0; i < biomes.Length; i++)
+                // Order strongest-first without allocating.
+                for (int pass = 0; pass < 4; pass++)
                 {
-                    var b = biomes[i];
-                    if (b == null) continue;
-                    if (b.BiomeIndex == bestSlot) return b;
-                    if (fallback == null && Math.Clamp((int)b.BiomeIndex, 0, PlanetSurfaceCubemap.SplatLayerCount - 1) == bestSlot)
-                        fallback = b;
+                    int bestSlot = -1;
+                    float bestW = 0.01f;
+                    BiomeDefinition? bestBiome = null;
+                    for (int i = 0; i < w.Length; i++)
+                    {
+                        if (w[i] <= bestW) continue;
+                        var b = MatchBiomeForSplatSlot(biomes, i, allowUnderwater);
+                        if (b == null || dst.Contains(b)) continue;
+                        bestW = w[i];
+                        bestSlot = i;
+                        bestBiome = b;
+                    }
+                    if (bestSlot < 0 || bestBiome == null) break;
+                    if (dst.Count > 0 && bestW / total < 0.12f) break;
+                    dst.Add(bestBiome);
                 }
-                if (fallback != null) return fallback;
             }
         }
-        float alt = terrain.Map?.NormalizeAltitude(height) ?? -1f;
-        return terrain.Map?.GetDominantBiome(dir, alt);
+    }
+
+    internal static void CollectFilteredBlends(BiomeBlend[] blends, bool allowUnderwater, List<BiomeDefinition> dst)
+    {
+        dst.Clear();
+        float keptTotal = 0f;
+        for (int i = 0; i < blends.Length; i++)
+        {
+            var b = blends[i].Biome;
+            if (b == null || blends[i].Weight <= 0.001f) continue;
+            if (!allowUnderwater && b.SpawnWater) continue;
+            keptTotal += blends[i].Weight;
+        }
+        if (keptTotal <= 1e-4f) return;
+
+        for (int i = 0; i < blends.Length; i++)
+        {
+            var b = blends[i].Biome;
+            if (b == null || blends[i].Weight <= 0.001f) continue;
+            if (!allowUnderwater && b.SpawnWater) continue;
+            // Always keep the strongest eligible biome, plus meaningful secondary biomes
+            // (>= 12% of eligible weight) so land animals spawn across transition meadows.
+            if (dst.Count == 0 || blends[i].Weight / keptTotal >= 0.12f)
+                dst.Add(b);
+        }
+    }
+
+    static BiomeDefinition? MatchBiomeForSplatSlot(BiomeDefinition[] biomes, int slot, bool allowUnderwater)
+    {
+        BiomeDefinition? fallback = null;
+        for (int i = 0; i < biomes.Length; i++)
+        {
+            var b = biomes[i];
+            if (b == null) continue;
+            if (!allowUnderwater && b.SpawnWater) continue;
+            if (b.BiomeIndex == slot) return b;
+            if (fallback == null && Math.Clamp((int)b.BiomeIndex, 0, PlanetSurfaceCubemap.SplatLayerCount - 1) == slot)
+                fallback = b;
+        }
+        return fallback;
     }
 
     void LogIdle(string reason)
@@ -613,14 +755,318 @@ public sealed class PlanetFaunaTableBehavior : Behavior
             CapsuleRadius = capRadius,
             CapsuleHeight = capHeight,
             CapsuleCenterHeight = capCenterY,
-            HasMeasuredCapsule = true
+            HasMeasuredCapsule = true,
+            HomePos = pos,
+            Hunger01 = Hash01(species, _herd.Count + 19) * 0.35f,
+            Stamina01 = 1f,
+            AiTickTimer = Hash01(species, _herd.Count + 31) * 0.25f,
+            RepathTimer = Hash01(species, _herd.Count + 47) * 0.5f,
         };
+        animal.ArchetypeSetting = PlanetFaunaBehaviors.ParseArchetype(layer.Archetype);
+        SetupAnimalAi(animal);
         Seat(terrain, animal, SN.Vector3.Zero);
         _herd.Add(animal);
         return true;
     }
 
-    void StepAnimal(PlanetTerrain terrain, HerdAnimal animal, float dt)
+    static void SetupAnimalAi(HerdAnimal animal)
+    {
+        bool canAttack = HasCombatAttack(animal);
+        animal.Archetype = PlanetFaunaBehaviors.ResolveArchetype(
+            animal.Aquatic,
+            archetypeSetting: null,
+            explicitOverride: animal.ArchetypeSetting,
+            isDiurnal: animal.Diurnal,
+            hasCombatAttack: canAttack);
+        // Auto keeps the existing combat rule. An authored non-predator never attacks.
+        animal.Hostile = canAttack && animal.ArchetypeSetting is null or FaunaArchetype.Predator;
+        animal.AiTree = PlanetFaunaBehaviors.BuildTree(animal.Archetype);
+        animal.AiBlackboard = new Blackboard();
+        animal.AiBlackboard.Set(FaunaBlackboardKeys.WanderSeed, animal.Heading);
+        // Close enough that players can still approach and hunt animals.
+        animal.AiBlackboard.Set(FaunaBlackboardKeys.FleeRadius, 8f);
+        if (animal.Hostile)
+            animal.AiBlackboard.Set(FaunaBlackboardKeys.ChaseRadius, animal.Aquatic ? 22f : 16f);
+    }
+
+    /// <summary>Main-thread time per frame spent baking navigation cells.</summary>
+    internal const double NavBakeBudgetMs = 0.5;
+    /// <summary>A* searches allowed per frame across the whole herd.</summary>
+    internal const int MaxPathSearchesPerFrame = 2;
+
+    void UpdateNavGridsBudgeted(PlanetTerrain terrain, SN.Vector3 anchor)
+    {
+        // Finish the bake in progress on the back buffer; animals keep using the front grid meanwhile.
+        if (_bakingGrid != null)
+        {
+            if (!_bakingGrid.ContinueBake(NavBakeBudgetMs)) return;
+            if (_bakingAquatic) (_aquaticNavGrid, _spareNavGrid) = (_bakingGrid, _aquaticNavGrid);
+            else (_landNavGrid, _spareNavGrid) = (_bakingGrid, _landNavGrid);
+            _bakingGrid = null;
+            _navBakeCooldown = 1.0f;
+            _navGeneration++;
+            return;
+        }
+        if (_navBakeCooldown > 0f) return;
+
+        bool needLand = false;
+        bool needAquatic = false;
+        for (int i = 0; i < _herd.Count; i++)
+        {
+            if (_herd[i].Aquatic) needAquatic = true;
+            else needLand = true;
+        }
+
+        int cells = Math.Clamp(NavGridCells, 7, 65);
+        float cellSize = MathF.Max(0.5f, NavGridCellSize);
+
+        bool Stale(PlanetNavGrid? g)
+        {
+            if (g == null) return true;
+            g.GridSize = cells;
+            g.CellSizeMeters = cellSize;
+            return g.NeedsRecenter(anchor);
+        }
+
+        bool aquatic;
+        if (needLand && Stale(_landNavGrid)) aquatic = false;
+        else if (needAquatic && Stale(_aquaticNavGrid)) aquatic = true;
+        else return;
+
+        var grid = _spareNavGrid ?? new PlanetNavGrid();
+        _spareNavGrid = null;
+        grid.GridSize = cells;
+        grid.CellSizeMeters = cellSize;
+        grid.AllowWater = aquatic;
+        grid.WaterOnly = aquatic;
+        grid.AvoidLava = true;
+        grid.BeginBakeFromPlanet(terrain, anchor, checkPhysicsObstacles: !aquatic);
+        _bakingGrid = grid;
+        _bakingAquatic = aquatic;
+    }
+
+    internal void ShiftCachedWorld(SN.Vector3 delta)
+    {
+        _landNavGrid?.Translate(delta);
+        _aquaticNavGrid?.Translate(delta);
+        _bakingGrid?.Translate(delta);
+        for (int i = 0; i < _herd.Count; i++)
+        {
+            var a = _herd[i];
+            a.WorldPos += delta;
+            a.HomePos += delta;
+            a.LastWaterHint += delta;
+            a.AiMoveTarget += delta;
+            for (int w = 0; w < a.NavWaypoints.Count; w++)
+                a.NavWaypoints[w] += delta;
+        }
+    }
+
+    static void ReadAtmosphereDayNight(PlanetTerrain terrain, out bool hasSun, out SN.Vector3 sunDir, out float timeOfDay01)
+    {
+        var atmo = terrain.Atmosphere;
+        if (atmo != null && atmo.EnableDayNightCycle && atmo.SunDirectionOverride.LengthSquared() > 0.5f)
+        {
+            hasSun = true;
+            sunDir = atmo.SunDirectionOverride;
+            timeOfDay01 = atmo.TimeOfDay;
+            return;
+        }
+        hasSun = false;
+        sunDir = SN.Vector3.UnitY;
+        timeOfDay01 = 0f;
+    }
+
+    void TickAnimalAi(
+        HerdAnimal animal,
+        float dt,
+        bool haveCam,
+        SN.Vector3 playerPos,
+        bool hasSun,
+        SN.Vector3 sunDir,
+        float timeOfDay01)
+    {
+        bool sprinting = animal.DesiredSpeedScale >= 1.3f;
+        bool resting = animal.DesiredSpeedScale <= 0.05f;
+        if (sprinting)
+            animal.Stamina01 = MathF.Max(0f, animal.Stamina01 - dt * 0.08f);
+        else
+            animal.Stamina01 = MathF.Min(1f, animal.Stamina01 + dt * (resting ? 0.2f : 0.08f));
+        // Hold the rest until recovered so predators don't flicker between resting and chasing.
+        if (animal.Stamina01 < 0.2f) animal.Exhausted = true;
+        else if (animal.Stamina01 > 0.7f) animal.Exhausted = false;
+
+        if (!animal.Aquatic && animal.HasWaterHint)
+        {
+            bool seeking = animal.CurrentAiAction == FaunaActions.SeekWater;
+            if (seeking && (animal.BlockedTime > 0.5f || animal.SeekWaterTime > 20f
+                || SN.Vector3.DistanceSquared(animal.WorldPos, animal.LastWaterHint) < 36f))
+            {
+                // Arrived at the shore or gave up; don't stay stuck walking into the waterline.
+                animal.Hunger01 = 0f;
+                animal.SeekWaterTime = 0f;
+                animal.AiTickTimer = 0f;
+            }
+            else if (seeking)
+                animal.SeekWaterTime += dt;
+        }
+        animal.Hunger01 = MathF.Min(1f, animal.Hunger01 + dt * 0.008f);
+
+        animal.AiTickTimer -= dt;
+        if (animal.AiTickTimer > 0f && animal.HasAiMoveTarget)
+            return;
+        animal.AiTickTimer = 0.25f;
+
+        if (animal.AiTree == null || animal.AiBlackboard == null)
+            SetupAnimalAi(animal);
+
+        var bb = animal.AiBlackboard!;
+        bb.Set(FaunaBlackboardKeys.SelfPosition, animal.WorldPos);
+        bb.Set(FaunaBlackboardKeys.SurfaceUp, animal.Dir);
+        bb.Set(FaunaBlackboardKeys.TimeOfDay01, timeOfDay01);
+        bool isNight = hasSun
+            ? SN.Vector3.Dot(animal.Dir, sunDir) < -0.05f
+            : animal.Archetype == FaunaArchetype.Nocturnal; // no day/night cycle: stay active
+        bb.Set(FaunaBlackboardKeys.IsNight, isNight);
+        bb.Set(FaunaBlackboardKeys.Hunger01, animal.Hunger01);
+        bb.Set(FaunaBlackboardKeys.Stamina01, animal.Exhausted ? 0.1f : animal.Stamina01);
+        bb.Set(FaunaBlackboardKeys.ShelterPosition, animal.HomePos);
+
+        if (haveCam)
+        {
+            bb.Set(FaunaBlackboardKeys.ThreatPosition, playerPos);
+            bb.Set(FaunaBlackboardKeys.ThreatDistance, SN.Vector3.Distance(animal.WorldPos, playerPos));
+        }
+        else
+        {
+            bb.Remove(FaunaBlackboardKeys.ThreatPosition);
+            bb.Remove(FaunaBlackboardKeys.ThreatDistance);
+        }
+
+        // Only nearby members count; same-species animals spawned far apart don't cross the map to meet.
+        float spacing = MathF.Max(10f, animal.Spacing);
+        float herdRange = spacing * 2.5f;
+        var sum = animal.WorldPos;
+        int members = 1;
+        for (int i = 0; i < _herd.Count; i++)
+        {
+            var o = _herd[i];
+            if (ReferenceEquals(o, animal) || !o.Seated
+                || !string.Equals(o.Species, animal.Species, StringComparison.OrdinalIgnoreCase)
+                || SN.Vector3.DistanceSquared(o.WorldPos, animal.WorldPos) > herdRange * herdRange)
+                continue;
+            sum += o.WorldPos;
+            members++;
+        }
+        if (members > 1)
+        {
+            bb.Set(FaunaBlackboardKeys.HerdCenter, sum / members);
+            bb.Set(FaunaBlackboardKeys.HerdCohesionRadius, spacing * 1.1f);
+        }
+        else
+            bb.Remove(FaunaBlackboardKeys.HerdCenter);
+
+        if (animal.Aquatic)
+        {
+            animal.LastWaterHint = animal.HomePos;
+            animal.HasWaterHint = true;
+        }
+        else if (animal.Hunger01 >= 0.6f && animal.WaterSearchGeneration != _navGeneration)
+        {
+            animal.WaterSearchGeneration = _navGeneration;
+            var grid = _landNavGrid;
+            animal.HasWaterHint = UsePlanetNavGrid && grid != null && grid.IsBaked
+                && grid.TryWorldToGrid(animal.WorldPos, out _, out _)
+                && grid.TryFindNearestWater(animal.WorldPos, out animal.LastWaterHint);
+        }
+
+        if (animal.HasWaterHint)
+            bb.Set(FaunaBlackboardKeys.WaterPosition, animal.LastWaterHint);
+        else
+            bb.Remove(FaunaBlackboardKeys.WaterPosition);
+
+        var status = animal.AiTree!.Tick(bb, 0.25f);
+        if (status != BTStatus.Running)
+            animal.AiTree.Reset();
+
+        string action = bb.GetString(FaunaBlackboardKeys.CurrentAction, FaunaActions.Graze);
+        if (!string.Equals(action, animal.CurrentAiAction, StringComparison.Ordinal))
+        {
+            animal.RepathTimer = 0f;
+            animal.BlockedTime = 0f;
+        }
+        animal.CurrentAiAction = action;
+        animal.DesiredSpeedScale = Math.Clamp(bb.GetFloat(FaunaBlackboardKeys.DesiredSpeedScale, 0.6f), 0f, 2f);
+        if (bb.Has(FaunaBlackboardKeys.MoveTarget))
+        {
+            animal.AiMoveTarget = bb.GetVector3(FaunaBlackboardKeys.MoveTarget);
+            animal.HasAiMoveTarget = true;
+        }
+    }
+
+    static bool IsRoamAction(string action)
+        => action is FaunaActions.Graze or FaunaActions.Patrol or FaunaActions.SwimPatrol or FaunaActions.Forage;
+
+    bool TryComputeNavSteeringTangent(HerdAnimal animal, float dt, out SN.Vector3 tangent)
+    {
+        tangent = SN.Vector3.Zero;
+        if (!animal.HasAiMoveTarget) return false;
+
+        var targetPos = animal.AiMoveTarget;
+        var navGrid = animal.Aquatic ? _aquaticNavGrid : _landNavGrid;
+        animal.RepathTimer -= dt;
+        if (UsePlanetNavGrid && navGrid != null && navGrid.IsBaked)
+        {
+            if (animal.RepathTimer <= 0f && _pathSearchesLeft > 0)
+            {
+                animal.RepathTimer = 0.75f;
+                animal.NavWaypoints.Clear();
+                animal.NavWaypointIndex = 0;
+
+                // Animals outside the local grid steer directly; clamping would drag them toward the player.
+                if (navGrid.TryWorldToGrid(animal.WorldPos, out _, out _)
+                    && navGrid.TryFindNearestWalkable(animal.WorldPos, 2, out var start)
+                    && navGrid.TryFindNearestWalkable(targetPos, 2, out var goal))
+                {
+                    _pathSearchesLeft--;
+                    if (navGrid.TryFindPath(start, goal, animal.NavWaypoints, maxNodes: 768))
+                    {
+                        // A direct route needs no detour through cell centers.
+                        if (animal.NavWaypoints.Count <= 2) animal.NavWaypoints.Clear();
+                        else animal.NavWaypointIndex = 1;
+                    }
+                }
+            }
+
+            float arriveSq = MathF.Max(1.2f, NavGridCellSize * 0.75f);
+            arriveSq *= arriveSq;
+            while (animal.NavWaypointIndex < animal.NavWaypoints.Count)
+            {
+                var d = animal.NavWaypoints[animal.NavWaypointIndex] - animal.WorldPos;
+                d -= animal.Dir * SN.Vector3.Dot(d, animal.Dir);
+                if (d.LengthSquared() > arriveSq) break;
+                animal.NavWaypointIndex++;
+            }
+
+            if (animal.NavWaypointIndex < animal.NavWaypoints.Count)
+                targetPos = animal.NavWaypoints[animal.NavWaypointIndex];
+        }
+
+        var delta = targetPos - animal.WorldPos;
+        delta -= animal.Dir * SN.Vector3.Dot(delta, animal.Dir);
+        if (delta.LengthSquared() < 1f) return false;
+        return PlanetSurfaceFrame.TryProject(delta, animal.Dir, out tangent);
+    }
+
+    void StepAnimal(
+        PlanetTerrain terrain,
+        HerdAnimal animal,
+        float dt,
+        bool haveCam,
+        SN.Vector3 camAnchor,
+        bool hasSun,
+        SN.Vector3 sunDir,
+        float timeOfDay01)
     {
         bool aquatic = animal.Aquatic;
         if (aquatic && !IsSubmerged(terrain, animal.Dir, 0.6f))
@@ -638,14 +1084,15 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         }
 
         // Predators chase, strike from a hold band, then back off — never glue to the player.
-        bool predator = HasCombatAttack(animal);
+        bool predator = animal.Hostile;
         bool chasing = false;
         bool inStrike = false;
         SN.Vector3 travel = SN.Vector3.Zero;
         float knownRadius = 0f;
         animal.CombatCd = Math.Max(0f, animal.CombatCd - dt);
 
-        if (predator && TryPlayerAnchor(terrain, terrain.GetWorldCenter(), out var playerPos))
+        var playerPos = camAnchor;
+        if (predator && haveCam)
         {
             float aggro = aquatic ? 22f : 16f;
             float strike = aquatic ? 3.4f : 2.6f;
@@ -747,6 +1194,74 @@ public sealed class PlanetFaunaTableBehavior : Behavior
 
         animal.IdleLeft -= dt;
         animal.AvoidTime = Math.Max(0f, animal.AvoidTime - dt);
+
+        if (UseBehaviorTreeAi && !chasing)
+        {
+            TickAnimalAi(animal, dt, haveCam, camAnchor, hasSun, sunDir, timeOfDay01);
+            // Keep the walk/pause rhythm while roaming.
+            bool roaming = IsRoamAction(animal.CurrentAiAction);
+            if (roaming && !aquatic && animal.IdleLeft < -4.5f)
+                animal.IdleLeft = 2f + Hash01(animal.Species, (int)(animal.Heading * 8f) & 255) * 4f;
+            if (animal.Seated && (animal.DesiredSpeedScale <= 0.01f || (roaming && !aquatic && animal.IdleLeft > 0f)))
+            {
+                PlayLocomotion(animal, walking: false);
+                return;
+            }
+
+            float radius = animal.LastRadius > 1f ? animal.LastRadius : Math.Max(1f, terrain.SampleStandWorldRadius(animal.Dir));
+            if (!TryComputeNavSteeringTangent(animal, dt, out var tangent))
+            {
+                if (animal.Seated)
+                {
+                    animal.BlockedTime += dt;
+                    PlayLocomotion(animal, walking: false);
+                    return;
+                }
+                tangent = Tangent(animal.Dir, animal.Heading);
+            }
+
+            if (animal.AvoidTime > 0f)
+            {
+                var around = SN.Vector3.Cross(animal.Dir, tangent) * animal.AvoidSign;
+                if (around.LengthSquared() > 1e-8f)
+                    tangent = SN.Vector3.Normalize(tangent + around * 1.25f);
+            }
+
+            float speed = 2.6f * Math.Clamp(animal.DesiredSpeedScale, 0.2f, 2.0f);
+            float step = speed * dt / radius;
+            var next = SN.Vector3.Normalize(animal.Dir + tangent * step);
+            float nextWorldR = terrain.SampleStandWorldRadius(next);
+            bool nextWet = IsSubmerged(terrain, next, aquatic ? 0.8f : 0.35f, nextWorldR);
+            bool blocked = aquatic ? !nextWet : nextWet;
+            bool landmarkBlocked = !blocked && LandmarkBlocksAnimalMove(terrain, animal, next, nextWorldR);
+            if (blocked || landmarkBlocked)
+            {
+                animal.BlockedTime += dt;
+                animal.Heading += dt * 1.2f;
+                if (animal.AvoidTime <= 0f)
+                {
+                    animal.AvoidSign = Hash01(animal.Species, (int)(animal.Heading * 97f)) < 0.5f ? -1f : 1f;
+                    animal.AvoidTime = 0.8f;
+                }
+                // Slide the roam target along the obstacle instead of pushing into it.
+                if (roaming && animal.AiBlackboard is { } bb)
+                    bb.Set(FaunaBlackboardKeys.WanderSeed,
+                        (bb.GetFloat(FaunaBlackboardKeys.WanderSeed, 0f) + dt * 2f) % MathF.Tau);
+            }
+            else
+            {
+                animal.BlockedTime = MathF.Max(0f, animal.BlockedTime - dt);
+                animal.Dir = next;
+                animal.Heading += dt * 0.08f;
+                travel = tangent;
+                knownRadius = nextWorldR;
+            }
+
+            Seat(terrain, animal, travel, knownRadius);
+            PlayLocomotion(animal, walking: travel.LengthSquared() > 1e-8f, running: animal.DesiredSpeedScale >= 1.35f);
+            return;
+        }
+
         bool walking = chasing || animal.IdleLeft <= 0f;
         if (!chasing && animal.IdleLeft < -4.5f)
             animal.IdleLeft = 2f + Hash01(animal.Species, (int)(animal.Heading * 8f) & 255) * 4f;
@@ -1034,7 +1549,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         TransformUtil.AlignLocalUp(animal.Go.Transform, up, -face);
     }
 
-    static void PlayLocomotion(HerdAnimal animal, bool walking)
+    static void PlayLocomotion(HerdAnimal animal, bool walking, bool running = false)
     {
         var anim = animal.Anim;
         if (anim == null) return;
@@ -1042,7 +1557,15 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         if (IsAttackPose(animal.Pose) || IsDeathPose(animal.Pose)
             || IsAttackPose(anim.CurrentStateName) || IsDeathPose(anim.CurrentStateName))
             return;
-        string want = walking ? "Walk" : "Idle";
+        string want;
+        if (!walking)
+            want = "Idle";
+        else if (animal.Aquatic && anim.States.ContainsKey("Swim"))
+            want = "Swim";
+        else if (running && anim.States.ContainsKey("Run"))
+            want = "Run";
+        else
+            want = "Walk";
         if (!anim.States.ContainsKey(want))
             want = walking ? "Run" : "Idle";
         if (!anim.States.ContainsKey(want)) return;
@@ -1142,8 +1665,20 @@ public sealed class PlanetFaunaTableBehavior : Behavior
 
     int StreamingCellsPerEdge()
     {
-        int edge = LifeStreaming()?.CellsPerEdge ?? PlanetLifeStreaming.CellsPerFaceEdge;
-        return Math.Max(1, edge);
+        int baseEdge = LifeStreaming()?.CellsPerEdge ?? PlanetLifeStreaming.CellsPerFaceEdge;
+        float radius = _terrain?.Config?.EffectiveWorldRadius ?? PlanetConfig.ReferenceRadius;
+        return ResolveStreamingCellsPerEdge(baseEdge, radius);
+    }
+
+    /// <summary>
+    /// Keep fauna streaming cells near the ~85 m reference size on larger planets so a
+    /// 10 km world does not collapse the entire spawn ring into one 873 m cell.
+    /// </summary>
+    internal static int ResolveStreamingCellsPerEdge(int baseEdge, float worldRadius)
+    {
+        int clampedBase = Math.Max(1, baseEdge);
+        float scale = Math.Clamp(MathF.Max(1f, worldRadius) / PlanetConfig.ReferenceRadius, 1f, 16f);
+        return Math.Clamp((int)MathF.Round(clampedBase * scale), clampedBase, 512);
     }
 
     /// <summary>
@@ -1176,17 +1711,20 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         return false;
     }
 
-    /// <summary>True when the cell is on the camera face within two cells, or still close on a neighbor face.</summary>
-    static bool CellInCameraRing(HerdAnimal animal, FaunaCell camCell, SN.Vector3 camDir)
+    /// <summary>True when the cell is on the camera face within the despawn ring, or still close on a neighbor face.</summary>
+    static bool CellInCameraRing(HerdAnimal animal, FaunaCell camCell, SN.Vector3 camDir, float despawnRadius, float worldRadius)
     {
         var cell = animal.Cell;
         if (!cell.IsSet || !camCell.IsSet) return true;
         // A cell from an older grid size is refreshed after this frame's step.
         if (cell.Edge != camCell.Edge) return true;
+        float cellMeters = (MathF.PI * 0.5f * MathF.Max(1f, worldRadius)) / Math.Max(1, camCell.Edge);
+        int ring = Math.Max(2, (int)MathF.Ceiling(despawnRadius / MathF.Max(1f, cellMeters)) + 1);
         if (cell.Face == camCell.Face)
-            return Math.Abs(cell.U - camCell.U) <= 2 && Math.Abs(cell.V - camCell.V) <= 2;
+            return Math.Abs(cell.U - camCell.U) <= ring && Math.Abs(cell.V - camCell.V) <= ring;
         float d = animal.Dir.LengthSquared() > 1e-8f ? SN.Vector3.Dot(SN.Vector3.Normalize(animal.Dir), camDir) : 0f;
-        return d > 0.92f;
+        float minDot = MathF.Min(0.92f, MathF.Cos(Math.Clamp((despawnRadius * 1.5f) / MathF.Max(1f, worldRadius), 0.02f, 0.5f)));
+        return d > minDot;
     }
 
     /// <summary>
@@ -2038,7 +2576,7 @@ public sealed class PlanetFaunaTableBehavior : Behavior
     void EnsureRoot()
     {
         if (_root != null && _root.Parent != null) return;
-        _root = new GameObject("PlanetFauna");
+        _root = new GameObject("PlanetFauna") { IsRuntimeGenerated = true };
         if (gameObject != null) gameObject.AddChild(_root);
         else SceneService.Add(_root);
     }
@@ -2056,6 +2594,8 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         for (int i = 0; i < _herd.Count; i++)
             DespawnAnimal(_herd[i]);
         _herd.Clear();
+        _landNavGrid = _aquaticNavGrid = _bakingGrid = _spareNavGrid = null;
+        _navBakeCooldown = 0f;
         if (_root != null)
         {
             try { SceneService.Destroy(_root); }
@@ -2096,6 +2636,28 @@ public sealed class PlanetFaunaTableBehavior : Behavior
         public float CapsuleHeight;
         public float CapsuleCenterHeight;
         public bool HasMeasuredCapsule;
+        public FaunaArchetype Archetype;
+        public FaunaArchetype? ArchetypeSetting;
+        public bool Hostile;
+        public bool Exhausted;
+        public float BlockedTime;
+        public float SeekWaterTime;
+        public int WaterSearchGeneration = -1;
+        public BehaviorTree? AiTree;
+        public Blackboard? AiBlackboard;
+        public float AiTickTimer;
+        public float RepathTimer;
+        public readonly List<SN.Vector3> NavWaypoints = new();
+        public int NavWaypointIndex;
+        public SN.Vector3 HomePos;
+        public SN.Vector3 LastWaterHint;
+        public bool HasWaterHint;
+        public float Hunger01;
+        public float Stamina01 = 1f;
+        public string CurrentAiAction = "";
+        public float DesiredSpeedScale = 1f;
+        public SN.Vector3 AiMoveTarget;
+        public bool HasAiMoveTarget;
     }
 
     sealed class SpeciesAssets

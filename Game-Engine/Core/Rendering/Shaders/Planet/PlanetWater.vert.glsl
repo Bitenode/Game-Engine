@@ -91,6 +91,9 @@ void main()
     int bodyIdx = packedId / 8;
     int shoreBiomeIdx = packedId - bodyIdx * 8;
     float shoreScale = mix(0.35, 1.0, clamp(aUV.y, 0.0, 1.0));
+    // Narrow carved rivers/streams should ripple gently instead of heaving with ocean swells.
+    if (bodyIdx >= 7)
+        shoreScale *= 0.12;
     // Lava sits in a shallow carved bed. Ocean waves pushed that sheet under the banks.
     bool lavaBody = bodyIdx == 6;
     if (!lavaBody)

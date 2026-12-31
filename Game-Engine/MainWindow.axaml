@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Game_Engine.MainWindow"
-        Title="Engine 1.0.2 Orrery" Width="1400" Height="900">
+        Title="Engine 1.0.3 Orrery" Width="1400" Height="900">
 	<Window.Styles>
 		<!-- Top Menu Bar: top-level MenuItems -->
 		<Style Selector="Menu#MainMenu">
@@ -167,7 +167,7 @@
 									  StrokeJoin="Round"/>
 							</Canvas>
 						</Viewbox>
-						<TextBlock Text="Engine 1.0.2 Orrery"
+						<TextBlock Text="Engine 1.0.3 Orrery"
 								   FontSize="12.5"
 								   FontWeight="SemiBold"
 								   Foreground="{DynamicResource SystemControlForegroundBaseHighBrush}"
@@ -326,7 +326,7 @@
 
 					<MenuItem Header="_Help" x:Name="MI_HelpRoot">
 						<MenuItem Header="_Guide" x:Name="MI_Guide" InputGesture="F1"/>
-						<MenuItem Header="_About Engine 1.0.2 Orrery..." x:Name="MI_About"/>
+						<MenuItem Header="_About Engine 1.0.3 Orrery..." x:Name="MI_About"/>
 					</MenuItem>
 				</Menu>
 
@@ -367,6 +367,24 @@
 						</StackPanel>
 					</Border>
 
+					<Border x:Name="SurfaceBakePill"
+							Classes="status-pill"
+							IsVisible="False"
+							VerticalAlignment="Center">
+						<StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+							<ProgressBar x:Name="SurfaceBakeBar"
+										 Minimum="0"
+										 Maximum="100"
+										 MinWidth="70"
+										 Width="70"
+										 Height="5"
+										 VerticalAlignment="Center"/>
+							<TextBlock x:Name="SurfaceBakeText"
+									   FontSize="12"
+									   FontWeight="Medium"
+									   VerticalAlignment="Center"/>
+						</StackPanel>
+					</Border>
 					<Button x:Name="TopBarBlockBuilderButton"
 							Classes="topbar-action"
 							ToolTip.Tip="Open Block Studio &amp; 3D Structure Builder"

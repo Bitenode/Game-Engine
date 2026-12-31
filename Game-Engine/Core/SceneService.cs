@@ -223,6 +223,9 @@ namespace Game_Engine.Core
         /// <summary>Save current root to a JSON scene file.</summary>
         public static void SaveToFile(string path)
         {
+            // While an isolated editor stage is open, the live roots are not the user's scene.
+            if (StageSaveOverride?.Invoke() == true) return;
+
             var additive = SceneManager.GetAdditiveRootSet();
             var roots = new System.Collections.Generic.List<GameObject>();
             foreach (var go in Root)
@@ -231,8 +234,21 @@ namespace Game_Engine.Core
                 if (additive.Contains(go)) continue;
                 roots.Add(go);
             }
-            var written = SceneSerialization.SaveScene(path, roots);
-            SceneManager.SaveLoadedAdditiveScenes();
+            // Scene files always hold authored coordinates.
+            var shift = new System.Numerics.Vector3(
+                (float)FloatingOrigin.WorldOffsetX, (float)FloatingOrigin.WorldOffsetY, (float)FloatingOrigin.WorldOffsetZ);
+            bool shifted = FloatingOrigin.IsShifted;
+            if (shifted) FloatingOrigin.Rebase(shift);
+            string written;
+            try
+            {
+                written = SceneSerialization.SaveScene(path, roots);
+                SceneManager.SaveLoadedAdditiveScenes();
+            }
+            finally
+            {
+                if (shifted) FloatingOrigin.Rebase(-shift);
+            }
             _currentScenePath = written;
             SetDirty(false);
         }
@@ -245,9 +261,15 @@ namespace Game_Engine.Core
             LoadFromParsedDto(dto, path);
         }
 
+        /// <summary>Editor hook: handles SaveToFile while an isolated stage owns the live scene.</summary>
+        internal static Func<bool>? StageSaveOverride;
+        /// <summary>Editor hook: runs before another scene replaces the live one.</summary>
+        internal static Action? BeforeSceneLoad;
+
         /// <summary>Instantiate a pre-parsed scene DTO and replace the current root (main thread).</summary>
         internal static void LoadFromParsedDto(SceneDTO dto, string path)
         {
+            BeforeSceneLoad?.Invoke();
             _suppressDirtyTracking = true;
             DeferPlanetVegetationImport = true;
             try
@@ -285,6 +307,15 @@ namespace Game_Engine.Core
             try
             {
                 loaded = SceneSerialization.InstantiateScene(dto);
+                if (FloatingOrigin.IsShifted)
+                {
+                    foreach (var go in loaded)
+                    {
+                        var p = go.Transform.Position;
+                        go.Transform.Position = new Vector3(
+                            p.X - FloatingOrigin.WorldOffsetX, p.Y - FloatingOrigin.WorldOffsetY, p.Z - FloatingOrigin.WorldOffsetZ);
+                    }
+                }
                 _root.CollectionChanged -= OnRootChanged;
                 foreach (var go in loaded)
                     _root.Add(go);

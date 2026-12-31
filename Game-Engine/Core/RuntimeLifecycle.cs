@@ -31,6 +31,8 @@ namespace Game_Engine.Core
         public static void End()
         {
             IsPlaying = false;
+            // Put the scene back in authored coordinates even when no play snapshot is restored.
+            Planet.FloatingOrigin.RestoreAuthoredOrigin();
             s_pendingStart.Clear();
             s_pendingDestroy.Clear();
         }

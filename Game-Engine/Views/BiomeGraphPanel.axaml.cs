@@ -1756,6 +1756,9 @@ public partial class BiomeGraphPanel : UserControl
                 AddPropCombo("Habitat", new[] { "Auto", "Land", "Aquatic" },
                     string.IsNullOrWhiteSpace(n.Habitat) ? "Auto" : n.Habitat,
                     v => n.Habitat = string.Equals(v, "Auto", StringComparison.OrdinalIgnoreCase) ? "" : v);
+                AddPropCombo("AI Behavior", new[] { "Auto", "HerbivoreHerd", "Predator", "Aquatic", "Nocturnal" },
+                    string.IsNullOrWhiteSpace(n.Archetype) ? "Auto" : n.Archetype,
+                    v => n.Archetype = string.Equals(v, "Auto", StringComparison.OrdinalIgnoreCase) ? "" : v);
                 AddPropText("Target Biome", n.TargetBiome, v => n.TargetBiome = v);
                 AddPropFloat("Herd Spacing", n.HerdSpacing, v => n.HerdSpacing = v);
                 AddPropFloat("Density", n.Density, v => n.Density = v);

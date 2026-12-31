@@ -43,6 +43,8 @@ public class CaveCarveProbeTests
             Biomes = biomes,
             ChunkSize = 32,
             VolumetricMaxCellSize = 80f,
+            // Coarse chunks only mesh caves while the camera is underground (CaveCellLimit).
+            CameraBelowCrust = true,
         };
         var map = new BiomeMap(42, biomes);
         var noise = PlanetNoiseCache.Create(cfg);

@@ -326,8 +326,10 @@ namespace Game_Engine.Core.Rendering
 
                 timers?.Begin(GpuPass.Post);
                 // Forward-path Volumetric Fog (does not require G-Buffer; only needs scene color + depth)
+                bool wantFwdVolFog = (postSettings?.VolumetricFogEnabled == true)
+                    || (ProjectQualitySettings.Current.AllowVolumetricFog && FogVolume.HasAnyActive());
                 if (usePostFX && res.VolFog != null && res.FsQuad != null
-                    && postSettings?.VolumetricFogEnabled == true
+                    && wantFwdVolFog
                     && finalSceneTex != null && sceneDepthTex != null)
                 {
                     if (res.VolFogFbo == null) res.VolFogFbo = new GPUFramebuffer(g);
@@ -348,7 +350,7 @@ namespace Game_Engine.Core.Rendering
                         finalSceneTex, sceneDepthTex,
                         view, proj, camPos,
                         sunSD, lightColorNorm,
-                        shadowFBO, shadowVP, postSettings,
+                        shadowFBO, shadowVP, postSettings ?? new PostProcessSettings(),
                         (float)Time.time, activeCsm, stabilizeJitter: forwardTaa);
                     GPU.GlVertexArray.Unbind(g);
 

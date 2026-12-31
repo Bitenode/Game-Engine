@@ -44,6 +44,99 @@ public enum PrimitiveFace
     Right = 5   // +X
 }
 
+/// <summary>Snap socket categories for modular block snapping.</summary>
+public enum PrimitiveSocketKind
+{
+    Generic,
+    WallEdge,
+    FloorEdge,
+    RoofEdge,
+    DoorFrame,
+    WindowFrame,
+    StairConnect,
+    PillarTop,
+    PillarBottom
+}
+
+/// <summary>Local-space snap anchor on a <see cref="PrimitiveDefinition"/>.</summary>
+public sealed class PrimitiveSocket
+{
+    public string Name { get; set; } = "";
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public PrimitiveSocketKind Kind { get; set; } = PrimitiveSocketKind.Generic;
+
+    public float PosX { get; set; }
+    public float PosY { get; set; }
+    public float PosZ { get; set; }
+
+    public float NormX { get; set; }
+    public float NormY { get; set; } = 1f;
+    public float NormZ { get; set; }
+
+    public float SnapRadius { get; set; } = 0.65f;
+
+    [JsonIgnore]
+    public SN.Vector3 LocalPosition
+    {
+        get => new(PosX, PosY, PosZ);
+        set { PosX = value.X; PosY = value.Y; PosZ = value.Z; }
+    }
+
+    [JsonIgnore]
+    public SN.Vector3 LocalNormal
+    {
+        get => new(NormX, NormY, NormZ);
+        set { NormX = value.X; NormY = value.Y; NormZ = value.Z; }
+    }
+
+    public PrimitiveSocket() { }
+
+    public PrimitiveSocket(string name, PrimitiveSocketKind kind, SN.Vector3 localPosition, SN.Vector3 localNormal, float snapRadius = 0.65f)
+    {
+        Name = name;
+        Kind = kind;
+        LocalPosition = localPosition;
+        LocalNormal = localNormal.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(localNormal) : SN.Vector3.UnitY;
+        SnapRadius = snapRadius;
+    }
+
+    public PrimitiveSocket Clone() => new()
+    {
+        Name = Name,
+        Kind = Kind,
+        PosX = PosX,
+        PosY = PosY,
+        PosZ = PosZ,
+        NormX = NormX,
+        NormY = NormY,
+        NormZ = NormZ,
+        SnapRadius = SnapRadius
+    };
+
+    /// <summary>Returns true when two socket kinds are allowed to snap face-to-face.</summary>
+    public static bool AreKindsCompatible(PrimitiveSocketKind a, PrimitiveSocketKind b)
+    {
+        if (a == PrimitiveSocketKind.Generic || b == PrimitiveSocketKind.Generic)
+            return true;
+        if (a == b)
+            return a is not (PrimitiveSocketKind.PillarTop or PrimitiveSocketKind.PillarBottom);
+        return (int)a < (int)b ? Compatible(a, b) : Compatible(b, a);
+    }
+
+    // Ordered by enum value so each pair is listed once.
+    static bool Compatible(PrimitiveSocketKind a, PrimitiveSocketKind b) => (a, b) switch
+    {
+        (PrimitiveSocketKind.WallEdge, PrimitiveSocketKind.FloorEdge or PrimitiveSocketKind.RoofEdge
+            or PrimitiveSocketKind.DoorFrame or PrimitiveSocketKind.WindowFrame
+            or PrimitiveSocketKind.PillarTop or PrimitiveSocketKind.PillarBottom) => true,
+        (PrimitiveSocketKind.FloorEdge, PrimitiveSocketKind.RoofEdge or PrimitiveSocketKind.DoorFrame
+            or PrimitiveSocketKind.StairConnect or PrimitiveSocketKind.PillarTop or PrimitiveSocketKind.PillarBottom) => true,
+        (PrimitiveSocketKind.RoofEdge, PrimitiveSocketKind.StairConnect or PrimitiveSocketKind.PillarTop) => true,
+        (PrimitiveSocketKind.PillarTop, PrimitiveSocketKind.PillarBottom) => true,
+        _ => false
+    };
+}
+
 /// <summary>Material paint assigned to a face (or all faces) of a primitive.</summary>
 public sealed class FacePaint
 {
@@ -56,6 +149,16 @@ public sealed class FacePaint
     public float Metallic { get; set; } = 0.0f;
     public bool Transparent { get; set; } = false;
 
+    // Extended PBR maps & UV controls (backwards-compatible defaults for older library JSON)
+    public string NormalPath { get; set; } = "";
+    public string RoughnessPath { get; set; } = "";
+    public string EmissivePath { get; set; } = "";
+    public string EmissiveHex { get; set; } = "#000000";
+    public float EmissiveIntensity { get; set; } = 0f;
+    public float UvRotationDeg { get; set; } = 0f;
+    public float OffsetU { get; set; } = 0f;
+    public float OffsetV { get; set; } = 0f;
+
     public FacePaint Clone() => new()
     {
         TexturePath = TexturePath,
@@ -64,12 +167,37 @@ public sealed class FacePaint
         TileV = TileV,
         Roughness = Roughness,
         Metallic = Metallic,
-        Transparent = Transparent
+        Transparent = Transparent,
+        NormalPath = NormalPath,
+        RoughnessPath = RoughnessPath,
+        EmissivePath = EmissivePath,
+        EmissiveHex = EmissiveHex,
+        EmissiveIntensity = EmissiveIntensity,
+        UvRotationDeg = UvRotationDeg,
+        OffsetU = OffsetU,
+        OffsetV = OffsetV
     };
 
     /// <summary>Canonical key used to batch/merge faces that share the exact same material appearance.</summary>
     public string MaterialKey()
-        => $"{(TexturePath ?? "").Trim().ToLowerInvariant()}|{(TintHex ?? "#FFFFFFFF").Trim().ToUpperInvariant()}|{Roughness:F2}|{Metallic:F2}|{(Transparent ? 1 : 0)}";
+        => $"{(TexturePath ?? "").Trim().ToLowerInvariant()}"
+         + $"|{(TintHex ?? "#FFFFFFFF").Trim().ToUpperInvariant()}"
+         + $"|{Roughness:F2}|{Metallic:F2}|{(Transparent ? 1 : 0)}"
+         + $"|{(NormalPath ?? "").Trim().ToLowerInvariant()}"
+         + $"|{(RoughnessPath ?? "").Trim().ToLowerInvariant()}"
+         + $"|{(EmissivePath ?? "").Trim().ToLowerInvariant()}"
+         + $"|{(EmissiveHex ?? "#000000").Trim().ToUpperInvariant()}"
+         + $"|{EmissiveIntensity:F2}"
+         + $"|{UvRotationDeg:F1}|{OffsetU:F3}|{OffsetV:F3}";
+
+    /// <summary>Alias for <see cref="MaterialKey"/>.</summary>
+    public string Key() => MaterialKey();
+
+    public bool ValueEquals(FacePaint? other)
+        => other != null
+           && string.Equals(MaterialKey(), other.MaterialKey(), StringComparison.Ordinal)
+           && MathF.Abs(TileU - other.TileU) < 1e-4f
+           && MathF.Abs(TileV - other.TileV) < 1e-4f;
 }
 
 /// <summary>One reusable named &amp; painted primitive block stored in the project-wide library.</summary>
@@ -90,6 +218,8 @@ public sealed class PrimitiveDefinition
     public PrimitiveColliderKind Collider { get; set; } = PrimitiveColliderKind.Box;
     /// <summary>When true, marks pass-through doorways/frames so LandmarkPOI &amp; player collision allow walking through.</summary>
     public bool IsPassThrough { get; set; } = false;
+    /// <summary>Optional custom snap sockets; when empty, <see cref="DefaultSocketsFor"/> provides shape-appropriate sockets.</summary>
+    public List<PrimitiveSocket> Sockets { get; set; } = new();
 
     public static FacePaint[] CreateDefaultFaces(string tintHex = "#C8D2E2", string texPath = "")
     {
@@ -97,6 +227,110 @@ public sealed class PrimitiveDefinition
         for (int i = 0; i < 6; i++)
             arr[i] = new FacePaint { TintHex = tintHex, TexturePath = texPath };
         return arr;
+    }
+
+    /// <summary>
+    /// Returns explicit <see cref="Sockets"/> if configured, otherwise generated defaults for this shape and size
+    /// (implicit defaults follow later shape/size edits).
+    /// </summary>
+    public IReadOnlyList<PrimitiveSocket> GetEffectiveSockets()
+    {
+        if (Sockets != null && Sockets.Count > 0)
+            return Sockets;
+        return DefaultSocketsFor(Shape, SizeX, SizeY, SizeZ);
+    }
+
+    /// <summary>Generates sensible default local-space snap sockets matching <see cref="PrimitiveMeshBuilder"/> geometry bounds.</summary>
+    public static List<PrimitiveSocket> DefaultSocketsFor(PrimitiveShape shape, float sizeX, float sizeY, float sizeZ)
+    {
+        float sx = MathF.Max(0.05f, sizeX);
+        float sy = MathF.Max(0.05f, sizeY);
+        float sz = MathF.Max(0.05f, sizeZ);
+        float hx = sx * 0.5f;
+        float hz = sz * 0.5f;
+        // Geometry bottom sits at local y = -0.5, top at y = -0.5 + sy.
+        float yMin = -0.5f;
+        float yMax = yMin + sy;
+        float yMid = (yMin + yMax) * 0.5f;
+        float r = MathF.Max(0.35f, MathF.Min(1.25f, MathF.Max(sx, MathF.Max(sy, sz)) * 0.65f));
+
+        // Side sockets sit on the base plane (yMin) so blocks of different heights share a floor.
+        // Stairs and slopes rise from front (-Z) to back (+Z): their high edge is at yMax.
+        var list = new List<PrimitiveSocket>(8);
+        void Add(string name, PrimitiveSocketKind kind, SN.Vector3 pos, SN.Vector3 n)
+            => list.Add(new PrimitiveSocket(name, kind, pos, n, r));
+        void Sides(PrimitiveSocketKind kind, bool leftRight = true, bool frontBack = true, float frontY = -0.5f, float? backY = null)
+        {
+            if (leftRight)
+            {
+                Add("Left", kind, new(-hx, yMin, 0f), -SN.Vector3.UnitX);
+                Add("Right", kind, new(hx, yMin, 0f), SN.Vector3.UnitX);
+            }
+            if (frontBack)
+            {
+                Add("Front", kind, new(0f, frontY, -hz), -SN.Vector3.UnitZ);
+                Add("Back", kind, new(0f, backY ?? yMin, hz), SN.Vector3.UnitZ);
+            }
+        }
+        void Top(PrimitiveSocketKind kind) => Add("Top", kind, new(0f, yMax, 0f), SN.Vector3.UnitY);
+        void Bottom(PrimitiveSocketKind kind) => Add("Bottom", kind, new(0f, yMin, 0f), -SN.Vector3.UnitY);
+
+        switch (shape)
+        {
+            case PrimitiveShape.Wall:
+                // Walls run along their longer horizontal axis.
+                bool alongX = sx >= sz;
+                Sides(PrimitiveSocketKind.WallEdge, leftRight: alongX, frontBack: !alongX);
+                Top(PrimitiveSocketKind.WallEdge);
+                Bottom(PrimitiveSocketKind.WallEdge);
+                break;
+            case PrimitiveShape.Slab:
+                Sides(PrimitiveSocketKind.FloorEdge);
+                Top(PrimitiveSocketKind.FloorEdge);
+                Bottom(PrimitiveSocketKind.FloorEdge);
+                break;
+            case PrimitiveShape.Pillar:
+            case PrimitiveShape.Cylinder:
+                Top(PrimitiveSocketKind.PillarTop);
+                Bottom(PrimitiveSocketKind.PillarBottom);
+                break;
+            case PrimitiveShape.Archway:
+                Sides(PrimitiveSocketKind.WallEdge, frontBack: false);
+                Top(PrimitiveSocketKind.WallEdge);
+                Bottom(PrimitiveSocketKind.WallEdge);
+                Add("DoorFront", PrimitiveSocketKind.DoorFrame, new(0f, yMin, -hz), -SN.Vector3.UnitZ);
+                Add("DoorBack", PrimitiveSocketKind.DoorFrame, new(0f, yMin, hz), SN.Vector3.UnitZ);
+                break;
+            case PrimitiveShape.Stairs:
+                Sides(PrimitiveSocketKind.StairConnect, backY: yMax);
+                Bottom(PrimitiveSocketKind.FloorEdge);
+                break;
+            case PrimitiveShape.Slope:
+                Sides(PrimitiveSocketKind.RoofEdge, backY: yMax);
+                Bottom(PrimitiveSocketKind.RoofEdge);
+                break;
+            case PrimitiveShape.Sphere:
+            {
+                float d = MathF.Min(sx, MathF.Min(sy, sz)) * 0.5f;
+                hx = hz = d;
+                yMax = yMid + d;
+                Sides(PrimitiveSocketKind.Generic);
+                Top(PrimitiveSocketKind.Generic);
+                Add("Bottom", PrimitiveSocketKind.Generic, new(0f, yMid - d, 0f), -SN.Vector3.UnitY);
+                break;
+            }
+            case PrimitiveShape.Cone:
+                hx = hz = MathF.Min(hx, hz);
+                Sides(PrimitiveSocketKind.Generic);
+                Bottom(PrimitiveSocketKind.Generic);
+                break;
+            default:
+                Sides(PrimitiveSocketKind.Generic);
+                Top(PrimitiveSocketKind.Generic);
+                Bottom(PrimitiveSocketKind.Generic);
+                break;
+        }
+        return list;
     }
 
     public FacePaint GetFace(PrimitiveFace face)
@@ -119,6 +353,8 @@ public sealed class PrimitiveDefinition
         }
         for (int i = 0; i < 6; i++)
             Faces[i] ??= new FacePaint();
+        Sockets ??= new();
+        Sockets.RemoveAll(s => s == null);
     }
 
     public PrimitiveDefinition Clone(string? newName = null)
@@ -136,7 +372,8 @@ public sealed class PrimitiveDefinition
             AllSidesSame = AllSidesSame,
             Collider = Collider,
             IsPassThrough = IsPassThrough,
-            Faces = new FacePaint[6]
+            Faces = new FacePaint[6],
+            Sockets = Sockets.Select(s => s.Clone()).ToList()
         };
         for (int i = 0; i < 6; i++)
             copy.Faces[i] = Faces[i].Clone();
@@ -212,10 +449,24 @@ public sealed class PrimitiveLibrary
 {
     public const string RelativeLibraryPath = "ProjectSettings/primitives.library.json";
 
+    /// <summary>Raised whenever a library is saved or <see cref="NotifyChanged"/> is invoked.</summary>
+    public static event Action<PrimitiveLibrary>? LibraryChanged;
+
     public int Version { get; set; } = 1;
     public List<PrimitiveDefinition> Primitives { get; set; } = new();
     /// <summary>Shared project-wide list of texture paths available in the Primitive Painter palette.</summary>
     public List<string> TexturePaths { get; set; } = new();
+
+    /// <summary>Monotonically increasing revision bumped on every save / <see cref="NotifyChanged"/>.</summary>
+    [JsonIgnore]
+    public int Revision { get; private set; }
+
+    /// <summary>Bump <see cref="Revision"/> and notify open scenes &amp; runtime builders of edits.</summary>
+    public void NotifyChanged()
+    {
+        Revision++;
+        LibraryChanged?.Invoke(this);
+    }
 
     static readonly JsonSerializerOptions s_json = new()
     {
@@ -266,18 +517,21 @@ public sealed class PrimitiveLibrary
     public void SaveForProject(string? projectRootOverride = null)
     {
         string? path = GetLibraryFilePath(projectRootOverride);
-        if (string.IsNullOrEmpty(path)) return;
-        try
+        if (!string.IsNullOrEmpty(path))
         {
-            string? dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string json = JsonSerializer.Serialize(this, s_json);
-            Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(path, json, keepBackup: false);
+            try
+            {
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                string json = JsonSerializer.Serialize(this, s_json);
+                Game_Engine.Core.IO.AtomicFile.WriteAllTextAtomic(path, json, keepBackup: false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[PrimitiveLibrary] Failed to save '{path}': {ex.Message}");
+            }
         }
-        catch (Exception ex)
-        {
-            Log.Warning($"[PrimitiveLibrary] Failed to save '{path}': {ex.Message}");
-        }
+        NotifyChanged();
     }
 
     public PrimitiveDefinition? FindById(string? id)

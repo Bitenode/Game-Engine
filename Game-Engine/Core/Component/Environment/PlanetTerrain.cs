@@ -247,7 +247,10 @@ public sealed class PlanetTerrain : Behavior
     /// <summary>True while a background height/splat cubemap bake is still running.</summary>
     public bool SurfaceBakePending { get; private set; }
 
+    bool _deferredSurfaceBake;
     int _surfaceBakeGeneration;
+    PlanetSurfaceBakeJob? _surfaceBake;
+    ulong _surfaceBakeKey;
 
     public override void Awake()
     {
@@ -284,12 +287,35 @@ public sealed class PlanetTerrain : Behavior
     public override void OnDestroy()
     {
         ActivePlanets.Remove(this);
-        Interlocked.Increment(ref _surfaceBakeGeneration);
-        SurfaceBakePending = false;
+        // Stop reloads the scene: the terrain that replaces this one picks the bake up.
+        ReleaseSurfaceBake(settingsChanged: false);
         _chunkManager?.Dispose();
         _chunkManager = null;
 
         ReleaseOrbitWater();
+    }
+
+    /// <summary>Drop the per-frame world transform cache after the planet was moved mid-frame.</summary>
+    internal void InvalidateWorldTransformCache()
+    {
+        _worldXformFrame = int.MinValue;
+        _oceanFillCacheFrame = int.MinValue;
+        _waterColFrame = int.MinValue;
+        _vegCrustCacheFrame = -1;
+        _vegCrustCache.Clear();
+    }
+
+    /// <summary>The whole world shifted by <paramref name="delta"/>; move cached world positions with it.</summary>
+    internal void OnOriginRebased(SN.Vector3 delta)
+    {
+        InvalidateWorldTransformCache();
+        RefreshWorldXformCache();
+        if (LastCameraPosition.LengthSquared() > 1e-6f)
+            LastCameraPosition += delta;
+        if (float.IsFinite(_lastChunkUpdateCamPos.X))
+            _lastChunkUpdateCamPos += delta;
+        if (float.IsFinite(_lastLodDensityCam.X))
+            _lastLodDensityCam += delta;
     }
 
     void ConsumeLaunchSeed()
@@ -652,10 +678,31 @@ public sealed class PlanetTerrain : Behavior
                 _chunkManager?.SetSurfaceCubemap(_surfaceCubemap);
             }
 
+            CancelStaleSurfaceBake();
+            _deferredSurfaceBake = false;
+
             // Scene load: bake off the UI thread so the project hub / editor stay responsive.
-            // Chunk meshes start from live SampleHeight; cubemap swap remeshes when ready.
+            // In multi-planet scenes, defer huge 2048x2048 cubemap bakes on non-home planets until
+            // the player actually approaches them (loading from disk cache immediately if present).
             if (SceneService.DeferPlanetVegetationImport || PreferAsyncSurfaceBake)
             {
+                bool deferRemote = ActivePlanets.Count > 1
+                    && gameObject?.GetComponent<PlanetPlayerSpawner>() == null
+                    && GetWorldCenter().LengthSquared() > MathF.Max(1f, Radius) * MathF.Max(1f, Radius) * 4f;
+                if (deferRemote)
+                {
+                    if (!SurfaceBakePending)
+                    {
+                        // Without a saved bake it waits until the player gets close.
+                        if (PlanetSurfaceBakeJob.IsAvailable(SurfaceBakeCachePath(CurrentSurfaceBakeKey())))
+                            ScheduleSurfaceBakeAsync();
+                        else
+                            _deferredSurfaceBake = true;
+                    }
+                    else
+                        _densitySampler.SetRunningBake(_surfaceBake?.Progress);
+                    return;
+                }
                 ScheduleSurfaceBakeAsync();
                 return;
             }
@@ -669,9 +716,30 @@ public sealed class PlanetTerrain : Behavior
         }
     }
 
-    string SurfaceBakeCachePath()
-        => PlanetBakeCacheIO.GetCachePath(gameObject?.Name ?? "Planet", _config!, ResolveSurfaceBakeResolution());
+    ulong CurrentSurfaceBakeKey() => PlanetBakeCacheIO.ComputeKey(_config!, ResolveSurfaceBakeResolution());
 
+    string SurfaceBakeCachePath(ulong key)
+        => PlanetBakeCacheIO.GetCachePath(gameObject?.Name ?? "Planet", key);
+
+    /// <summary>
+    /// Stop a running or queued bake that no longer describes this planet. It used to run to the end
+    /// (many minutes at 2048) while the bake that was needed waited behind it.
+    /// </summary>
+    void CancelStaleSurfaceBake()
+    {
+        if (SurfaceBakePending && _config != null && _surfaceBakeKey == CurrentSurfaceBakeKey())
+            return;
+        ReleaseSurfaceBake(settingsChanged: true);
+    }
+
+    void ReleaseSurfaceBake(bool settingsChanged)
+    {
+        Interlocked.Increment(ref _surfaceBakeGeneration);
+        SurfaceBakePending = false;
+        _surfaceBake?.Release(settingsChanged);
+        _surfaceBake = null;
+        _densitySampler?.SetRunningBake(null);
+    }
     /// <summary>
     /// Use the on-disk bake for this recipe when there is one. A fresh bake of a big
     /// graph takes minutes, during which the player stands on live-graph shells and
@@ -681,31 +749,29 @@ public sealed class PlanetTerrain : Behavior
     {
         if (_config == null)
             return false;
-        string path = SurfaceBakeCachePath();
+        string path = SurfaceBakeCachePath(CurrentSurfaceBakeKey());
         var sw = System.Diagnostics.Stopwatch.StartNew();
         if (!PlanetBakeCacheIO.TryLoad(path, _config, ResolveSurfaceBakeResolution(), out var cached, out var reason))
         {
             Log.Info($"[PlanetTerrain] Surface bake cache not used ({reason}): {path}");
             return false;
         }
+        PlanetBakeCacheIO.Touch(path);
         // Scratch digs made before this point ride over via CopyHeightDeltasFrom in Apply.
         ApplySurfaceBakeResult(cached, remesh: true);
         Log.Info($"[PlanetTerrain] Surface cubemap loaded from cache in {sw.ElapsedMilliseconds} ms.");
         return true;
     }
 
-    void SaveSurfaceBakeToCache(PlanetCubemapBaker.BakeResult baked)
+    /// <param name="key">Key of the settings the bake was started with, not the current ones.</param>
+    void SaveSurfaceBakeToCache(PlanetCubemapBaker.BakeResult baked, ulong key, int res)
     {
-        if (_config == null)
-            return;
-        string path = SurfaceBakeCachePath();
-        var config = _config;
-        int res = ResolveSurfaceBakeResolution();
-        // Writing ~25 MB is not for the UI thread; the arrays are not mutated after a bake
+        string path = SurfaceBakeCachePath(key);
+        // Writing up to ~310 MB is not for the UI thread; the arrays are not mutated after a bake
         // (digs go to HeightDelta, which is not written).
         _ = Task.Run(() =>
         {
-            if (!PlanetBakeCacheIO.TrySave(path, config, res, baked, out var error))
+            if (!PlanetBakeCacheIO.TrySave(path, key, res, baked, out var error))
                 Log.Warning($"[PlanetTerrain] Surface bake cache write failed: {error}");
         });
     }
@@ -714,18 +780,23 @@ public sealed class PlanetTerrain : Behavior
     {
         if (_config == null || _biomeMap == null || _noiseCache == null)
             return;
+        // The bake for these settings is already running; it is applied when it lands.
+        if (SurfaceBakePending)
+            return;
         if (TryApplyCachedSurfaceBake())
             return;
         try
         {
+            ulong key = CurrentSurfaceBakeKey();
+            int res = ResolveSurfaceBakeResolution();
             // A bake must evaluate the live climate, not a previous bake of it.
             _biomeMap.ClimateAtlas = null;
             var baked = PlanetCubemapBaker.Bake(
                 _config, _biomeMap, _noiseCache,
-                ResolveSurfaceBakeResolution(),
+                res,
                 _surfaceCubemap);
             ApplySurfaceBakeResult(baked, remesh: true);
-            SaveSurfaceBakeToCache(baked);
+            SaveSurfaceBakeToCache(baked, key, res);
         }
         catch (Exception ex)
         {
@@ -736,91 +807,79 @@ public sealed class PlanetTerrain : Behavior
         }
     }
 
+    /// <summary>
+    /// Get the baked surface in the background: from memory, from disk, or by baking it. A bake
+    /// that is already running for these settings is joined, not started again.
+    /// </summary>
     void ScheduleSurfaceBakeAsync()
     {
         if (_config == null || _biomeMap == null || _noiseCache == null)
             return;
-        // Reading the cache is a few hundred ms; the bake it replaces is minutes.
-        if (TryApplyCachedSurfaceBake())
+        CancelStaleSurfaceBake();
+        if (SurfaceBakePending)
+        {
+            _densitySampler?.SetRunningBake(_surfaceBake?.Progress);
             return;
+        }
 
         int generation = Interlocked.Increment(ref _surfaceBakeGeneration);
         SurfaceBakePending = true;
-        var config = _config;
-        var biomeMap = _biomeMap;
+        ulong key = CurrentSurfaceBakeKey();
+        _surfaceBakeKey = key;
         // A bake must evaluate the live climate, not a previous bake of it.
-        biomeMap.ClimateAtlas = null;
-        var noise = _noiseCache;
-        var preserve = _surfaceCubemap;
-        var self = new WeakReference<PlanetTerrain>(this);
-        var queued = System.Diagnostics.Stopwatch.StartNew();
-        long bakeMs = 0;
+        _biomeMap.ClimateAtlas = null;
+        // Chunks built before the map lands need the levelled building sites too, and the bake
+        // that sets them may belong to a terrain that is gone.
+        PlanetSurfaceUtility.EnsureLandmarkPadHeights(
+            _config, _biomeMap,
+            _noiseCache.BiomeNoises, _noiseCache.ErosionNoise, _noiseCache.RidgeNoise, _noiseCache.BasinNoise);
 
-        PlanetCubemapBaker.BakeResult Bake(CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            long waited = queued.ElapsedMilliseconds;
-            var result = PlanetCubemapBaker.Bake(
-                config, biomeMap, noise,
-                ResolveSurfaceBakeResolution(),
-                preserve);
-            bakeMs = queued.ElapsedMilliseconds - waited;
-            return result;
-        }
+        var job = PlanetSurfaceBakeJob.Claim(
+            gameObject?.Name ?? "Planet", SurfaceBakeCachePath(key), key, ResolveSurfaceBakeResolution(),
+            _config, _biomeMap, _noiseCache);
+        _surfaceBake = job;
+        _densitySampler?.SetRunningBake(job.Progress);
+
+        var self = new WeakReference<PlanetTerrain>(this);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
 
         void OnBakeDone(Task<PlanetCubemapBaker.BakeResult> t)
         {
-            if (!self.TryGetTarget(out var terrain))
+            // Released meanwhile: the settings changed or this terrain is gone.
+            if (!self.TryGetTarget(out var terrain)
+                || generation != Volatile.Read(ref terrain._surfaceBakeGeneration))
                 return;
-            if (generation != Volatile.Read(ref terrain._surfaceBakeGeneration))
-            {
-                Log.Info($"[PlanetTerrain] Surface bake #{generation} discarded (superseded) after {queued.ElapsedMilliseconds} ms.");
-                return;
-            }
-            if (t.IsCompletedSuccessfully)
-                Log.Info($"[PlanetTerrain] Surface cubemap baked in {bakeMs} ms ({queued.ElapsedMilliseconds} ms after scheduling).");
-
-            if (t.IsFaulted)
-            {
-                var msg = t.Exception?.GetBaseException().Message ?? "unknown";
-                Log.Warning($"[PlanetTerrain] Async surface bake failed: {msg}");
-                terrain.SurfaceBakePending = false;
-                return;
-            }
-
-            if (t.IsCanceled)
-            {
-                terrain.SurfaceBakePending = false;
-                return;
-            }
 
             try
             {
-                // Remesh after bake so mountain height lands in the shell. Splat
-                // uploads are staggered on Xbox, so this no longer freezes Dev Mode.
-                terrain.ApplySurfaceBakeResult(t.Result, remesh: true);
-                terrain.SaveSurfaceBakeToCache(t.Result);
+                if (t.IsCompletedSuccessfully)
+                {
+                    // Remesh after bake so mountain height lands in the shell. Splat
+                    // uploads are staggered on Xbox, so this no longer freezes Dev Mode.
+                    terrain.ApplySurfaceBakeResult(t.Result, remesh: true);
+                    Log.Info(job.FromCache
+                        ? $"[PlanetTerrain] {job.PlanetName}: surface loaded in the background in {waited.ElapsedMilliseconds} ms."
+                        : $"[PlanetTerrain] {job.PlanetName}: surface baked in {job.BakeTime.TotalSeconds:F0} s ({waited.Elapsed.TotalSeconds:F0} s after this terrain asked).");
+                }
+                else if (t.IsFaulted)
+                    Log.Warning($"[PlanetTerrain] {job.PlanetName}: surface bake failed: {t.Exception?.GetBaseException().Message}");
             }
             catch (Exception ex)
             {
-                Log.Warning($"[PlanetTerrain] Applying async bake failed: {ex.Message}");
-                terrain.SurfaceBakePending = false;
+                Log.Warning($"[PlanetTerrain] Applying the surface bake failed: {ex.Message}");
             }
+            terrain.ReleaseSurfaceBake(settingsChanged: false);
         }
 
+        _ = job.GetResultAsync().ContinueWith(t =>
+        {
 #if !PLAYER
-        _ = Editor.EditorJobs.RunCpuAsync(Bake).ContinueWith(t =>
-        {
             Editor.EditorJobs.PostToUi(() => OnBakeDone(t), Editor.EditorUiPostPriority.Normal);
-        }, TaskContinuationOptions.ExecuteSynchronously);
 #else
-        _ = Task.Run(() => Bake(CancellationToken.None)).ContinueWith(t =>
-        {
             EngineDispatcher.Post(() => OnBakeDone(t));
-        }, TaskContinuationOptions.ExecuteSynchronously);
 #endif
+        }, TaskContinuationOptions.ExecuteSynchronously);
     }
-
     void ApplySurfaceBakeResult(PlanetCubemapBaker.BakeResult baked, bool remesh)
     {
         // Bake may have copied deltas from a stale snapshot. Live digs during the
@@ -993,6 +1052,8 @@ public sealed class PlanetTerrain : Behavior
             sphereDir = SN.Vector3.UnitY;
         else
             sphereDir = SN.Vector3.Normalize(sphereDir);
+        if (PlanetSurfaceUtility.InsideLandmarkPadZone(_config, sphereDir))
+            return 0f;
 
         float alt = _biomeMap.NormalizeAltitude(SampleLocalCrustRadius(sphereDir) - _config.Radius);
         float scale = MathF.Max(1f, widthScale);
@@ -1034,6 +1095,8 @@ public sealed class PlanetTerrain : Behavior
             sphereDir = SN.Vector3.UnitY;
         else
             sphereDir = SN.Vector3.Normalize(sphereDir);
+        if (PlanetSurfaceUtility.InsideLandmarkPadZone(_config, sphereDir))
+            return 0f;
 
         float scale = MathF.Max(1f, widthScale);
         float best = 0f;
@@ -1063,7 +1126,7 @@ public sealed class PlanetTerrain : Behavior
         // Classify with undug height so land digs below sea do not become ocean
         // (matches GenerateWaterPatch / dry dig pits).
         float undugR = SampleUndugLocalCrustRadius(sphereDir);
-        return PlanetWaterSampler.SampleWaterSurface(
+        var sample = PlanetWaterSampler.SampleWaterSurface(
             sphereDir,
             _config,
             _biomeMap,
@@ -1073,6 +1136,11 @@ public sealed class PlanetTerrain : Behavior
             FindBiomeIndex,
             _climateAtlas,
             d => SampleUncarvedLocalRadius(d));
+        // Rivers follow a dug bed, same as the drawn sheet.
+        if (sample.Kind == PlanetWaterKind.River && CreateDensitySampler() is { } sampler)
+            sample = PlanetWaterSampler.RestRiverOnDugBed(
+                sample, undugR, sampler.SampleEditedSurfaceRadius(sphereDir), _config);
+        return sample;
     }
 
     const int WaterCacheBits = 14;
@@ -1082,6 +1150,7 @@ public sealed class PlanetTerrain : Behavior
     int _waterCacheFrame;
     BiomeMap? _waterCacheMap;
     PlanetSurfaceCubemap? _waterCacheCube;
+    int _waterCacheHeightVersion;
     bool _waterCacheBaked;
     object? _waterCacheBodies;
     object? _waterCachePaths;
@@ -1091,7 +1160,7 @@ public sealed class PlanetTerrain : Behavior
     /// <summary>
     /// <see cref="SampleWaterSurface"/> for gameplay that asks the same spots every frame
     /// (a herd checking the shoreline). While playing, the answer is kept per metre-sized
-    /// cell: the water table reads the undug crust, so digging does not move it. Outside
+    /// cell, and dropped when a dig changes the ground, since rivers follow the bed. Outside
     /// play mode this is the exact sample, since the graph can change under the editor.
     /// </summary>
     public PlanetWaterSurfaceSample SampleWaterSurfaceCached(SN.Vector3 sphereDir)
@@ -1110,6 +1179,7 @@ public sealed class PlanetTerrain : Behavior
         if (keys == null || vals == null
             || !ReferenceEquals(_waterCacheMap, _biomeMap)
             || !ReferenceEquals(_waterCacheCube, _surfaceCubemap)
+            || _waterCacheHeightVersion != (_surfaceCubemap?.HeightVersion ?? 0)
             || _waterCacheBaked != HasBakedStandSurface
             || !ReferenceEquals(_waterCacheBodies, _config.WaterBodies)
             || !ReferenceEquals(_waterCachePaths, _config.WaterPaths)
@@ -1127,6 +1197,7 @@ public sealed class PlanetTerrain : Behavior
             _waterCacheFrame = frame;
             _waterCacheMap = _biomeMap;
             _waterCacheCube = _surfaceCubemap;
+            _waterCacheHeightVersion = _surfaceCubemap?.HeightVersion ?? 0;
             _waterCacheBaked = HasBakedStandSurface;
             _waterCacheBodies = _config.WaterBodies;
             _waterCachePaths = _config.WaterPaths;
@@ -1353,7 +1424,8 @@ public sealed class PlanetTerrain : Behavior
 
         if (_surfaceCubemap != null && _surfaceCubemap.HasBaseHeights && _config != null)
         {
-            float local = MathF.Max(1f, _surfaceCubemap.SampleEditedSurfaceRadius(_config.Radius, sphereDir));
+            float baseH = PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(_config, sphereDir, _surfaceCubemap.SampleBaseHeight(sphereDir));
+            float local = MathF.Max(1f, _config.Radius + baseH + _surfaceCubemap.SampleHeightDelta(sphereDir));
             if (_chunkManager != null
                 && _chunkManager.TrySampleFreshShellLocalRadius(sphereDir, out float shellLocal)
                 && shellLocal > 1f)
@@ -1480,11 +1552,57 @@ public sealed class PlanetTerrain : Behavior
 
         if (_surfaceCubemap != null && _surfaceCubemap.HasBaseHeights && _config != null)
         {
-            float local = MathF.Max(1f, _surfaceCubemap.SampleEditedSurfaceRadius(_config.Radius, sphereDir));
+            float baseH = PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(_config, sphereDir, _surfaceCubemap.SampleBaseHeight(sphereDir));
+            float local = MathF.Max(1f, _config.Radius + baseH + _surfaceCubemap.SampleHeightDelta(sphereDir));
             return local * worldScale;
         }
 
         return SampleUndugStandWorldRadius(sphereDir);
+    }
+
+    /// <summary>
+    /// Register a runtime flattened building pad and immediately mark overlapping terrain
+    /// chunks for remesh so streamed buildings sit flat on leveled ground.
+    /// </summary>
+    public void RegisterRuntimeLandmarkPad(string key, SN.Vector3 sphereDir, float padHeight, float flatMeters, float outerMeters)
+    {
+        if (_config == null || sphereDir.LengthSquared() < 1e-12f) return;
+        var dir = SN.Vector3.Normalize(sphereDir);
+        float invR = 1f / MathF.Max(1f, _config.Radius);
+        float flatAng = Math.Clamp(flatMeters * invR, 0.001f, 0.45f);
+        float outerAng = Math.Clamp(MathF.Max(outerMeters, flatMeters * 1.25f) * invR, flatAng + 0.0005f, 0.55f);
+        _config.SetRuntimeLandmarkPad(new PlanetConfig.RuntimeLandmarkPad(key, dir, padHeight, flatAng, outerAng));
+        _vegCrustCacheFrame = -1;
+        _vegCrustCache.Clear();
+        if (_chunkManager != null)
+        {
+            var localCenter = dir * (_config.Radius + padHeight);
+            float dirtyR = outerMeters + 48f;
+            _chunkManager.DirtyLeavesNear(localCenter, dirtyR);
+            _chunkManager.ScheduleRenderablesNearEdit(localCenter, dirtyR, maxNodes: 4);
+        }
+    }
+
+    /// <summary>Remove a previously registered runtime building pad (e.g. when pruned far from camera).</summary>
+    public void UnregisterRuntimeLandmarkPad(string key, SN.Vector3 sphereDir, float padHeight, float outerMeters)
+    {
+        if (_config == null) return;
+        if (!_config.RemoveRuntimeLandmarkPad(key)) return;
+        _vegCrustCacheFrame = -1;
+        _vegCrustCache.Clear();
+        if (_chunkManager != null && sphereDir.LengthSquared() > 1e-12f)
+        {
+            var dir = SN.Vector3.Normalize(sphereDir);
+            _chunkManager.DirtyLeavesNear(dir * (_config.Radius + padHeight), outerMeters + 24f);
+        }
+    }
+
+    /// <summary>Remove all runtime building flatten pads.</summary>
+    public void ClearRuntimeLandmarkPads()
+    {
+        _config?.ClearRuntimeLandmarkPads();
+        _vegCrustCacheFrame = -1;
+        _vegCrustCache.Clear();
     }
 
     /// <summary>
@@ -1535,7 +1653,8 @@ public sealed class PlanetTerrain : Behavior
 
         if (_surfaceCubemap != null && _surfaceCubemap.HasBaseHeights && _config != null)
         {
-            float local = _config.Radius + _surfaceCubemap.SampleBaseHeight(sphereDir);
+            float baseH = PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(_config, sphereDir, _surfaceCubemap.SampleBaseHeight(sphereDir));
+            float local = _config.Radius + baseH;
             return MathF.Max(1f, local) * worldScale;
         }
 
@@ -1630,9 +1749,11 @@ public sealed class PlanetTerrain : Behavior
         return local;
     }
 
-    static long QuantizeSphereDir(SN.Vector3 d)
+    long QuantizeSphereDir(SN.Vector3 d)
     {
-        const float scale = 384f;
+        // About 2.6 m per step at any size. A fixed angle was 26 m on a 10 km planet, where
+        // neighbouring trees read each other's position and stood on one spot.
+        float scale = 384f * Math.Clamp((_config?.EffectiveWorldRadius ?? Radius) / 1000f, 1f, 1000f);
         int x = (int)MathF.Round(d.X * scale);
         int y = (int)MathF.Round(d.Y * scale);
         int z = (int)MathF.Round(d.Z * scale);
@@ -2020,6 +2141,17 @@ public sealed class PlanetTerrain : Behavior
         }
         _cameraBelowCrustLatch = belowCrust;
         _config.CameraBelowCrust = belowCrust;
+        float camCenterDist = (cameraPos - GetWorldCenter()).Length();
+        // The bake does the ground around the camera first, so chunks there get their heights from it.
+        if (_surfaceBake != null && TryGetSphereDirectionAtWorldPos(cameraPos, out var bakeFocus))
+            _surfaceBake.Progress.Focus = bakeFocus;
+        float farThreshold = MathF.Max(1f, _config.EffectiveWorldRadius) * 2.2f;
+        _config.CameraIsFarFromPlanet = !belowCrust && camCenterDist > farThreshold;
+        if (_deferredSurfaceBake && !_config.CameraIsFarFromPlanet && !SurfaceBakePending)
+        {
+            _deferredSurfaceBake = false;
+            ScheduleSurfaceBakeAsync();
+        }
         ApplyChunkBudgets(SceneService.PlayMode, belowCrust);
     }
 
@@ -2043,7 +2175,25 @@ public sealed class PlanetTerrain : Behavior
     void ApplyChunkBudgets(bool play, bool cameraInside = false)
     {
         if (_config == null) return;
-        // Play streams around the camera. The editor keeps the whole globe meshed.
+        // Play streams around the camera. The editor keeps the whole globe meshed,
+        // while distant orbital planets (> 2.2x radius away) stay at crisp orbital LOD (24 leaves)
+        // instead of subdividing 200+ leaves across the far side of the solar system.
+        bool farPlanet = _config.CameraIsFarFromPlanet && !cameraInside;
+        if (farPlanet)
+        {
+            _config.EditorCoverWholePlanet = !play;
+            _config.EditorMinLodDepth = 1; // 24 crisp orbital leaves
+            _config.MaxLodDepth = 1;
+            _config.MaxActiveChunks = 24;
+            _config.MaxLeafNodes = 24;
+            _config.LodDistanceMultiplier = 1.5f;
+            _config.SplitDistanceScale = 0.5f;
+            _config.MaxGenerationSchedulesPerUpdate = 2;
+            _config.MaxMeshAppliesPerUpdate = 4;
+            _config.VolumetricMaxCellSize = 0f;
+            return;
+        }
+
         _config.EditorCoverWholePlanet = !play;
         _config.EditorMinLodDepth = play ? 0 : PlanetConfig.EditorCoverDepth(_config.EffectiveWorldRadius, ChunkSize);
 
@@ -2170,6 +2320,13 @@ public sealed class PlanetTerrain : Behavior
         RefreshWorldXformCache();
         return _worldScaleCached;
     }
+
+    /// <summary>
+    /// Orientation of planet space. Always identity: physics, chunk streaming, water, atmosphere and
+    /// vegetation all treat planet space as axis-aligned. Day/night from an orbiting body is driven
+    /// through <see cref="PlanetAtmosphere"/> instead of rotating the planet.
+    /// </summary>
+    public SN.Quaternion GetWorldRotation() => SN.Quaternion.Identity;
 
     /// <summary>
     /// World point → planet-local unscaled space (subtract center, then unscale).
@@ -3473,6 +3630,7 @@ public sealed class PlanetTerrain : Behavior
                 Diurnal = a.Diurnal,
                 BiomeMask = a.BiomeMask,
                 Habitat = a.Habitat,
+                Archetype = a.Archetype,
                 ModelPath = a.ModelPath,
             };
         }
@@ -3617,7 +3775,7 @@ public sealed class PlanetTerrain : Behavior
 
     BiomeMap CreateBiomeMap()
     {
-        float refAmp = _config!.MaxSurfaceRelief();
+        float refAmp = _config!.BiomeAltitudeRelief();
         var map = new BiomeMap(
             _config!.Seed,
             _config.Biomes,

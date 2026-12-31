@@ -99,6 +99,8 @@ namespace Game_Engine.Core.VirtualCamera
 
         public static void ClearAll() => _allVCams.Clear();
 
+        internal void ShiftCachedWorld(SN.Vector3 delta) => _currentPosition += delta;
+
         public override void LateUpdate()
         {
             var target = FindTarget();

@@ -64,6 +64,7 @@ namespace Game_Engine.Core.Component
         private bool _gamePaused;
 
         private SN.Vector3 _lastPosition;
+        internal void ShiftCachedWorld(SN.Vector3 delta) => _lastPosition += delta;
         private bool _hasLastPosition;
         private SN.Vector3 _velocity;
         private float _dopplerPitch = 1f;

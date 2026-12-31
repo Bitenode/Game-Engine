@@ -47,6 +47,25 @@ public sealed class PlanetConfig
         => ReliefScale(radius) * MountainHeightBoost;
 
     /// <summary>
+    /// Rim height of a volcano in meters. A radius given as an angle widens the cone with the
+    /// planet, so the height grows with it and the slope stays as authored. A radius in meters
+    /// (above 1.5) is the same cone at any size.
+    /// </summary>
+    public static float VolcanoHeightMeters(VolcanoRecipe volcano, float radius)
+        => volcano.Radius > 1.5f ? volcano.Height : volcano.Height * ReliefScale(radius);
+
+    /// <summary>True when this planet has volcanoes whose height depends on its size.</summary>
+    public bool ScalesVolcanoes()
+    {
+        if (Volcanoes is not { Length: > 0 } || ReliefScale(Radius) <= 1f)
+            return false;
+        foreach (var v in Volcanoes)
+            if (v.Radius <= 1.5f)
+                return true;
+        return false;
+    }
+
+    /// <summary>
     /// Soft ceiling for stacked plate, range, and plateau uplift.
     /// Planets with authored ranges get headroom for the boosted peaks.
     /// </summary>
@@ -59,10 +78,27 @@ public sealed class PlanetConfig
     }
 
     /// <summary>
-    /// Highest crust above <see cref="Radius"/>, including boosted mountain ranges.
-    /// Collision, density bounds, and biome altitude use this so peaks are not clipped.
+    /// Highest crust above <see cref="Radius"/>, including boosted mountain ranges and scaled volcanoes.
+    /// Collision and density bounds use this so peaks are not clipped.
     /// </summary>
     public float MaxSurfaceRelief()
+    {
+        float relief = BiomeAltitudeRelief();
+        if (ScalesVolcanoes())
+        {
+            // The cone stands on inland ground, which grows with the planet too.
+            float ground = 12f + 34f * ReliefScale(Radius);
+            foreach (var v in Volcanoes)
+                relief = MathF.Max(relief, VolcanoHeightMeters(v, Radius) + ground + 28f);
+        }
+        return relief;
+    }
+
+    /// <summary>
+    /// Height that counts as altitude 1 for biome selection. Volcanoes are left out: a planet
+    /// with one tall cone and no ranges would otherwise turn all its other land into lowland.
+    /// </summary>
+    public float BiomeAltitudeRelief()
     {
         float relief = 48f;
         if (Biomes != null)
@@ -141,6 +177,14 @@ public sealed class PlanetConfig
     /// </summary>
     [JsonIgnore]
     public bool CameraBelowCrust { get; set; }
+
+    /// <summary>
+    /// Runtime: camera is far from this planet (&gt; 2.2× world radius, e.g. on another planet
+    /// in a multi-planet solar system). Distant planets keep coarse orbital LOD and skip
+    /// underground cave &amp; 3D voxel-water generation until approached.
+    /// </summary>
+    [JsonIgnore]
+    public bool CameraIsFarFromPlanet { get; set; }
 
     /// <summary>
     /// Editor only: keep every cube face split to at least <see cref="EditorMinLodDepth"/>,
@@ -361,6 +405,93 @@ public sealed class PlanetConfig
     [JsonIgnore] public CaveBiomeRecipe[] CaveBiomes { get; set; } = Array.Empty<CaveBiomeRecipe>();
     [JsonIgnore] public EcotoneRecipe[] Ecotones { get; set; } = Array.Empty<EcotoneRecipe>();
     [JsonIgnore] public LandmarkPoiRecipe[] LandmarkPois { get; set; } = Array.Empty<LandmarkPoiRecipe>();
+    /// <summary>
+    /// Active runtime flattened building pad for streamed landmark POIs (cell POIs on large
+    /// planets and micro-relief leveling on primary pads) without mutating baked cubemaps or digs.
+    /// </summary>
+    public readonly struct RuntimeLandmarkPad
+    {
+        public readonly string Key;
+        public readonly System.Numerics.Vector3 Dir;
+        public readonly float PadHeight;
+        public readonly float FlatAng;
+        public readonly float OuterAng;
+        public readonly float CosOuter;
+
+        public RuntimeLandmarkPad(string key, System.Numerics.Vector3 dir, float padHeight, float flatAng, float outerAng)
+        {
+            Key = key ?? "";
+            Dir = dir.LengthSquared() > 1e-12f ? System.Numerics.Vector3.Normalize(dir) : System.Numerics.Vector3.UnitY;
+            PadHeight = padHeight;
+            FlatAng = MathF.Max(1e-5f, flatAng);
+            OuterAng = MathF.Max(FlatAng + 1e-5f, outerAng);
+            CosOuter = MathF.Cos(OuterAng);
+        }
+    }
+
+    readonly object _runtimePadsLock = new();
+    RuntimeLandmarkPad[] _runtimeLandmarkPads = Array.Empty<RuntimeLandmarkPad>();
+    int _runtimeLandmarkPadVersion;
+
+    /// <summary>Lock-free snapshot of active runtime building flatten pads.</summary>
+    [JsonIgnore] public RuntimeLandmarkPad[] RuntimeLandmarkPads => System.Threading.Volatile.Read(ref _runtimeLandmarkPads);
+    /// <summary>Incremented whenever <see cref="RuntimeLandmarkPads"/> changes (used by chunk mesh cache keys).</summary>
+    [JsonIgnore] public int RuntimeLandmarkPadVersion => System.Threading.Volatile.Read(ref _runtimeLandmarkPadVersion);
+
+    public void SetRuntimeLandmarkPad(RuntimeLandmarkPad pad)
+    {
+        lock (_runtimePadsLock)
+        {
+            var cur = _runtimeLandmarkPads;
+            for (int i = 0; i < cur.Length; i++)
+            {
+                if (string.Equals(cur[i].Key, pad.Key, StringComparison.Ordinal))
+                {
+                    var repl = (RuntimeLandmarkPad[])cur.Clone();
+                    repl[i] = pad;
+                    System.Threading.Volatile.Write(ref _runtimeLandmarkPads, repl);
+                    System.Threading.Interlocked.Increment(ref _runtimeLandmarkPadVersion);
+                    return;
+                }
+            }
+            var next = new RuntimeLandmarkPad[cur.Length + 1];
+            Array.Copy(cur, next, cur.Length);
+            next[cur.Length] = pad;
+            System.Threading.Volatile.Write(ref _runtimeLandmarkPads, next);
+            System.Threading.Interlocked.Increment(ref _runtimeLandmarkPadVersion);
+        }
+    }
+
+    public bool RemoveRuntimeLandmarkPad(string key)
+    {
+        lock (_runtimePadsLock)
+        {
+            var cur = _runtimeLandmarkPads;
+            int idx = -1;
+            for (int i = 0; i < cur.Length; i++)
+            {
+                if (string.Equals(cur[i].Key, key, StringComparison.Ordinal)) { idx = i; break; }
+            }
+            if (idx < 0) return false;
+            var next = cur.Length == 1 ? Array.Empty<RuntimeLandmarkPad>() : new RuntimeLandmarkPad[cur.Length - 1];
+            if (idx > 0) Array.Copy(cur, 0, next, 0, idx);
+            if (idx + 1 < cur.Length) Array.Copy(cur, idx + 1, next, idx, cur.Length - idx - 1);
+            System.Threading.Volatile.Write(ref _runtimeLandmarkPads, next);
+            System.Threading.Interlocked.Increment(ref _runtimeLandmarkPadVersion);
+            return true;
+        }
+    }
+
+    public void ClearRuntimeLandmarkPads()
+    {
+        lock (_runtimePadsLock)
+        {
+            if (_runtimeLandmarkPads.Length == 0) return;
+            System.Threading.Volatile.Write(ref _runtimeLandmarkPads, Array.Empty<RuntimeLandmarkPad>());
+            System.Threading.Interlocked.Increment(ref _runtimeLandmarkPadVersion);
+        }
+    }
+
     /// <summary>
     /// Precomputed pad elevations for each LandmarkPOI anchor (same order as
     /// <see cref="PlanetSurfaceUtility.GetLandmarkPoiAnchors"/>). Built during cubemap bake

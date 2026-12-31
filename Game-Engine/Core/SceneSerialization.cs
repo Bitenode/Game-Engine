@@ -300,6 +300,10 @@ namespace Game_Engine.Core
         internal static GameObjectDTO? ParseGameObjectJson(string json)
             => JsonSerializer.Deserialize<GameObjectDTO>(json, _json);
 
+        internal static string SerializeGameObjectDto(GameObjectDTO dto) => JsonSerializer.Serialize(dto, _json);
+
+        internal static string SerializeDtoValue(object? value) => JsonSerializer.Serialize(value, _json);
+
         /// <summary>Build a new hierarchy from a parsed DTO. The DTO is only read, so it can be reused.</summary>
         internal static GameObject InstantiateGameObjectDto(GameObjectDTO dto)
         {

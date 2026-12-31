@@ -219,17 +219,34 @@ public sealed class PlanetVegetationSystem : Behavior
         var camLocal = _terrain.WorldToLocal(worldCam);
         float camLen = camLocal.Length();
         if (camLen < 1e-5f) return -1f;
-        float localRadius = Math.Max(1f, _terrain.Config.Radius);
-        float altLocal = camLen - localRadius;
+        // Height above the ground, not above the base radius: highlands on a large planet
+        // stand hundreds of meters over it and lost their trees with the camera on foot.
+        float groundLocal = Math.Max(Math.Max(1f, _terrain.Config.Radius), CarpetCrust(camLocal / camLen));
+        float altLocal = camLen - groundLocal;
         if (altLocal > _terrain.WorldToLocalLength(550f))
             return -1f;
 
-        float worldRadius = Math.Max(1f, _terrain.Config.EffectiveWorldRadius);
-        float tier1World = ConsoleTight
-            ? Math.Clamp(worldRadius * 0.18f, 165f, 210f)
-            : Math.Clamp(worldRadius * 0.24f, 210f, 280f);
-        return _terrain.WorldToLocalLength(tier1World);
+        return _terrain.WorldToLocalLength(Tier1TreeRangeMeters(_terrain.Config.EffectiveWorldRadius));
     }
+
+    /// <summary>How far from the camera the detailed trees are drawn, in world meters.</summary>
+    float Tier1TreeRangeMeters(float worldRadius) => ConsoleTight
+        ? Math.Clamp(worldRadius * 0.18f, 165f, 210f)
+        : Math.Clamp(worldRadius * 0.24f, 210f, 280f);
+
+    /// <summary>
+    /// The whole-planet tree build has a fixed number of cells per cube face. Past this size one cell
+    /// is so wide (245 m on a 10 km planet) that hardly any tree lands inside the draw range, so trees
+    /// are planted around the camera instead. Both ways use planet-fixed cells.
+    /// </summary>
+    internal static bool PlantsTreesAroundCamera(float worldRadius, bool console)
+    {
+        float cellMeters = worldRadius * (MathF.PI * 0.5f) / (console ? 34f : 64f);
+        return cellMeters > (console ? 54f : 33f);
+    }
+
+    bool TreesFollowCamera => UseGpuInstancedTrees && _terrain?.Config != null
+        && PlantsTreesAroundCamera(_terrain.Config.EffectiveWorldRadius, ConsoleTight);
 
     public int ActiveLeafGroups => _leafEntries.Count;
     public int ActiveVegetationInstances
@@ -283,6 +300,7 @@ public sealed class PlanetVegetationSystem : Behavior
     bool _manualSpawnPass;
     bool _prunedWetPlacements;
     SN.Vector3 _lastVegCamPos = new(float.NaN);
+    internal void ShiftCachedWorld(SN.Vector3 delta) => _lastVegCamPos += delta;
     readonly List<PlanetVegetationPlacement> _assetPlacements = new();
     readonly Dictionary<int, Entry> _assetActive = new();
     readonly HashSet<int> _wantedAssetSet = new();
@@ -706,9 +724,18 @@ public sealed class PlanetVegetationSystem : Behavior
 
         // In Scene View (editor mode), moving the camera must NOT create/spawn or destroy trees
         // on the fly: Tier 1 and Tier 2 trees are already pre-built once from BiomeMap at start,
-        // and only frustum/distance culled during rendering.
+        // and only frustum/distance culled during rendering. A planet too large for that build
+        // has no other trees, so there they follow the Scene View camera too.
+        bool treesFollowCamera = TreesFollowCamera;
         if (!SceneService.PlayMode)
+        {
+            if (treesFollowCamera)
+            {
+                TickLocalTrees(cameraPos, dt);
+                ReseatQueuedTrees(16);
+            }
             return;
+        }
 
 #if XBOX_UWP
         // Trees, coral, and placed models are the imports that stacked on the
@@ -716,7 +743,7 @@ public sealed class PlanetVegetationSystem : Behavior
         if (SceneRenderer.BiomeTexturesStreaming)
             return;
 #endif
-        if (UseGpuInstancedTrees && (_prebuiltTreesReady || _prebuildTreeSteps != null))
+        if (UseGpuInstancedTrees && !treesFollowCamera && (_prebuiltTreesReady || _prebuildTreeSteps != null))
         {
             var camLocalT = _terrain.WorldToLocal(cameraPos);
             if (camLocalT.LengthSquared() > 1e-6f)
@@ -776,6 +803,8 @@ public sealed class PlanetVegetationSystem : Behavior
 
     public override void Update()
     {
+        if (_terrain?.Config is { CameraIsFarFromPlanet: true } && _leafEntries.Count == 0 && _assetActive.Count == 0)
+            return;
         TickStreaming(ResolveCameraPosition(), Math.Max(0f, (float)Time.deltaTime));
     }
 
@@ -3261,6 +3290,17 @@ public sealed class PlanetVegetationSystem : Behavior
         var config = _terrain.Config;
         if (cubemap == null || config == null)
             return;
+        if (TreesFollowCamera)
+        {
+            // The planet was resized after a whole-planet build: those trees use another cell grid.
+            if (_prebuiltTreesReady || _prebuildTreeSteps != null)
+            {
+                _prebuildTreeSteps = null;
+                ClearLocalCarpetTrees();
+                _treeSettled = false;
+            }
+            return;
+        }
 
         EnsureLocalTreeModels();
         if (!WaitForProfileTreeFbxs())
@@ -3599,6 +3639,9 @@ public sealed class PlanetVegetationSystem : Behavior
         float outer = ConsoleTight
             ? Math.Clamp(radius * (UseGpuInstancedTrees ? 0.16f : 0.14f), UseGpuInstancedTrees ? 100f : 90f, UseGpuInstancedTrees ? 140f : 130f)
             : Math.Clamp(radius * (UseGpuInstancedTrees ? 0.20f : 0.22f), UseGpuInstancedTrees ? 130f : 160f, UseGpuInstancedTrees ? 180f : 240f);
+        bool followCamera = TreesFollowCamera;
+        if (followCamera)
+            outer = Tier1TreeRangeMeters(radius); // plant as far as they are drawn
         var prevDir = float.IsNaN(_treeCamDir.X) ? camDir : _treeCamDir;
         var step = camDir - prevDir;
         float stepM = step.Length() * radius;
@@ -3610,7 +3653,7 @@ public sealed class PlanetVegetationSystem : Behavior
             : camDir;
         _treeCamDir = camDir;
 
-        float keep = outer * 1.25f;
+        float keep = outer * (followCamera ? 1.1f : 1.25f);
         float maxDirDeltaSq = (keep / radius) * (keep / radius);
         _carpetStale.Clear();
         foreach (var kv in _carpetTreeDirs)
@@ -3626,6 +3669,9 @@ public sealed class PlanetVegetationSystem : Behavior
         int cap = UseGpuInstancedTrees
             ? (ConsoleTight ? 56 : (PlayPerfLimited ? 140 : 200))
             : (ConsoleTight ? 20 : (PlayPerfLimited ? 56 : 80));
+        // Room for a dense forest out to the draw range, so the far edge is not recycled while walking.
+        if (followCamera)
+            cap = ConsoleTight ? 240 : 800;
         // Instanced trees write 48 bytes into a batch buffer (no GameObject allocation),
         // so we can fill far more trees per tick while staying within the 2 ms budget.
         int perTick = UseGpuInstancedTrees
@@ -3698,6 +3744,8 @@ public sealed class PlanetVegetationSystem : Behavior
                 if (treeDensity <= 0.001f || CarpetCellRoll(token ^ 0x5A17B3C9) >= treeDensity || !IsCheapDryLandForCarpet(dir))
                 {
                     _carpetRejected.Add(token);
+                    if (System.Diagnostics.Stopwatch.GetTimestamp() > treeDeadline)
+                        samplesLeft = 0;
                     continue;
                 }
                 if (!TrySpawnLocalCarpetTree(token, dir))
@@ -4350,6 +4398,7 @@ public sealed class PlanetVegetationSystem : Behavior
                 RemoveProceduralCarpetTrees();
                 _carpetUsedFallbackTrees = false;
                 _prebuiltTreesReady = false; // plant the real trees where the stand-ins were
+                _treeSettled = false;
             }
             _treeImportWaitSec = 0f;
             return true;

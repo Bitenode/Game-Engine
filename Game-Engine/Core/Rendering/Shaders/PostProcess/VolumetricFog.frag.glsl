@@ -24,6 +24,17 @@ uniform int   uFogSteps;
 uniform float uTime;
 uniform vec2  uJitterOffset;   // 0 when TAA is on so history can accumulate the ray-start dither
 
+// Spherical planet radial height (uFogPlanetRadius > 0 switches height from world Y to radial altitude).
+uniform vec3  uFogPlanetCenter;
+uniform float uFogPlanetRadius;
+
+// Localized FogVolume regions (caves, interiors, mist pockets) evaluated in the same shadowed raymarch.
+#define MAX_FOG_VOLUMES 8
+uniform int   uFogVolumeCount;
+uniform mat4  uFogVolInvWorld[MAX_FOG_VOLUMES];
+uniform vec4  uFogVolColorDensity[MAX_FOG_VOLUMES]; // rgb = linear color, a = density
+uniform vec4  uFogVolParams[MAX_FOG_VOLUMES];       // x = isSphere (0/1), y = edgeFalloff, z = scattering, w = priority
+
 // Shadow maps for light occlusion during ray march: up to 4 CSM cascades (or one plain map).
 // Each sample uses the first cascade whose light frustum contains it.
 #define MAX_FOG_STEPS 64
@@ -174,28 +185,56 @@ void main()
         float t = (float(i) + jitter) * stepSize;
         vec3 samplePos = uCamPos + rayDir * t;
 
-        // Height-based density
-        float heightAtten = exp(-max(samplePos.y - uFogBaseHeight, 0.0) * uFogHeightFalloff);
+        // Height-based density (spherical radial altitude on planets, world Y otherwise)
+        float sampleHeight = uFogPlanetRadius > 0.0
+            ? (length(samplePos - uFogPlanetCenter) - uFogPlanetRadius)
+            : samplePos.y;
+        float heightAtten = exp(-max(sampleHeight - uFogBaseHeight, 0.0) * uFogHeightFalloff);
 
         // Noise-based density variation
         vec3 noiseCoord = samplePos * uFogNoiseScale + vec3(uTime * uFogNoiseSpeed, 0.0, uTime * uFogNoiseSpeed * 0.7);
         float noiseFactor = noise3D(noiseCoord) * 0.5 + 0.5;
 
-        float localDensity = uFogDensity * heightAtten * noiseFactor;
+        float globalDensity = uFogDensity * heightAtten * noiseFactor;
+        float localDensity = globalDensity;
+        vec3  stepFogColor = uFogColor * globalDensity;
+        float stepScatter = uFogScattering * globalDensity;
+
+        // Evaluate localized FogVolume regions (cave mist, indoor dust shafts, etc.)
+        for (int v = 0; v < MAX_FOG_VOLUMES; v++)
+        {
+            if (v >= uFogVolumeCount) break;
+            vec3 lp = (uFogVolInvWorld[v] * vec4(samplePos, 1.0)).xyz;
+            float isSphere = uFogVolParams[v].x;
+            float edge = max(uFogVolParams[v].y, 0.02);
+            float distInside = isSphere > 0.5
+                ? (1.0 - length(lp))
+                : (1.0 - max(abs(lp.x), max(abs(lp.y), abs(lp.z))));
+            if (distInside <= 0.0) continue;
+            float w = smoothstep(0.0, edge, distInside);
+            float vd = uFogVolColorDensity[v].a * w * noiseFactor;
+            localDensity += vd;
+            stepFogColor += uFogVolColorDensity[v].rgb * vd;
+            stepScatter  += uFogVolParams[v].z * vd;
+        }
+
         if (localDensity < 0.0001) continue;
+
+        vec3 effColor = stepFogColor / localDensity;
+        float effScatter = stepScatter / localDensity;
 
         // Light contribution (check shadow)
         float shadowFactor = ShadowCheck(samplePos);
-        vec3 lightContrib = uLightColor * phase * uFogScattering * shadowFactor;
-        vec3 ambient = uFogColor * 0.15;
+        vec3 lightContrib = uLightColor * phase * effScatter * shadowFactor;
+        vec3 ambient = effColor * 0.15;
         if (uFogLocalLights > 0 && (i - (i / localStride) * localStride) == 0)
-            lightContrib += LocalInScatter(samplePos, rayDir, t * rayViewZ) * uFogScattering * float(localStride);
+            lightContrib += LocalInScatter(samplePos, rayDir, t * rayViewZ) * effScatter * float(localStride);
 
         // Beer-Lambert extinction
         float extinction = exp(-localDensity * stepSize);
 
         // Accumulate in-scattered light
-        fogAccum += transmittance * (lightContrib + ambient) * uFogColor * localDensity * stepSize;
+        fogAccum += transmittance * (lightContrib + ambient) * effColor * localDensity * stepSize;
         transmittance *= extinction;
 
         if (transmittance < 0.01) break;
