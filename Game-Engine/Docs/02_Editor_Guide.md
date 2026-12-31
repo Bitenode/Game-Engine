@@ -204,7 +204,7 @@ When a GameObject with `PlanetTerrain` is selected and a planet brush is active,
 
 **Interior fly-cam:** Scene View runs planet LOD every frame. When the camera is inside the crust, chunk budgets rise so cave walls refine around you (not only when orbiting the outer surface).
 
-**Graph bake cache:** first compile of a large biome graph can take minutes; results are cached under `Library/Cache/PlanetBake/` and reused when recipe hash / seed / radius match. Digs always come from `.planetvox`, not the bake cache.
+**Graph bake cache:** first compile of a large biome graph can take minutes; results are cached under `Library/Cache/PlanetBake/` and reused when recipe hash / seed / radius match. Digs always come from `.planetvox`, not the bake cache. The top bar shows the running bake with percent done and time left. It keeps going through Play and Stop, and resumes from its finished faces after an editor restart.
 
 Play-mode **PlanetTool** (Standard Assets): LMB dig / RMB build along the **Game View camera screen ray** (`RaycastDigTarget` → `DigSphere` with look + hit normal). `[` `]` radius; `-` `=` strength.
 
@@ -1196,3 +1196,14 @@ Important:
 - Planet atmosphere/clouds are not driven by `Skybox`.
 - `Skybox` still controls world background sky only.
 - You can keep a `Skybox` for scene backdrop while each planet has distinct atmosphere settings.
+
+---
+
+## Block Studio Play-Mode Building, Prefab Stage & Workflow Upgrades
+
+- **Block Studio PBR & Live Sync:** `FacePaint` supports Normal, Roughness, and Emissive texture maps, Emissive Intensity, and per-face UV Rotation/Offset. `PrimitiveDefinition` includes shape-aware `PrimitiveSocket` snap points (`DefaultSocketsFor`), **Place in Scene**, and **Sync to Scene** (`PrimitiveMeshBuilder.SyncLibraryToScene`) to propagate block edits to existing scene instances live.
+- **Play-Mode Base Building (`StructureBuilderBehavior`, `StructurePersistence`):** Players can cycle (`[`/`,`, `]`/`.`), rotate (`R`), snap-place (`B`), and demolish (`X`) `PrimitiveLibrary` blocks directly onto spherical planet surfaces (auto-aligned to local `PlanetSurfaceFrame` up) during Play mode, persisted per planet/scene (and routed to per-game save folders in shipped players, with `primitives.library.json` included by `BuildAssetCollector`).
+- **Isolated Prefab Stage (`PrefabStage`):** Double-clicking a `.prefab` in the Project panel opens it in an isolated stage (snapshotting the open scene so nothing is lost) with a top **Save Prefab / Save & Exit / Exit Prefab** banner, nested prefab link preservation, and override-preserving instance refresh (`PrefabInstanceMerge`) upon return.
+- **Console → Script Jump & Hot-Reload State Preservation:** Double-clicking (or right-clicking → **Open Source**) a Console error/stack-trace entry jumps straight to the file and line in `ScriptEditorWindow`. `ScriptTypeReload` snapshots and restores `[Persist]` and public serializable fields/properties across Roslyn hot-reloads.
+- **Automated Smoke Perf Reports (`SmokePerfBudget`):** `Engine.Player --smoke <build.json> --smoke-report <path.json> [--smoke-budget <budget.json>]` records per-frame timings, allocations, and `FrameProfile` part averages to JSON (uploaded by `.github/workflows/tests.yml` on CI) and optionally enforces perf budgets.
+

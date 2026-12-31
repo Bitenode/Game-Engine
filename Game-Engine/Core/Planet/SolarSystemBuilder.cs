@@ -671,8 +671,122 @@ public static class SolarSystemBuilder
         return spawned;
     }
 
+    /// <summary>Attach or update an <see cref="OrbitalBody"/> component on a celestial body.</summary>
+    public static OrbitalBody AttachOrbitalBody(
+        GameObject body,
+        float semiMajorAxis,
+        float orbitalPeriodSeconds,
+        float eccentricity = 0f,
+        float inclinationDeg = 0f,
+        float longitudeOfAscendingNodeDeg = 0f,
+        float initialPhaseDeg = 0f,
+        float axialTiltDeg = 0f,
+        float rotationPeriodSeconds = 0f,
+        string hostBodyName = "",
+        bool simulateInEditMode = false)
+    {
+        if (body == null) throw new ArgumentNullException(nameof(body));
+
+        var orbit = body.Behaviors.OfType<OrbitalBody>().FirstOrDefault();
+        if (orbit == null)
+        {
+            orbit = new OrbitalBody();
+            body.AddBehavior(orbit);
+        }
+
+        orbit.HostBodyName = hostBodyName ?? "";
+        orbit.SemiMajorAxis = MathF.Max(0f, semiMajorAxis);
+        orbit.Eccentricity = Math.Clamp(eccentricity, 0f, 0.95f);
+        orbit.InclinationDeg = inclinationDeg;
+        orbit.LongitudeOfAscendingNodeDeg = longitudeOfAscendingNodeDeg;
+        orbit.OrbitalPeriodSeconds = MathF.Max(0f, orbitalPeriodSeconds);
+        orbit.InitialPhaseDeg = initialPhaseDeg;
+        orbit.AxialTiltDeg = axialTiltDeg;
+        orbit.RotationPeriodSeconds = rotationPeriodSeconds;
+        orbit.SimulateInEditMode = simulateInEditMode;
+        SceneService.NotifyChanged();
+        return orbit;
+    }
+
+    static void AttachDefaultPresetOrbits(IEnumerable<GameObject> created)
+    {
+        foreach (var go in created)
+            if (go != null && go.GetComponent<PlanetTerrain>() != null)
+                AttachDefaultOrbit(go);
+    }
+
+    /// <summary>
+    /// Attach a circular orbit that starts exactly where <paramref name="go"/> is now, so entering Play
+    /// never teleports the body. A body at the system origin only gets a day/night spin.
+    /// </summary>
+    public static OrbitalBody AttachDefaultOrbit(GameObject go)
+    {
+        var p = go.Transform.LocalPosition;
+        float dist = p.Length();
+        bool moon = go.Parent != null;
+        float day = MathF.Max(60f, (go.GetComponent<PlanetAtmosphere>()?.DayLengthMinutes ?? 10f) * 60f);
+        if (dist < (moon ? 1f : 100f))
+            return AttachOrbitalBody(go, 0f, 0f, axialTiltDeg: 15f, rotationPeriodSeconds: day);
+
+        const float toDeg = 180f / MathF.PI;
+        float azimuth = MathF.Atan2(p.Z, p.X) * toDeg;
+        float elevation = MathF.Asin(Math.Clamp(p.Y / dist, -1f, 1f)) * toDeg;
+        // At phase 90 an orbit inclined by `elevation` passes through p when the node is 90 degrees behind it.
+        float speed = moon ? 12f : 15f;
+        float period = MathF.Max(moon ? 600f : 1800f, MathF.Tau * dist / speed);
+        return AttachOrbitalBody(go, dist, period,
+            inclinationDeg: elevation,
+            longitudeOfAscendingNodeDeg: azimuth - 90f,
+            initialPhaseDeg: 90f,
+            axialTiltDeg: moon ? 2f : 15f,
+            rotationPeriodSeconds: moon ? period : day);
+    }
+
+    /// <summary>Add a ready-to-fly spacecraft that parks beside the player when Play starts.</summary>
+    public static GameObject CreateSpacecraft(GameObject? nearPlanet = null, string name = "Spacecraft")
+    {
+        EnsurePlayableSystem();
+        var snap = ScanScene();
+        nearPlanet ??= snap.Planets.FirstOrDefault(g => g.GetComponent<PlanetPlayerSpawner>() != null)
+                       ?? snap.Planets.FirstOrDefault();
+
+        var ship = new GameObject(string.IsNullOrWhiteSpace(name) ? "Spacecraft" : name.Trim());
+        void Part(string part, SN.Vector3 at, SN.Vector3 size)
+        {
+            var c = new GameObject(part);
+            c.Transform.LocalPosition = at;
+            c.Transform.LocalScale = size;
+            c.AddBehavior(new MeshFilter { Mesh = Mesh.CreateCube() });
+            c.AddBehavior(new MeshRenderer());
+            ship.AddChild(c);
+        }
+        // Forward is -Z.
+        Part("Hull", SN.Vector3.Zero, new SN.Vector3(2f, 1.2f, 5f));
+        Part("Cockpit", new SN.Vector3(0f, 0.85f, -0.6f), new SN.Vector3(1.1f, 0.6f, 1.6f));
+        Part("Wings", new SN.Vector3(0f, -0.1f, 0.8f), new SN.Vector3(6f, 0.25f, 1.8f));
+        Part("Tail", new SN.Vector3(0f, 1f, 2f), new SN.Vector3(0.2f, 1.2f, 1f));
+        ship.AddBehavior(new BoxCollider { Size = new Vector3(2.4, 1.6, 5) });
+        var ctrl = new SpacecraftController { ParkNearPlayerOnStart = true, LandingGroundClearance = 1f, HullRadius = 0.8f };
+        ship.AddBehavior(ctrl);
+
+        if (nearPlanet?.GetComponent<PlanetTerrain>() is { } pt)
+        {
+            var center = nearPlanet.Transform.WorldPosition;
+            var seed = nearPlanet.GetComponent<PlanetPlayerSpawner>()?.GetPreviewLodCameraPosition() ?? SN.Vector3.Zero;
+            var dir = PlanetSurfaceFrame.NormalizeOr(seed == SN.Vector3.Zero ? SN.Vector3.UnitY : seed - center, SN.Vector3.UnitY);
+            float r = pt.SampleCollisionRadius(dir);
+            if (r < 1f) r = pt.Radius;
+            ship.Transform.LocalPosition = center + dir * (r + ctrl.LandingGroundClearance);
+            ship.Transform.LocalRotation = TransformUtil.LookRotation(PlanetSurfaceFrame.Transport(-SN.Vector3.UnitZ, dir), dir);
+        }
+
+        SceneService.Add(ship);
+        SceneService.NotifyChanged();
+        return ship;
+    }
+
     /// <summary>Generate a complete multi-body solar system from a starter preset.</summary>
-    public static List<GameObject> GeneratePresetSystem(SolarSystemPreset preset, bool clearExistingBodies = false, string? defaultBiomeGraph = null)
+    public static List<GameObject> GeneratePresetSystem(SolarSystemPreset preset, bool clearExistingBodies = false, string? defaultBiomeGraph = null, bool attachOrbits = false)
     {
         if (clearExistingBodies)
         {
@@ -870,6 +984,9 @@ public static class SolarSystemBuilder
                 break;
             }
         }
+
+        if (attachOrbits)
+            AttachDefaultPresetOrbits(created);
 
         EnsureMainCamera();
         SceneService.NotifyChanged();

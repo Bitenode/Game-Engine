@@ -358,7 +358,9 @@ namespace Game_Engine.Core.SaveSystem
                     PrefabPath = s.PrefabPath,
                     Name = s.Instance.Name,
                     ParentName = s.Instance.Parent?.Name,
-                    PosX = (float)t.Position.X, PosY = (float)t.Position.Y, PosZ = (float)t.Position.Z,
+                    PosX = (float)(t.Position.X + Offset(s.Instance).X),
+                    PosY = (float)(t.Position.Y + Offset(s.Instance).Y),
+                    PosZ = (float)(t.Position.Z + Offset(s.Instance).Z),
                     RotX = (float)t.Rotation.X, RotY = (float)t.Rotation.Y, RotZ = (float)t.Rotation.Z,
                     ScaleX = (float)t.Scale.X, ScaleY = (float)t.Scale.Y, ScaleZ = (float)t.Scale.Z
                 });
@@ -409,7 +411,7 @@ namespace Game_Engine.Core.SaveSystem
                     continue;
                 }
                 if (!string.IsNullOrEmpty(e.Name)) go.Name = e.Name;
-                go.Transform.Position = new Vector3(e.PosX, e.PosY, e.PosZ);
+                go.Transform.Position = FromSaved(go, e.PosX, e.PosY, e.PosZ);
                 go.Transform.Rotation = new Vector3(e.RotX, e.RotY, e.RotZ);
                 go.Transform.Scale = new Vector3(e.ScaleX, e.ScaleY, e.ScaleZ);
                 s_spawned.Add(new TrackedSpawn { Instance = go, PrefabPath = e.PrefabPath });
@@ -452,9 +454,9 @@ namespace Game_Engine.Core.SaveSystem
                         SaveId = id,
                         ComponentType = behavior.GetType().Name,
                         ObjectName = go.Name,
-                        PosX = (float)t.Position.X,
-                        PosY = (float)t.Position.Y,
-                        PosZ = (float)t.Position.Z,
+                        PosX = (float)(t.Position.X + Offset(go).X),
+                        PosY = (float)(t.Position.Y + Offset(go).Y),
+                        PosZ = (float)(t.Position.Z + Offset(go).Z),
                         RotX = (float)t.Rotation.X,
                         RotY = (float)t.Rotation.Y,
                         RotZ = (float)t.Rotation.Z,
@@ -481,7 +483,7 @@ namespace Game_Engine.Core.SaveSystem
                     saveable.OnLoad(data);
                     if (xforms.TryGetValue(saveable.SaveId, out var xf) && xf.TransformSaved)
                     {
-                        go.Transform.Position = new Vector3(xf.PosX, xf.PosY, xf.PosZ);
+                        go.Transform.Position = FromSaved(go, xf.PosX, xf.PosY, xf.PosZ);
                         go.Transform.Rotation = new Vector3(xf.RotX, xf.RotY, xf.RotZ);
                         go.Transform.Scale = new Vector3(xf.ScaleX, xf.ScaleY, xf.ScaleZ);
                     }
@@ -491,6 +493,19 @@ namespace Game_Engine.Core.SaveSystem
             foreach (var child in go.Children)
                 ApplySaveables(child, lookup, xforms);
         }
+
+        // Saves store authored coordinates, independent of any floating-origin shift.
+        static (double X, double Y, double Z) Offset(GameObject go)
+            => go.Parent == null ? Planet.FloatingOrigin.WorldOffset : (0.0, 0.0, 0.0);
+
+        static Vector3 FromSaved(GameObject go, float x, float y, float z)
+        {
+            var o = Offset(go);
+            return new Vector3(x - o.X, y - o.Y, z - o.Z);
+        }
+
+        /// <summary>Per-game save folder (per project in the editor).</summary>
+        internal static string SavesDirectory => GetSavesDirectory();
 
         internal static string GetSavesDirectoryForTests() => GetSavesDirectory();
 

@@ -143,6 +143,11 @@ public sealed class CompiledScalarGraph
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void EvaluateSlots(ReadOnlySpan<int> slots, in BiomeEvalContext ctx, Span<float> results)
+        => EvaluateSlots(slots, null, in ctx, results);
+
+    /// <param name="needed">From <see cref="FindNeededOps"/>: ops no requested slot reads are skipped. Null runs them all.</param>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public void EvaluateSlots(ReadOnlySpan<int> slots, bool[]? needed, in BiomeEvalContext ctx, Span<float> results)
     {
         int maxSlot = -1;
         for (int i = 0; i < slots.Length; i++)
@@ -158,7 +163,7 @@ public sealed class CompiledScalarGraph
         if (count <= 128)
         {
             Span<float> regs = stackalloc float[count];
-            ExecuteRange(regs, count, in ctx, 0);
+            ExecuteRange(regs, count, in ctx, 0, needed);
             ReadSlots(regs, slots, results);
             return;
         }
@@ -167,8 +172,52 @@ public sealed class CompiledScalarGraph
         if (arr == null || arr.Length < count)
             t_scratch = arr = new float[Math.Max(256, count)];
         var span = arr.AsSpan(0, count);
-        ExecuteRange(span, count, in ctx, 0);
+        ExecuteRange(span, count, in ctx, 0, needed);
         ReadSlots(span, slots, results);
+    }
+
+    /// <summary>Marks every op the given slots read, directly or through other ops.</summary>
+    public bool[] FindNeededOps(ReadOnlySpan<int> slots)
+    {
+        var needed = new bool[_ops.Length];
+        foreach (int s in slots)
+            if (s >= 0 && s < needed.Length)
+                needed[s] = true;
+        // An op only reads slots emitted before it.
+        for (int i = _ops.Length - 1; i >= 0; i--)
+        {
+            if (!needed[i]) continue;
+            ref readonly var op = ref _ops[i];
+            if (op.In0 >= 0) needed[op.In0] = true;
+            if (op.In1 >= 0) needed[op.In1] = true;
+            if (op.In2 >= 0) needed[op.In2] = true;
+            if (op.In3 >= 0) needed[op.In3] = true;
+            if (op.In4 >= 0) needed[op.In4] = true;
+        }
+        return needed;
+    }
+
+    /// <summary>False when the slot reads the same at every altitude, so one evaluation per direction is enough.</summary>
+    public bool DependsOnAltitude(int slot)
+    {
+        if (slot < 0 || slot >= _ops.Length)
+            return false;
+        var needed = FindNeededOps(stackalloc int[] { slot });
+        for (int i = 0; i <= slot; i++)
+        {
+            if (!needed[i]) continue;
+            ref readonly var op = ref _ops[i];
+            bool reads = op.Code switch
+            {
+                ScalarOpCode.CoordAlt => true,
+                ScalarOpCode.Altitude or ScalarOpCode.HeightBand or ScalarOpCode.Terrace => op.In0 < 0,
+                ScalarOpCode.Climate or ScalarOpCode.Select => op.In2 < 0,
+                _ => false,
+            };
+            if (reads)
+                return true;
+        }
+        return false;
     }
 
     static void ReadSlots(ReadOnlySpan<float> regs, ReadOnlySpan<int> slots, Span<float> results)
@@ -211,11 +260,13 @@ public sealed class CompiledScalarGraph
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    void ExecuteRange(Span<float> regs, int count, in BiomeEvalContext ctx, int depth)
+    void ExecuteRange(Span<float> regs, int count, in BiomeEvalContext ctx, int depth, bool[]? needed = null)
     {
         var ops = _ops;
         for (int i = 0; i < count; i++)
         {
+            if (needed != null && !needed[i])
+                continue;
             ref readonly var op = ref ops[i];
             float v = 0f;
             switch (op.Code)

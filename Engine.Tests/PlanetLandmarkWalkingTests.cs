@@ -305,4 +305,160 @@ public sealed class PlanetLandmarkWalkingTests : IDisposable
         Assert.DoesNotContain(triggerZone.Behaviors, b => b is MeshCollider);
         Assert.True(LandmarkSolid.IsOn(root));
     }
+
+    [Fact]
+    public void FaunaSurfaceBiomes_ExcludesWaterBiomesOnDryLandAndKeepsLandTransitionBiomes()
+    {
+        var ocean = new Game_Engine.Core.Biome.BiomeDefinition { Name = "Ocean", BiomeIndex = 0, SpawnWater = true };
+        var beach = new Game_Engine.Core.Biome.BiomeDefinition { Name = "Beach", BiomeIndex = 1, SpawnWater = false };
+        var grass = new Game_Engine.Core.Biome.BiomeDefinition { Name = "Grassland", BiomeIndex = 2, SpawnWater = false };
+        var forest = new Game_Engine.Core.Biome.BiomeDefinition { Name = "Forest", BiomeIndex = 3, SpawnWater = false };
+
+        var blends = new[]
+        {
+            new Game_Engine.Core.Biome.BiomeBlend { Biome = ocean, Weight = 0.55f },
+            new Game_Engine.Core.Biome.BiomeBlend { Biome = beach, Weight = 0.25f },
+            new Game_Engine.Core.Biome.BiomeBlend { Biome = grass, Weight = 0.14f },
+            new Game_Engine.Core.Biome.BiomeBlend { Biome = forest, Weight = 0.06f },
+        };
+
+        var dry = new List<Game_Engine.Core.Biome.BiomeDefinition>();
+        PlanetFaunaTableBehavior.CollectFilteredBlends(blends, allowUnderwater: false, dry);
+        Assert.DoesNotContain(ocean, dry);
+        Assert.Contains(beach, dry);
+        Assert.Contains(grass, dry);
+        Assert.Contains(forest, dry); // 0.06 / 0.45 = 13.3% >= 12% of non-water weight
+
+        var wet = new List<Game_Engine.Core.Biome.BiomeDefinition>();
+        PlanetFaunaTableBehavior.CollectFilteredBlends(blends, allowUnderwater: true, wet);
+        Assert.Equal(ocean, wet[0]);
+    }
+
+    [Fact]
+    public void FaunaStreamingCells_ScaleWithPlanetRadiusToKeepConsistentCellSize()
+    {
+        Assert.Equal(18, PlanetFaunaTableBehavior.ResolveStreamingCellsPerEdge(18, 1000f));
+        Assert.Equal(180, PlanetFaunaTableBehavior.ResolveStreamingCellsPerEdge(18, 10000f));
+        float cell1k = (MathF.PI * 0.5f * 1000f) / PlanetFaunaTableBehavior.ResolveStreamingCellsPerEdge(18, 1000f);
+        float cell10k = (MathF.PI * 0.5f * 10000f) / PlanetFaunaTableBehavior.ResolveStreamingCellsPerEdge(18, 10000f);
+        Assert.InRange(MathF.Abs(cell10k - cell1k), 0f, 1f);
+    }
+
+    [Fact]
+    public void LandmarkBiomeAllowed_AcceptsConfirmedDryLandWhenOceanBlendsAtLowAltitude()
+    {
+        var ocean = new Game_Engine.Core.Biome.BiomeDefinition { Name = "Ocean", BiomeIndex = 0, SpawnWater = true };
+        var grass = new Game_Engine.Core.Biome.BiomeDefinition { Name = "Grassland", BiomeIndex = 2, SpawnWater = false };
+        var blends = new[]
+        {
+            new Game_Engine.Core.Biome.BiomeBlend { Biome = ocean, Weight = 0.60f },
+            new Game_Engine.Core.Biome.BiomeBlend { Biome = grass, Weight = 0.40f },
+        };
+
+        Assert.False(PlanetLifeStreaming.LandmarkBiomeAllowed("", blends, confirmedDryLand: false));
+        Assert.True(PlanetLifeStreaming.LandmarkBiomeAllowed("", blends, confirmedDryLand: true));
+        Assert.True(PlanetLifeStreaming.LandmarkBiomeAllowed("Grassland", blends, confirmedDryLand: true));
+        Assert.False(PlanetLifeStreaming.LandmarkBiomeAllowed("Desert", blends, confirmedDryLand: true));
+    }
+
+    [Fact]
+    public void LargePlanetPoiCells_ActivateAboveReferenceRadiusAndAreDeterministic()
+    {
+        var small = new Game_Engine.Core.Planet.PlanetConfig { Radius = 1000f };
+        var large = new Game_Engine.Core.Planet.PlanetConfig { Radius = 10000f };
+        Assert.False(PlanetLifeStreaming.UsesLargePlanetPoiCells(small));
+        Assert.True(PlanetLifeStreaming.UsesLargePlanetPoiCells(large));
+
+        var house = new Game_Engine.Core.Biome.Graph.LandmarkPoiRecipe { PoiId = "House", MaxCount = 28, MinSpacing = 120f, Seed = 1001 };
+        var rare = new Game_Engine.Core.Biome.Graph.LandmarkPoiRecipe { PoiId = "Temple", MaxCount = 4, MinSpacing = 120f, Seed = 2002 };
+        float houseCell = PlanetLifeStreaming.PoiCellSpacingMeters(house);
+        float rareCell = PlanetLifeStreaming.PoiCellSpacingMeters(rare);
+        Assert.InRange(houseCell, 480f, 620f);
+        Assert.True(rareCell > houseCell * 2f);
+
+        int edge = PlanetLifeStreaming.PoiCellsPerEdge(10000f, houseCell);
+        var a0 = PlanetLifeStreaming.PoiCellCandidateDir(0, house.Seed, 2, 10, 12, edge, 0);
+        var a0Repeat = PlanetLifeStreaming.PoiCellCandidateDir(0, house.Seed, 2, 10, 12, edge, 0);
+        var a1 = PlanetLifeStreaming.PoiCellCandidateDir(0, house.Seed, 2, 10, 12, edge, 1);
+        var neighbor = PlanetLifeStreaming.PoiCellCandidateDir(0, house.Seed, 2, 11, 12, edge, 0);
+
+        Assert.Equal(a0, a0Repeat);
+        Assert.InRange(a0.Length(), 0.999f, 1.001f);
+        Assert.NotEqual(a0, a1);
+        Assert.NotEqual(a0, neighbor);
+    }
+
+    [Theory]
+    [InlineData(-4f, 0f)]   // center-pivoted mesh
+    [InlineData(5f, 1.8f)]  // mesh whose lowest vertex sits above its pivot + slope sink
+    public void SeatLandmarkOnCrust_IsIdempotentAcrossRepeatedLodReseats(float meshMinY, float extraSink)
+    {
+        var go = new GameObject("House") { IsRuntimeGenerated = true, HideInHierarchy = true };
+        var verts = new[]
+        {
+            new V(-5f, meshMinY, -5f), new V(5f, meshMinY, -5f),
+            new V(5f, meshMinY + 8f, 5f), new V(-5f, meshMinY + 8f, 5f)
+        };
+        go.AddBehavior(new MeshFilter { Mesh = new Mesh(verts, [], [0, 1, 2, 0, 2, 3]) });
+
+        var up = V.UnitY;
+        var crust1 = new V(0f, 10020f, 0f);
+        PlanetLifeStreaming.SeatLandmarkOnCrust(go, crust1, up, extraSink);
+        double firstY = go.Transform.Position.Y;
+
+        // Re-seating at the same or slightly refined crust must keep the lowest vertex at crust - 0.35 - extraSink.
+        PlanetLifeStreaming.SeatLandmarkOnCrust(go, crust1, up, extraSink);
+        Assert.InRange(go.Transform.Position.Y, firstY - 1e-3, firstY + 1e-3);
+        Assert.InRange(go.Transform.Position.Y + meshMinY, 10020.0 - 0.35 - extraSink - 1e-3, 10020.0 - 0.35 - extraSink + 1e-3);
+
+        var crust2 = new V(0f, 10019.2f, 0f);
+        PlanetLifeStreaming.SeatLandmarkOnCrust(go, crust2, up, extraSink);
+        Assert.InRange(go.Transform.Position.Y + meshMinY, 10019.2 - 0.35 - extraSink - 1e-3, 10019.2 - 0.35 - extraSink + 1e-3);
+
+        // Hidden runtime POIs must not appear in the parent's Hierarchy tree.
+        var planet = new GameObject("Planet");
+        planet.AddChild(go);
+        Assert.DoesNotContain(go, planet.HierarchyChildren);
+    }
+
+    [Fact]
+    public void RuntimeLandmarkPad_FlattensSlopedTerrainAroundBuildingAndBlendsSmoothly()
+    {
+        var cfg = new Game_Engine.Core.Planet.PlanetConfig { Radius = 10000f, Seed = 42 };
+        var center = V.Normalize(new V(0.2f, 0.9f, 0.35f));
+        var tangent = V.Normalize(V.Cross(V.UnitX, center));
+
+        var (flatM, outerM) = PlanetLifeStreaming.ComputeLandmarkPadRadii(18f, 160f);
+        Assert.InRange(flatM, 25f, 70f);
+        Assert.True(outerM > flatM * 1.4f);
+
+        float flatAng = flatM / cfg.Radius;
+        float outerAng = outerM / cfg.Radius;
+        const float padH = 250f;
+        cfg.SetRuntimeLandmarkPad(new Game_Engine.Core.Planet.PlanetConfig.RuntimeLandmarkPad("poi:0:c", center, padH, flatAng, outerAng));
+        Assert.Equal(1, cfg.RuntimeLandmarkPads.Length);
+        Assert.Equal(1, cfg.RuntimeLandmarkPadVersion);
+
+        // Inside the flat pad (e.g. 20 m uphill/downhill from center), any sloped terrain flattens to exact padH.
+        var uphill = V.Normalize(center + tangent * (20f / cfg.Radius));
+        var downhill = V.Normalize(center - tangent * (20f / cfg.Radius));
+        Assert.Equal(padH, Game_Engine.Core.Planet.PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(cfg, center, 250f), 3);
+        Assert.Equal(padH, Game_Engine.Core.Planet.PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(cfg, uphill, 258f), 3);
+        Assert.Equal(padH, Game_Engine.Core.Planet.PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(cfg, downhill, 242f), 3);
+
+        // Mid-transition between flatM and outerM blends smoothly between padH and surrounding hillside.
+        var mid = V.Normalize(center + tangent * ((flatM + outerM) * 0.5f / cfg.Radius));
+        float blended = Game_Engine.Core.Planet.PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(cfg, mid, 260f);
+        Assert.InRange(blended, 252f, 258f);
+
+        // Outside outerM is untouched.
+        var far = V.Normalize(center + tangent * ((outerM + 20f) / cfg.Radius));
+        Assert.Equal(270f, Game_Engine.Core.Planet.PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(cfg, far, 270f), 3);
+
+        // Removing the pad restores original height and bumps version.
+        Assert.True(cfg.RemoveRuntimeLandmarkPad("poi:0:c"));
+        Assert.Empty(cfg.RuntimeLandmarkPads);
+        Assert.Equal(2, cfg.RuntimeLandmarkPadVersion);
+        Assert.Equal(258f, Game_Engine.Core.Planet.PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(cfg, uphill, 258f), 3);
+    }
 }

@@ -62,14 +62,17 @@ public sealed class PlanetClimateAtlas
         PlanetConfig config,
         BiomeMap biomeMap,
         PlanetNoiseCache? noise,
-        int resolution = DefaultResolution)
+        int resolution = DefaultResolution,
+        System.Threading.CancellationToken cancellation = default,
+        PlanetBakeProgress? progress = null)
     {
         var atlas = new PlanetClimateAtlas(resolution, config.RecipeHash);
         int res = atlas.Resolution;
         float inv = 1f / MathF.Max(1, res - 1);
 
-        for (int face = 0; face < 6; face++)
+        for (int f = 0; f < 6; f++)
         {
+            int face = f;
             var fTemp = atlas._temp[face];
             var fMoist = atlas._moist[face];
             var fHeight = atlas._height[face];
@@ -78,7 +81,7 @@ public sealed class PlanetClimateAtlas
             var fW0 = atlas._w0[face];
             var fW1 = atlas._w1[face];
 
-            for (int y = 0; y < res; y++)
+            System.Threading.Tasks.Parallel.For(0, res, PlanetCubemapBaker.ThreadOptions(cancellation), PlanetCubemapBaker.LowerThreadPriority, (y, _, previous) =>
             {
                 float v = y * inv;
                 for (int x = 0; x < res; x++)
@@ -124,7 +127,9 @@ public sealed class PlanetClimateAtlas
                     fW0[idx] = (byte)Math.Clamp((int)(w0 * 255f + 0.5f), 0, 255);
                     fW1[idx] = (byte)Math.Clamp((int)(w1 * 255f + 0.5f), 0, 255);
                 }
-            }
+                progress?.ClimateTexelsDone(res);
+                return previous;
+            }, PlanetCubemapBaker.RestoreThreadPriority);
         }
 
         if (config.UseFlowAccumulationRivers)

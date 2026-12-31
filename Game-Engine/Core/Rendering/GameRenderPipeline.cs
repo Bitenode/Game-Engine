@@ -1064,8 +1064,10 @@ public static class GameRenderPipeline
         }
         if (!ssrHiZActive) res.SsrHiZ?.InvalidateHistory();
 
-        // 2. Volumetric Fog — ray-marched fullscreen pass
-        if (res.VolFog != null && postSettings?.VolumetricFogEnabled == true
+        // 2. Volumetric Fog — ray-marched fullscreen pass (global volumetric fog or local FogVolumes)
+        bool wantVolFog = (postSettings?.VolumetricFogEnabled == true)
+            || (ProjectQualitySettings.Current.AllowVolumetricFog && FogVolume.HasAnyActive());
+        if (res.VolFog != null && wantVolFog
             && finalSceneTex != null && depthTex != null)
         {
             if (res.VolFogFbo == null) res.VolFogFbo = new GPUFramebuffer(g);
@@ -1084,7 +1086,7 @@ public static class GameRenderPipeline
                 finalSceneTex, depthTex,
                 view, proj, camPos,
                 sunSD, lightColor,
-                shadowFbo, shadowVP, postSettings,
+                shadowFbo, shadowVP, postSettings ?? new PostProcessSettings(),
                 (float)Time.time, cascadedShadow, stabilizeJitter: useTaa);
             GPU.GlVertexArray.Unbind(g);
 

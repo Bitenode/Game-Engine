@@ -128,13 +128,61 @@ public sealed class PrimitiveBuilderViewport : Control
         string abs = PrimitiveLibrary.ResolveAbsolutePath(storedTexPath);
         if (string.IsNullOrWhiteSpace(abs)) return null;
         if (s_texThumbCache.TryGetValue(abs, out var cached)) return cached;
+
         Bitmap? bmp = null;
         try
         {
-            if (System.IO.File.Exists(abs))
+            if (System.IO.File.Exists(abs)
+                && new System.IO.FileInfo(abs).Length > 0)
             {
-                using var fs = System.IO.File.OpenRead(abs);
-                bmp = Bitmap.DecodeToWidth(fs, 96);
+                string ext = System.IO.Path.GetExtension(abs).ToLowerInvariant();
+                if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".webp" or ".gif")
+                {
+                    // Probe with SKCodec first: Avalonia.Skia's Bitmap.DecodeToWidth throws a
+                    // NullReferenceException when SKCodec.Create returns null on an unsupported/corrupt file.
+                    using var codec = SkiaSharp.SKCodec.Create(abs);
+                    if (codec != null && codec.Info.Width > 0 && codec.Info.Height > 0)
+                    {
+                        using var fs = System.IO.File.OpenRead(abs);
+                        bmp = Bitmap.DecodeToWidth(fs, 96);
+                    }
+                }
+                else if (ext is ".tga" or ".targa" or ".psd" or ".psb")
+                {
+                    var tex = Game_Engine.Core.Texture2D.FromFile(abs);
+                    if (tex != null && tex.Width > 0 && tex.Height > 0 && tex.Rgba != null && tex.Rgba.Length >= tex.Width * tex.Height * 4)
+                    {
+                        int tw = Math.Min(96, tex.Width);
+                        int th = Math.Max(1, (int)Math.Round(tex.Height * (tw / (double)tex.Width)));
+                        var wb = new WriteableBitmap(
+                            new Avalonia.PixelSize(tw, th),
+                            new Avalonia.Vector(96, 96),
+                            Avalonia.Platform.PixelFormat.Rgba8888,
+                            Avalonia.Platform.AlphaFormat.Unpremul);
+                        using var fb = wb.Lock();
+                        unsafe
+                        {
+                            byte* dst = (byte*)fb.Address;
+                            int stride = fb.RowBytes;
+                            for (int y = 0; y < th; y++)
+                            {
+                                int sy = Math.Min(tex.Height - 1, (int)((y + 0.5) * tex.Height / th));
+                                byte* row = dst + y * stride;
+                                for (int x = 0; x < tw; x++)
+                                {
+                                    int sx = Math.Min(tex.Width - 1, (int)((x + 0.5) * tex.Width / tw));
+                                    int si = (sy * tex.Width + sx) * 4;
+                                    int di = x * 4;
+                                    row[di + 0] = tex.Rgba[si + 0];
+                                    row[di + 1] = tex.Rgba[si + 1];
+                                    row[di + 2] = tex.Rgba[si + 2];
+                                    row[di + 3] = tex.Rgba[si + 3];
+                                }
+                            }
+                        }
+                        bmp = wb;
+                    }
+                }
             }
         }
         catch { bmp = null; }

@@ -156,6 +156,11 @@ public partial class GamePanel : UserControl
     private async void OnPlayClicked(object? s, RoutedEventArgs e)
     {
         bool fromStop = State == GameState.Stopped;
+        if (fromStop && Core.Editor.PrefabStage.IsOpen)
+        {
+            Core.Log.Warning("[PrefabStage] Exit the prefab stage before entering Play mode.");
+            return;
+        }
         if (fromStop || ScriptCompiler.AreEditorScriptsStale())
         {
             Core.Log.Info(fromStop
@@ -180,6 +185,11 @@ public partial class GamePanel : UserControl
                 Core.Log.Success($"Project scripts compiled ({files} files, {types} behavior types).");
                 ScriptTypeReload.NeedsFreshPlay = true;
             }
+        }
+        if (fromStop && Core.Editor.PrefabStage.IsOpen)
+        {
+            Core.Log.Warning("[PrefabStage] Exit the prefab stage before entering Play mode.");
+            return;
         }
         if (fromStop)
             ScriptTypeReload.NeedsFreshPlay = true;

@@ -874,7 +874,7 @@ public sealed class BiomeGraph
                         NodeId = n.Id, SpeciesId = n.SpeciesId, TargetBiome = n.TargetBiome,
                         HerdSpacing = n.HerdSpacing, Density = n.Density, Scale = n.Scale > 0f ? n.Scale : 1f,
                         Diurnal = n.Diurnal, BiomeMask = n.BiomeMask,
-                        Habitat = n.Habitat ?? "", ModelPath = n.ModelPath ?? ""
+                        Habitat = n.Habitat ?? "", Archetype = n.Archetype ?? "", ModelPath = n.ModelPath ?? ""
                     });
                     break;
                 case BiomeUnderwaterLifeNode n:
@@ -1519,6 +1519,7 @@ public sealed class BiomeGraph
             MixS(x.NodeId); MixS(x.SpeciesId); MixS(x.TargetBiome);
             MixF(x.HerdSpacing); MixF(x.Density); MixF(x.Scale); MixB(x.Diurnal); MixS(x.BiomeMask);
             if (!string.IsNullOrEmpty(x.Habitat)) MixS(x.Habitat);
+            if (!string.IsNullOrEmpty(x.Archetype)) { MixS("archetype"); MixS(x.Archetype); }
             if (!string.IsNullOrEmpty(x.ModelPath)) MixS(x.ModelPath);
         }
         Mix((ulong)r.UnderwaterLife.Length);
@@ -2227,6 +2228,7 @@ public sealed class BiomeGraph
                 obj["herdSpacing"] = n.HerdSpacing; obj["density"] = n.Density; obj["scale"] = n.Scale;
                 obj["diurnal"] = n.Diurnal; obj["biomeMask"] = n.BiomeMask;
                 if (!string.IsNullOrWhiteSpace(n.Habitat)) obj["habitat"] = n.Habitat;
+                if (!string.IsNullOrWhiteSpace(n.Archetype)) obj["archetype"] = n.Archetype;
                 if (!string.IsNullOrWhiteSpace(n.ModelPath)) obj["modelPath"] = n.ModelPath;
                 break;
             case BiomeUnderwaterLifeNode n:
@@ -2596,6 +2598,7 @@ public sealed class BiomeGraph
                 n.Diurnal = item["diurnal"]?.GetValue<bool>() ?? n.Diurnal;
                 n.BiomeMask = item["biomeMask"]?.GetValue<string>() ?? "";
                 n.Habitat = item["habitat"]?.GetValue<string>() ?? "";
+                n.Archetype = item["archetype"]?.GetValue<string>() ?? "";
                 n.ModelPath = item["modelPath"]?.GetValue<string>() ?? ""; break;
             case BiomeUnderwaterLifeNode n:
                 n.ProfileId = item["profileId"]?.GetValue<string>() ?? n.ProfileId;

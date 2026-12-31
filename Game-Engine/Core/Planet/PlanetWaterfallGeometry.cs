@@ -1046,8 +1046,10 @@ public static class PlanetWaterfallGeometry
                 }
                 else if (t < lo)
                 {
-                    c = 1f - Smooth01(0.5f, 2.5f, lo - t);
-                    t = lo;
+                    c = 1f - Smooth01(0.35f, 1.8f, lo - t);
+                    // Never cantilever ribbon wings 10-20 m out into thin air above a steep 10x slope:
+                    // drape dropped edges back onto the actual rock while fading them out cleanly.
+                    t = MathF.Min(lo, ground + 0.45f);
                 }
 
                 float floor = 0f;
@@ -1139,6 +1141,16 @@ public static class PlanetWaterfallGeometry
                              + bow * Lerp(0.12f, 0.85f, steep[i])
                              + arc[i] * (0.55f + 0.45f * bow);
                 var p = surf[k] + nrm[k] * lift;
+                if (wat[i] <= 0f)
+                {
+                    // Cap non-pool vertices above the true ground beneath this column so a wide
+                    // sheet on a steep 10x ridge can never float tens of metres above the hillside.
+                    float streamHead = stand[i] > rad[i] ? (stand[i] - rad[i]) : 0f;
+                    float maxR = vertGround[k] + streamHead + 1.15f + arc[i];
+                    float prNow = p.Length();
+                    if (prNow > maxR && prNow > 1e-4f)
+                        p *= maxR / prNow;
+                }
                 if (floorR[k] > 0f)
                 {
                     // Foam rides on the water, clear of its waves.

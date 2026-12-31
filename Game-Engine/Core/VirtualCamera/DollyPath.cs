@@ -84,7 +84,8 @@ namespace Game_Engine.Core.VirtualCamera
                 (-p0 + 3f * p1 - 3f * p2 + p3) * t3);
         }
 
-        private static SN.Vector3 ToSN(Vector3 v) => new((float)v.X, (float)v.Y, (float)v.Z);
+        // Waypoints stay in authored coordinates; follow any floating-origin shift at evaluation.
+        private static SN.Vector3 ToSN(Vector3 v) => Game_Engine.Core.Planet.FloatingOrigin.AbsoluteToWorld(v.X, v.Y, v.Z);
 
         // ── Registry ──
         private static readonly List<DollyPath> _allPaths = new(4);

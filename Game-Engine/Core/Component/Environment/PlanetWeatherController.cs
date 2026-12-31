@@ -48,6 +48,8 @@ public sealed class PlanetWeatherController : Behavior
     [Persist] public float RainLifetimeSeconds { get; set; } = 2.2f;
     [Persist] public float SnowLifetimeSeconds { get; set; } = 8f;
     [Persist] public bool DisableSurfaceHitForWeatherPrecipitation { get; set; } = true;
+    /// <summary>When true, weather fog also enables spherical volumetric fog &amp; sun shafts.</summary>
+    [Persist] public bool DriveVolumetricFog { get; set; } = false;
     [Persist] public bool OverrideEmitterParams { get; set; } = false;
     [Persist] public float MinStateHoldSeconds { get; set; } = 6f;
     [Persist] public float RainStateHoldSeconds { get; set; } = 16f;
@@ -159,6 +161,18 @@ public sealed class PlanetWeatherController : Behavior
             BiomeWeatherRuntime.SnowIntensity = 0f;
             BiomeWeatherRuntime.Wetness = 0f;
             SetPrecipEmittersActive(false, clearParticles: true);
+            return;
+        }
+
+        // Distant planets in a multi-planet solar system must not run weather emitters or overwrite
+        // the active planet's PostProcessVolume / BiomeWeatherRuntime.
+        if (_terrain.Config.CameraIsFarFromPlanet)
+        {
+            if (_effectsApplied)
+            {
+                RestoreBaselines();
+                SetPrecipEmittersActive(false, clearParticles: true);
+            }
             return;
         }
 
@@ -482,9 +496,9 @@ public sealed class PlanetWeatherController : Behavior
         _post.FogDensity = Damp(_post.FogDensity, fogTarget, 0.9f, fogDt);
         _post.FogStart = Damp(_post.FogStart, fogStartTarget, 1.2f, fogDt);
         _post.FogEnd = Damp(_post.FogEnd, fogEndTarget, 0.9f, fogDt);
-        // Weather haze is distance fog only — volumetric sampling of cascade 0
-        // left hard angular shadow blotches when clear flipped to cloudy/fog.
-        _post.VolumetricFogEnabled = false;
+        // Weather haze defaults to distance fog only; users can opt into spherical
+        // volumetric fog & sun shafts via DriveVolumetricFog.
+        _post.VolumetricFogEnabled = DriveVolumetricFog;
         _post.VolumetricFogDensity = Math.Clamp(_post.FogDensity * 0.45f, 0.0004f, 0.01f);
         _post.VolumetricFogMaxDistance = Math.Clamp(360f - Cloudiness * 100f, 120f, 360f);
         _effectsApplied = true;

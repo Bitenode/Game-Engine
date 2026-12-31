@@ -82,24 +82,73 @@ internal sealed class ColumnSampleMemo<T>
 /// <summary>
 /// Hit/miss counters for the column memos, summed over all threads. Diagnostic;
 /// <see cref="PlanetMeshGenerator.TakePhaseSummary"/> reads and resets them.
+/// Each thread counts on its own, because these are raised dozens of times for one terrain height.
 /// </summary>
 public static class ColumnSampleStats
 {
-    public static long BiomeCalls, BiomeEvals;
-    public static long NodeMaskCalls, NodeMaskEvals;
-    public static long WaterCalls, WaterEvals;
-    public static long CarveCalls, CarveEvals;
+    public sealed class Counters
+    {
+        // Keeps two threads' counters off one cache line.
+#pragma warning disable CS0169, CS0649
+        readonly Padding _before;
+        public long BiomeCalls, BiomeEvals;
+        public long NodeMaskCalls, NodeMaskEvals;
+        public long WaterCalls, WaterEvals;
+        public long CarveCalls, CarveEvals;
+        readonly Padding _after;
+#pragma warning restore CS0169, CS0649
+        internal readonly System.Threading.Thread Owner = System.Threading.Thread.CurrentThread;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 128)]
+    struct Padding { }
+
+    [ThreadStatic] static Counters? t_mine;
+    static readonly System.Collections.Generic.List<Counters> s_all = new();
+    static readonly long[] s_retired = new long[8];
+    static readonly long[] s_taken = new long[8];
+
+    /// <summary>The calling thread's counters.</summary>
+    public static Counters Mine => t_mine ?? Register();
+
+    static Counters Register()
+    {
+        var c = new Counters();
+        lock (s_all)
+            s_all.Add(c);
+        return t_mine = c;
+    }
+
+    static void AddTo(Span<long> sum, Counters c)
+    {
+        sum[0] += c.BiomeCalls; sum[1] += c.BiomeEvals;
+        sum[2] += c.NodeMaskCalls; sum[3] += c.NodeMaskEvals;
+        sum[4] += c.WaterCalls; sum[5] += c.WaterEvals;
+        sum[6] += c.CarveCalls; sum[7] += c.CarveEvals;
+    }
 
     public static string Take()
     {
-        long bc = System.Threading.Interlocked.Exchange(ref BiomeCalls, 0);
-        long be = System.Threading.Interlocked.Exchange(ref BiomeEvals, 0);
-        long nc = System.Threading.Interlocked.Exchange(ref NodeMaskCalls, 0);
-        long ne = System.Threading.Interlocked.Exchange(ref NodeMaskEvals, 0);
-        long wc = System.Threading.Interlocked.Exchange(ref WaterCalls, 0);
-        long we = System.Threading.Interlocked.Exchange(ref WaterEvals, 0);
-        long cc = System.Threading.Interlocked.Exchange(ref CarveCalls, 0);
-        long ce = System.Threading.Interlocked.Exchange(ref CarveEvals, 0);
-        return $"biomes={be}/{bc} nodeMask={ne}/{nc} water={we}/{wc} carve={ce}/{cc}";
+        Span<long> n = stackalloc long[8];
+        lock (s_all)
+        {
+            for (int i = s_all.Count - 1; i >= 0; i--)
+            {
+                if (s_all[i].Owner.IsAlive)
+                {
+                    AddTo(n, s_all[i]);
+                    continue;
+                }
+                AddTo(s_retired, s_all[i]);
+                s_all.RemoveAt(i);
+            }
+            for (int i = 0; i < n.Length; i++)
+            {
+                long total = n[i] + s_retired[i];
+                n[i] = total - s_taken[i];
+                s_taken[i] = total;
+            }
+        }
+        return $"biomes={n[1]}/{n[0]} nodeMask={n[3]}/{n[2]} water={n[5]}/{n[4]} carve={n[7]}/{n[6]}";
     }
 }

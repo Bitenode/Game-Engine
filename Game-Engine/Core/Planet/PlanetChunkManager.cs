@@ -31,6 +31,7 @@ public sealed class PlanetChunkManager
     Action<QuadNode>? _clientMeshRequested;
     readonly ConcurrentQueue<MeshJob> _completed = new();
     readonly ConcurrentQueue<EditCommand> _pendingEditCommands = new();
+    static int s_globalActiveJobs;
     int _activeJobs;
     int _disposed;
     const int BaselineConcurrentJobs = 6;
@@ -327,7 +328,7 @@ public sealed class PlanetChunkManager
 
     int _lastUpdateFrame = -1;
 
-    public int ApplyCompletedMeshJobs(int maxApplies = -1)
+    public int ApplyCompletedMeshJobs(int maxApplies = -1, double maxBudgetMs = 0.0)
     {
         if (Volatile.Read(ref _disposed) != 0)
             return 0;
@@ -337,12 +338,19 @@ public sealed class PlanetChunkManager
         maxApplies = Math.Min(maxApplies, 4);
 #endif
 
+        StreamingUploadBudget? budget = maxBudgetMs > 0.0
+            ? new StreamingUploadBudget(maxBudgetMs, maxApplies)
+            : null;
+
         int applied = 0;
-        while (applied < maxApplies && _completed.TryDequeue(out var job))
+        while (applied < maxApplies
+            && (budget == null || budget.CanContinue())
+            && _completed.TryDequeue(out var job))
         {
             if (!TryApplyCompletedJob(job))
                 continue;
             applied++;
+            budget?.RecordItem();
         }
 
         if (applied > 0)
@@ -392,8 +400,10 @@ public sealed class PlanetChunkManager
             Span<int> faceOrder = stackalloc int[6];
             NearestFacesFirst(localCameraPos, faceOrder);
             for (int f = 0; f < 6; f++)
-                Faces[faceOrder[f]].Update(localCameraPos, Config, approachSpeed, ref remainingSplits);
-            ReclaimBudgetForNearPatches(localCameraPos);
+                Faces[faceOrder[f]].Update(localCameraPos, Config, approachSpeed, ref remainingSplits, _reclaimedForRatio);
+            _reclaimedForRatio = float.PositiveInfinity;
+            if (remainingSplits < 3)
+                ReclaimBudgetForNearPatches(localCameraPos);
 
             if (remainingSplits >= 3)
             {
@@ -422,7 +432,19 @@ public sealed class PlanetChunkManager
         ProcessEditCommands();
 
         double applyStart = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-        ApplyCompletedMeshJobs();
+        if (SceneService.PlayMode)
+        {
+            var frameBudget = StreamingUploadBudget.ForPlanetFrame(
+                Config.MaxMeshAppliesPerUpdate,
+                approachSpeed,
+                StreamingUploadBudget.DefaultFrameBudgetMs,
+                isInitialBootstrap: _forceShellRebuildFrames > 0);
+            ApplyCompletedMeshJobs(frameBudget.MaxItems, frameBudget.BudgetMs);
+        }
+        else
+        {
+            ApplyCompletedMeshJobs();
+        }
         double applyEnd = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
         _frameApplyMs += (applyEnd - applyStart) * 1000.0;
         if (_frameLastUpdate > 0)
@@ -522,7 +544,7 @@ public sealed class PlanetChunkManager
             }
             for (int i = 0; i < _refreshScratch.Count; i++)
             {
-                if (scheduled >= scheduleBudget || _activeJobs >= MaxConcurrentJobs)
+                if (scheduled >= scheduleBudget || !CanScheduleMoreJobs())
                     break;
                 var node = _refreshScratch[i];
                 node.NeedsMeshRebuild = false;
@@ -535,7 +557,7 @@ public sealed class PlanetChunkManager
 
         bool TrySchedule(QuadNode node)
         {
-            if (scheduled >= scheduleBudget || _activeJobs >= MaxConcurrentJobs)
+            if (scheduled >= scheduleBudget || !CanScheduleMoreJobs())
                 return false;
             if (node.IsGenerating)
                 return false;
@@ -619,7 +641,7 @@ public sealed class PlanetChunkManager
         // Shells waiting on a refresh (see RequestShellRefresh) take whatever budget the
         // real work above left over, nearest first. Only what is drawn is refreshed; a
         // hidden shell keeps its flag until it is shown again.
-        if (scheduled < scheduleBudget && _activeJobs < MaxConcurrentJobs)
+        if (scheduled < scheduleBudget && CanScheduleMoreJobs())
         {
             var drawn = SceneService.PlayMode ? _playRenderableScratch : leaves;
             _refreshScratch.Clear();
@@ -637,7 +659,7 @@ public sealed class PlanetChunkManager
             }
             for (int i = 0; i < _refreshScratch.Count; i++)
             {
-                if (scheduled >= scheduleBudget || _activeJobs >= MaxConcurrentJobs)
+                if (scheduled >= scheduleBudget || !CanScheduleMoreJobs())
                     break;
                 var node = _refreshScratch[i];
                 node.IsGenerating = true;
@@ -721,7 +743,7 @@ public sealed class PlanetChunkManager
         for (int f = 0; f < 6; f++)
         {
             var root = Faces[f].Root;
-            if (_activeJobs >= MaxConcurrentJobs) break;
+            if (!CanScheduleMoreJobs()) break;
             if ((root.NeedsMeshRebuild || root.GeneratedMesh == null) && !root.IsGenerating)
             {
                 root.NeedsMeshRebuild = false;
@@ -1122,7 +1144,7 @@ public sealed class PlanetChunkManager
                     cur.NeedsMeshRebuild = true;
             }
 
-            if (_activeJobs >= MaxConcurrentJobs || node.IsGenerating)
+            if (!CanScheduleMoreJobs() || node.IsGenerating)
                 continue;
 
             node.NeedsMeshRebuild = false;
@@ -1174,11 +1196,33 @@ public sealed class PlanetChunkManager
 
     int MaxConcurrentJobs => ResolveMaxConcurrentJobs();
 
+    static int GlobalMaxConcurrentJobs
+    {
+        get
+        {
+#if XBOX_UWP
+            return 3;
+#else
+            return SceneService.PlayMode
+                ? Math.Clamp(Environment.ProcessorCount / 2, 2, 4)
+                : Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
+#endif
+        }
+    }
+
+    bool CanScheduleMoreJobs()
+        => Volatile.Read(ref _activeJobs) < MaxConcurrentJobs
+           && Volatile.Read(ref s_globalActiveJobs) < GlobalMaxConcurrentJobs;
+
     int ResolveMaxConcurrentJobs()
     {
 #if XBOX_UWP
-        return 3;
+        return Config.CameraIsFarFromPlanet ? 1 : 3;
 #else
+        // Distant planets in a multi-planet solar system use at most 1 background slot so the
+        // planet under the camera always gets priority and never starves the main thread.
+        if (Config.CameraIsFarFromPlanet)
+            return 1;
         // In Play Mode leave most CPU cores free for the game loop, rendering, and audio so
         // background chunk builds cannot starve the main thread or trigger constant GC pauses.
         if (SceneService.PlayMode)
@@ -1186,7 +1230,7 @@ public sealed class PlanetChunkManager
         if (!Config.EnableAdaptiveScheduling)
             return BaselineConcurrentJobs;
         int scheduleCap = Math.Max(BaselineConcurrentJobs, Config.MaxGenerationSchedulesPerUpdate);
-        return Math.Clamp(scheduleCap / 2, BaselineConcurrentJobs, 12);
+        return Math.Clamp(scheduleCap / 2, 2, 6);
 #endif
     }
 
@@ -1318,6 +1362,13 @@ public sealed class PlanetChunkManager
     // two patches from trading the same leaves back and forth.
     const float ReclaimUrgencyGap = 1.6f;
     const float ReclaimMinRatio = 0.35f;
+    // Camera movement between two updates may raise the asking patch's ratio a little.
+    const float ReclaimClaimSlack = 1.2f;
+
+    // Set for the update after a merge: the freed leaves belong to the patch they were freed for. Patches are
+    // visited nearest first, so the merged one could come up earlier, split again and leave the asking patch
+    // blocked. That repeated every frame, rebuilding four meshes each time.
+    float _reclaimedForRatio = float.PositiveInfinity;
 
     /// <summary>
     /// With the leaf budget spent, a patch near the camera could never refine until something far away left
@@ -1336,7 +1387,10 @@ public sealed class PlanetChunkManager
         float victimRatio = MathF.Max(ReclaimMinRatio, blocked * ReclaimUrgencyGap);
         for (int f = 0; f < 6; f++)
             FindLeastNeededParent(Faces[f].Root, localCameraPos, worldRadius, ref victim, ref victimRatio);
-        victim?.Merge();
+        if (victim == null)
+            return;
+        victim.Merge();
+        _reclaimedForRatio = blocked * ReclaimClaimSlack;
     }
 
     static void FindLeastNeededParent(QuadNode node, SN.Vector3 cam, float worldRadius, ref QuadNode? best, ref float bestRatio)
@@ -1430,6 +1484,7 @@ public sealed class PlanetChunkManager
         }
 
         Interlocked.Increment(ref _activeJobs);
+        Interlocked.Increment(ref s_globalActiveJobs);
         // This job reads the height source as it is now.
         node.RefreshPending = false;
 
@@ -1443,7 +1498,8 @@ public sealed class PlanetChunkManager
         int token = node.GenerationToken;
         ulong editStamp = (ulong)(_editStore?.SphereEditCount ?? 0)
             + (ulong)(_editStore?.BakedCellCount ?? 0) * 1000003UL
-            + (ulong)(_surfaceCubemap?.Version ?? 0) * 10000019UL;
+            + (ulong)(_surfaceCubemap?.Version ?? 0) * 10000019UL
+            + (ulong)Config.RuntimeLandmarkPadVersion * 100000007UL;
         // Below-crust raises VolumetricMaxCellSize and must not reuse orbit-time
         // shell-only cache entries (those punched no mouths / built no cave walls).
         if (Config.CameraBelowCrust)
@@ -1469,12 +1525,17 @@ public sealed class PlanetChunkManager
                 StandGrid = payload.StandGrid,
             });
             Interlocked.Decrement(ref _activeJobs);
+            Interlocked.Decrement(ref s_globalActiveJobs);
             Interlocked.Increment(ref _genCacheHits);
             return;
         }
 
         Task.Run(() =>
         {
+            // Below the frame, above a surface bake (PlanetCubemapBaker).
+            var thread = Thread.CurrentThread;
+            var previousPriority = thread.Priority;
+            thread.Priority = ThreadPriority.BelowNormal;
             try
             {
                 if (Volatile.Read(ref _disposed) != 0)
@@ -1521,7 +1582,9 @@ public sealed class PlanetChunkManager
             }
             finally
             {
+                thread.Priority = previousPriority;
                 Interlocked.Decrement(ref _activeJobs);
+                Interlocked.Decrement(ref s_globalActiveJobs);
             }
         });
     }

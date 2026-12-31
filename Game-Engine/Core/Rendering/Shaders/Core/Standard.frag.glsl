@@ -57,6 +57,9 @@ uniform float uPlanetFillRadius;   // > 0: fill only inside this shell (per pixe
 uniform float uShadowBias;
 uniform vec3  uSunDir;          // direction FROM sun (for slope bias)
 
+uniform int   uHasLightProbeSample;
+uniform vec4  uLightProbeSample; // x = skyVis, yzw = bounce irradiance
+
 // HDR output & rendering debug view
 uniform int   uHdrOutput;       // 0 = apply Reinhard in-shader (LDR target), 1 = linear HDR output
 uniform int   uDebugViewMode;   // 0=Lit, 1=Wireframe, 2=Albedo, 3=Normals, 4=Roughness, 5=Metallic, 6=Depth, 7=SSAO, 8=CsmCascades
@@ -324,6 +327,8 @@ void main()
             envI = 0.45;
         }
         vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, NdotV, envI) * specMask;
+        float probeSkyVis = uHasLightProbeSample != 0 ? clamp(uLightProbeSample.x, 0.0, 1.0) : 1.0;
+        vec3  probeBounce = uHasLightProbeSample != 0 ? uLightProbeSample.yzw : vec3(0.0);
 
         vec3 ambientTerm;
         vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
@@ -335,17 +340,17 @@ void main()
             float sky = clamp(dot(N, radial), 0.0, 1.0);
             float aoLift = mix(0.7, 1.0, clamp(aoFactor, 0.0, 1.0));
             float amb = linearCs ? uAmbient : max(uAmbient, 0.12);
-            vec3 irr = DiffuseIrradianceApprox(radial, amb, irrFloor) * (0.90 + 0.55 * sky);
+            vec3 irr = DiffuseIrradianceApprox(radial, amb, irrFloor) * (0.90 + 0.55 * sky) * probeSkyVis + probeBounce;
             ambientTerm = kD * litAlbedo * irr * aoLift;
-            color = ambientTerm + Lo + envSpec * aoLift;
+            color = ambientTerm + Lo + envSpec * (aoLift * probeSkyVis);
         }
         else
         {
             float ambShadow = mix(0.72, 1.0, shadow);
             float amb = linearCs ? uAmbient : max(uAmbient, 0.18);
-            vec3 irr = AmbientIrradiance(N, amb, irrFloor);
+            vec3 irr = AmbientIrradiance(N, amb, irrFloor) * probeSkyVis + probeBounce;
             ambientTerm = kD * litAlbedo * irr * ambShadow;
-            color = (ambientTerm + envSpec) * aoFactor + Lo;
+            color = (ambientTerm + envSpec * probeSkyVis) * aoFactor + Lo;
         }
     }
 

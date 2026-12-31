@@ -40,11 +40,16 @@ namespace Game_Engine.Core
             return project == null ? null : Path.Combine(project.TempPath, "Recovery");
         }
 
+        internal static Func<(string? Path, string Json, bool Dirty)?>? HeldSceneProvider;
+
         /// <summary>Serialize the open scene into the recovery folder. Main thread; returns the file written or null.</summary>
         public static string? WriteRecovery(string reason)
         {
             var dir = RecoveryDirectory();
             if (dir == null) return null;
+            // During isolated editing the user's scene is the snapshot held aside, not the live roots.
+            if (HeldSceneProvider?.Invoke() is { } held)
+                return WriteFiles(dir, held.Path, held.Json, reason);
             var roots = CollectSceneRoots();
             string json = SceneSerialization.SerializeSceneJson(roots);
             return WriteFiles(dir, SceneService.CurrentScenePath, json, reason);
@@ -58,7 +63,8 @@ namespace Game_Engine.Core
         {
             try
             {
-                if (!SceneService.IsDirty && LastWriteUtc != DateTime.MinValue) return null;
+                bool dirty = HeldSceneProvider?.Invoke() is { } held ? held.Dirty : SceneService.IsDirty;
+                if (!dirty && LastWriteUtc != DateTime.MinValue) return null;
                 var path = WriteRecovery(reason);
                 if (path != null) Log.Warning($"[Recovery] Emergency copy of the open scene written to {path}");
                 return path;

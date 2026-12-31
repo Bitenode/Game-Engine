@@ -187,6 +187,11 @@ public static class BuildAssetCollector
 
         ScanScripts();
 
+        // The block library ships with every build (CopyInputBindings); follow the textures it names.
+        var primitiveLibrary = Building.PrimitiveLibrary.GetLibraryFilePath(rootPath);
+        if (primitiveLibrary != null && File.Exists(primitiveLibrary))
+            pending.Enqueue(primitiveLibrary);
+
         // Data assets and string tables are loaded by path from code (DataAsset.Load, Localization), so ship them all.
         reason = "data asset / localization table (all are shipped)";
         try

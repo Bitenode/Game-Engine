@@ -367,6 +367,24 @@
 						</StackPanel>
 					</Border>
 
+					<Border x:Name="SurfaceBakePill"
+							Classes="status-pill"
+							IsVisible="False"
+							VerticalAlignment="Center">
+						<StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+							<ProgressBar x:Name="SurfaceBakeBar"
+										 Minimum="0"
+										 Maximum="100"
+										 MinWidth="70"
+										 Width="70"
+										 Height="5"
+										 VerticalAlignment="Center"/>
+							<TextBlock x:Name="SurfaceBakeText"
+									   FontSize="12"
+									   FontWeight="Medium"
+									   VerticalAlignment="Center"/>
+						</StackPanel>
+					</Border>
 					<Button x:Name="TopBarBlockBuilderButton"
 							Classes="topbar-action"
 							ToolTip.Tip="Open Block Studio &amp; 3D Structure Builder"

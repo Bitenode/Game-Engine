@@ -108,6 +108,7 @@ public sealed class PlanetVoxelWaterGenerator
                 var w = PlanetWaterSampler.SampleWaterSurface(
                     dir, _config, _biomeMap, undugR,
                     _noise.RiverPrimary, _noise.RiverMeander, ResolveBiomeIndex, climateAtlas);
+                w = PlanetWaterSampler.RestRiverOnDugBed(w, undugR, terrainR, _config);
 
                 bool colWet = w.Mask >= 0.04f && w.Radius > terrainR - 0.15f;
                 float wr = w.Radius;

@@ -201,6 +201,67 @@ public sealed class PlanetScaleTests
         Assert.True(found);
     }
 
+    [Theory]
+    [InlineData(1000f)]
+    [InlineData(10000f)]
+    public void Volcano_KeepsItsSlopeWhenThePlanetGrows(float radius)
+    {
+        var cfg = VolcanoConfig(radius, 0.125f, 0.044f);
+        var (center, rim, foot, lava) = MeasureVolcano(cfg, 0.125f);
+        float scale = radius / 1000f;
+        Assert.InRange(rim - foot, 45f * scale, 110f * scale);
+        // The lake sits in the bowl: above its floor and below the rim.
+        Assert.InRange(lava, center + 5f * scale, rim - 5f * scale);
+        if (cfg.ScalesVolcanoes())
+            Assert.True(rim < DensityGenerator.MaxAmplitude(cfg), $"rim {rim:F0} m is clipped");
+    }
+
+    [Fact]
+    public void VolcanoWithARadiusInMeters_IsTheSameSizeOnEveryPlanet()
+    {
+        var recipe = VolcanoConfig(10000f, 125f, 44f).Volcanoes[0];
+        Assert.Equal(75f, PlanetConfig.VolcanoHeightMeters(recipe, 10000f));
+        Assert.False(VolcanoConfig(10000f, 125f, 44f).ScalesVolcanoes());
+        Assert.False(VolcanoConfig(1000f, 0.125f, 0.044f).ScalesVolcanoes());
+        Assert.True(VolcanoConfig(10000f, 0.125f, 0.044f).ScalesVolcanoes());
+    }
+
+    /// <summary>Heights at the highest volcano rim found, its bowl floor, its foot, and its lava lake.</summary>
+    static (float Center, float Rim, float Foot, float Lava) MeasureVolcano(PlanetConfig cfg, float angRadius)
+    {
+        const int samples = 20000;
+        for (int i = 0; i < samples; i++)
+        {
+            float z = 1f - 2f * (i + 0.5f) / samples;
+            float r = MathF.Sqrt(MathF.Max(0f, 1f - z * z));
+            float theta = i * 2.3999632f;
+            var dir = new Vector3(r * MathF.Cos(theta), z, r * MathF.Sin(theta));
+            // The lava mask is 1 at the very centre.
+            if (!PlanetSurfaceUtility.TryGetLavaLake(cfg, dir, 0f, out float lavaR, out float mask) || mask < 0.75f)
+                continue;
+            float center = PlanetSurfaceUtility.ApplyGraphGeology(cfg, dir, 12f);
+            var side = Vector3.Normalize(Vector3.Cross(dir, MathF.Abs(dir.Y) < 0.9f ? Vector3.UnitY : Vector3.UnitX));
+            float rim = float.MinValue, foot = 0f;
+            for (int k = 0; k <= 60; k++)
+            {
+                float a = angRadius * 1.02f * k / 60f;
+                float h = PlanetSurfaceUtility.ApplyGraphGeology(cfg, dir * MathF.Cos(a) + side * MathF.Sin(a), 12f);
+                rim = MathF.Max(rim, h);
+                foot = h;
+            }
+            return (center, rim, foot, lavaR - cfg.Radius);
+        }
+        throw new Xunit.Sdk.XunitException("no volcano found");
+    }
+
+    static PlanetConfig VolcanoConfig(float radius, float volcanoRadius, float caldera) => new()
+    {
+        Radius = radius,
+        Seed = 42,
+        GeologyNoise = new SimplexNoise(42 + 11000),
+        Volcanoes = [new VolcanoRecipe { Radius = volcanoRadius, Height = 75f, CalderaRadius = caldera, Density = 0.3f, Seed = 19 }]
+    };
+
     static PlanetConfig MountainConfig(float radius) => new()
     {
         Radius = radius,

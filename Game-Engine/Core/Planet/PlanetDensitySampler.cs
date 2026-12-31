@@ -110,6 +110,11 @@ public sealed class PlanetDensitySampler
         _crustCaves?.SetSurfaceCubemap(surface);
     }
 
+    PlanetBakeProgress? _runningBake;
+
+    /// <summary>The bake under way for this planet; texels it has finished are read instead of worked out again.</summary>
+    public void SetRunningBake(PlanetBakeProgress? bake) => _runningBake = bake;
+
     public PlanetSurfaceCubemap? SurfaceCubemap => _surfaceCubemap;
     public CrustCaveSampler? CrustCaves
     {
@@ -180,7 +185,8 @@ public sealed class PlanetDensitySampler
         if (keys[slot] == key)
             return vals[slot];
 
-        float height = SampleLiveGraphHeight(PlanetSurfaceCubemap.TexelDirection(BakeResolution, face, x, y));
+        if (_runningBake?.TryGetHeight(BakeResolution, face, x, y, out float height) != true)
+            height = SampleLiveGraphHeight(PlanetSurfaceCubemap.TexelDirection(BakeResolution, face, x, y));
         keys[slot] = key;
         vals[slot] = height;
         return height;
@@ -215,10 +221,33 @@ public sealed class PlanetDensitySampler
         return cube != null ? cube.SampleAuthoredHeight(sphereDir, live) : live;
     }
 
+    static float DampenMicroReliefInChannel(float micro, float authoredHeight, float carvedHeight)
+    {
+        float channelCarve = authoredHeight - carvedHeight;
+        if (channelCarve <= 0.02f)
+            return micro;
+        // Fade micro-relief / alpine rock roughness to 0 inside carved water/lava channels
+        // so terrain bumps do not poke jagged spikes through stream beds and water ribbons.
+        float t = Math.Clamp((channelCarve - 0.02f) / 0.63f, 0f, 1f);
+        return micro * (1f - t * t * (3f - 2f * t));
+    }
+
     float SampleCarvedHeight(SN.Vector3 sphereDir, float vertexSpacing = 0f)
     {
-        float carved = CarveHeight(sphereDir, SampleAuthoredHeight(sphereDir));
-        return carved + PlanetSurfaceUtility.SampleMicroRelief(_config, sphereDir, vertexSpacing, carved);
+        float authored = SampleAuthoredHeight(sphereDir);
+        float carved = CarveHeight(sphereDir, authored);
+        float micro = DampenMicroReliefInChannel(
+            PlanetSurfaceUtility.SampleMicroRelief(_config, sphereDir, vertexSpacing, carved),
+            authored, carved);
+        float h = carved + micro;
+        if (_config.RuntimeLandmarkPads.Length > 0)
+        {
+            // Flatten the undug terrain to the building pad while keeping any player digs on top.
+            float digDelta = _surfaceCubemap != null ? _surfaceCubemap.SampleHeightDelta(sphereDir) : 0f;
+            float flatBase = PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(_config, sphereDir, h - digDelta);
+            h = flatBase + digDelta;
+        }
+        return h;
     }
 
     /// <summary>
@@ -233,11 +262,12 @@ public sealed class PlanetDensitySampler
         var atlas = _climateAtlas;
         long tag = unchecked((long)_config.RecipeHash
                              ^ ((long)_biomeMap.CacheVersion << 40)
+                             ^ ((long)_config.RuntimeLandmarkPadVersion << 50)
                              ^ (atlas != null ? (long)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(atlas) << 8 : 0L));
-        System.Threading.Interlocked.Increment(ref ColumnSampleStats.CarveCalls);
+        ColumnSampleStats.Mine.CarveCalls++;
         if (memo.TryGet(this, tag, sphereDir, height, out float carved))
             return carved;
-        System.Threading.Interlocked.Increment(ref ColumnSampleStats.CarveEvals);
+        ColumnSampleStats.Mine.CarveEvals++;
 
         carved = PlanetWaterSampler.ApplyWaterCarving(
             height,
@@ -456,17 +486,42 @@ public sealed class PlanetDensitySampler
     }
 
     /// <summary>
-    /// Crust radius before river carve. Slope tests use this so a channel check cannot
-    /// carve the same column again.
+    /// Crust radius before river carve, without dig deltas and without micro-relief.
+    /// Used alongside <see cref="SampleUndugSurfaceRadius"/> to measure how deep a
+    /// stream channel was actually carved before any player digging.
     /// </summary>
-    public float SampleUncarvedSurfaceRadius(SN.Vector3 sphereDir, float vertexSpacing = 0f)
+    public float SampleUndugUncarvedSurfaceRadius(SN.Vector3 sphereDir)
     {
         float lenSq = sphereDir.LengthSquared();
         if (lenSq < 1e-12f)
             return _config.Radius;
         var dir = sphereDir / MathF.Sqrt(lenSq);
+        var cube = _surfaceCubemap;
+        float height = cube != null && cube.HasBaseHeights
+            ? cube.SampleAuthoredBaseHeight(dir, 0f)
+            : SampleGraphAsBaked(dir);
+        height = PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(_config, dir, height);
+        return MathF.Max(_config.Radius * 0.5f, _config.Radius + height);
+    }
+
+    /// <summary>
+    /// Crust radius before river carve and without micro-relief. Slope tests
+    /// (<see cref="PlanetWaterSampler.ChannelFollowsDownhill"/>) use this so water
+    /// placement makes the exact same downhill decision as <see cref="CarveHeight"/>.
+    /// </summary>
+    public float SampleUncarvedSurfaceRadius(SN.Vector3 sphereDir, float vertexSpacing = 0f)
+    {
+        _ = vertexSpacing;
+        float lenSq = sphereDir.LengthSquared();
+        if (lenSq < 1e-12f)
+            return _config.Radius;
+        var dir = sphereDir / MathF.Sqrt(lenSq);
         float height = SampleAuthoredHeight(dir);
-        height += PlanetSurfaceUtility.SampleMicroRelief(_config, dir, vertexSpacing, height);
+        if (_config.RuntimeLandmarkPads.Length > 0)
+        {
+            float digDelta = _surfaceCubemap != null ? _surfaceCubemap.SampleHeightDelta(dir) : 0f;
+            height = PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(_config, dir, height - digDelta) + digDelta;
+        }
         return MathF.Max(_config.Radius * 0.5f, _config.Radius + height);
     }
 
@@ -495,12 +550,15 @@ public sealed class PlanetDensitySampler
             return _config.Radius;
         var dir = sphereDir / MathF.Sqrt(lenSq);
         var cube = _surfaceCubemap;
-        float height = cube != null && cube.HasBaseHeights
+        float authored = cube != null && cube.HasBaseHeights
             ? cube.SampleAuthoredBaseHeight(dir, 0f)
             : SampleGraphAsBaked(dir);
 
-        height = CarveHeight(dir, height);
-        height += PlanetSurfaceUtility.SampleMicroRelief(_config, dir, vertexSpacing, height);
+        float height = CarveHeight(dir, authored);
+        height += DampenMicroReliefInChannel(
+            PlanetSurfaceUtility.SampleMicroRelief(_config, dir, vertexSpacing, height),
+            authored, height);
+        height = PlanetSurfaceUtility.ApplyRuntimeLandmarkPads(_config, dir, height);
         return MathF.Max(_config.Radius * 0.5f, _config.Radius + height);
     }
 

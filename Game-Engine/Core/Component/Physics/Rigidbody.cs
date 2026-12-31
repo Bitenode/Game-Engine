@@ -304,6 +304,30 @@ namespace Game_Engine.Core.Component
 
         // ── Interpolation ──
 
+        internal void ShiftCachedWorld(SN.Vector3 delta)
+        {
+            _prevPos += delta;
+            _currPos += delta;
+            _sleepPos += delta;
+            if (_showingInterpolated) _shownPos = Transform.WorldPosition;
+            else _shownPos += delta;
+        }
+
+        /// <summary>Drop interpolation and accumulated forces after the body was teleported.</summary>
+        internal void ResetAfterTeleport(SN.Vector3 up)
+        {
+            _hasPose = false;
+            _showingInterpolated = false;
+            _prevPos = _currPos = _shownPos = _sleepPos = Transform.WorldPosition;
+            _forceAccum = _impulseAccum = _torqueAccum = SN.Vector3.Zero;
+            AngularVelocity = SN.Vector3.Zero;
+            IsSleeping = false;
+            _sleepTimer = 0f;
+            IsGrounded = false;
+            LocalUp = up;
+            GroundNormal = up;
+        }
+
         /// <summary>Put interpolated bodies back on their simulated pose before fixed steps run (keeps script teleports).</summary>
         internal static void RestoreSimulatedPoses()
         {
@@ -1335,18 +1359,27 @@ namespace Game_Engine.Core.Component
             center = SN.Vector3.Zero;
             surfaceRadius = 0f;
             PlanetTerrain? best = null;
-            float bestDist2 = float.MaxValue;
+            float bestScore = float.MaxValue;
+            int count = PlanetTerrain.ActivePlanets.Count;
 
-            for (int i = 0; i < PlanetTerrain.ActivePlanets.Count; i++)
+            for (int i = 0; i < count; i++)
             {
                 var pt = PlanetTerrain.ActivePlanets[i];
                 if (pt?.Config == null || pt.gameObject == null) continue;
 
                 var pc = pt.GetWorldCenter();
                 float d2 = (worldPos - pc).LengthSquared();
-                if (d2 < bestDist2)
+                // Compare distance in planet radii, so a body standing on a large planet is not
+                // handed to a small moon whose center happens to be closer.
+                float score = d2;
+                if (count > 1)
                 {
-                    bestDist2 = d2;
+                    float r = MathF.Max(1f, pt.Config.Radius * pt.GetWorldRadiusScale());
+                    score = d2 / (r * r);
+                }
+                if (score < bestScore)
+                {
+                    bestScore = score;
                     best = pt;
                     center = pc;
 

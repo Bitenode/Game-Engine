@@ -67,6 +67,12 @@ uniform int       uHasSSAO;
 uniform float     uSSAOIntensity;
 uniform int       uSpecOcclusionMode; // 0 = probe specular * AO (legacy), 1 = GTAO specular occlusion (Lagarde)
 
+// Optional interior/cave 3D light probe volume (0 extra samplers — GLES 3.0 / ANGLE 16-unit safe)
+uniform int       uHasLightProbe;
+uniform mat4      uLightProbeWorldToUvw;
+uniform vec4      uLightProbeParams;    // x = strength, y = minFloor, z = edgeBlendNorm, w = bounceScale
+uniform vec4      uLightProbeCells[8];  // 2x2x2 trilinear corner probes (rgb = bounce, a = skyVis)
+
 // HDR output & rendering debug view
 uniform int       uHdrOutput;     // 0 = apply Reinhard in-shader (LDR target), 1 = linear HDR output
 uniform int       uDebugViewMode; // 0=Lit, 1=Wireframe, 2=Albedo, 3=Normals, 4=Roughness, 5=Metallic, 6=Depth, 7=SSAO, 8=CsmCascades
@@ -273,6 +279,32 @@ void main()
     }
     vec3 envSpec = EvaluateSpecularIBL(prefiltered, F0, roughness, NdotV, envI) * specMask;
 
+    // Interior / cave 3D light probe attenuation (per-pixel trilinear sampling, 0 texture units).
+    float probeSkyVis = 1.0;
+    vec3  probeBounce = vec3(0.0);
+    if (uHasLightProbe != 0)
+    {
+        vec3 uvw = (uLightProbeWorldToUvw * vec4(worldPos, 1.0)).xyz;
+        if (uvw.x >= 0.0 && uvw.x <= 1.0 && uvw.y >= 0.0 && uvw.y <= 1.0 && uvw.z >= 0.0 && uvw.z <= 1.0)
+        {
+            float blend = max(uLightProbeParams.z, 0.01);
+            vec3 edgeD = min(uvw, vec3(1.0) - uvw);
+            vec3 edgeW = smoothstep(vec3(0.0), vec3(blend), edgeD);
+            float w = edgeW.x * edgeW.y * edgeW.z;
+            if (w > 0.0001)
+            {
+                vec4 c00 = mix(uLightProbeCells[0], uLightProbeCells[1], uvw.x);
+                vec4 c10 = mix(uLightProbeCells[2], uLightProbeCells[3], uvw.x);
+                vec4 c01 = mix(uLightProbeCells[4], uLightProbeCells[5], uvw.x);
+                vec4 c11 = mix(uLightProbeCells[6], uLightProbeCells[7], uvw.x);
+                vec4 pSample = mix(mix(c00, c10, uvw.y), mix(c01, c11, uvw.y), uvw.z);
+                float rawSky = max(pSample.a, uLightProbeParams.y);
+                probeSkyVis = mix(1.0, rawSky, w * uLightProbeParams.x);
+                probeBounce = pSample.rgb * (w * uLightProbeParams.w);
+            }
+        }
+    }
+
     vec3 ambient;
     vec3 kD = (vec3(1.0) - Fenv) * (1.0 - metallic);
     float irrFloor = linearCs ? 0.0 : 0.05;
@@ -288,8 +320,8 @@ void main()
         // Forward planet terrain used this floor; deferred Linear night otherwise leaves meshes unreadably black.
         if (linearCs) amb = max(uAmbient, 0.12);
 #endif
-        vec3 irr = DiffuseIrradianceApprox(radial, amb, irrFloor) * (0.90 + 0.55 * sky);
-        ambient = kD * albedo * irr * aoLift + envSpec * aoLift;
+        vec3 irr = DiffuseIrradianceApprox(radial, amb, irrFloor) * (0.90 + 0.55 * sky) * probeSkyVis + probeBounce;
+        ambient = kD * albedo * irr * aoLift + envSpec * (aoLift * probeSkyVis);
     }
     else
     {
@@ -300,15 +332,15 @@ void main()
 #if defined(TARGET_XBOX)
         if (linearCs) amb = max(uAmbient, 0.18);
 #endif
-        vec3 irr = AmbientIrradiance(N, amb, irrFloor);
+        vec3 irr = AmbientIrradiance(N, amb, irrFloor) * probeSkyVis + probeBounce;
         if (uSpecOcclusionMode == 1)
         {
             // Lagarde & de Rousiers 2014: specular visibility from AO, view angle and roughness.
             float specAo = clamp(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-            ambient = kD * albedo * irr * ambShadow * ao + envSpec * specAo;
+            ambient = kD * albedo * irr * ambShadow * ao + envSpec * (specAo * probeSkyVis);
         }
         else
-            ambient = (kD * albedo * irr * ambShadow + envSpec) * ao;
+            ambient = (kD * albedo * irr * ambShadow + envSpec * probeSkyVis) * ao;
     }
 
     vec3 color = ambient + Lo + emissive;

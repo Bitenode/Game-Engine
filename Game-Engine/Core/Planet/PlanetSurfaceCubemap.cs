@@ -72,6 +72,24 @@ public sealed class PlanetSurfaceCubemap
         Splat1 = AllocSplat(Resolution);
     }
 
+    PlanetSurfaceCubemap(PlanetSurfaceCubemap baked)
+    {
+        Resolution = baked.Resolution;
+        RecipeHash = baked.RecipeHash;
+        Height = baked.Height;
+        Splat0 = baked.Splat0;
+        Splat1 = baked.Splat1;
+        HeightDelta = AllocFaces(Resolution);
+        HasBaseHeights = baked.HasBaseHeights;
+        BumpVersion();
+    }
+
+    /// <summary>
+    /// A second map over the same baked arrays with digs of its own. Heights and splat are never
+    /// written after the bake and take about 900 MB at 2048, so a reloaded scene uses the ones in memory.
+    /// </summary>
+    public PlanetSurfaceCubemap ShareBaked() => new(this);
+
     static float[][] AllocFaces(int res)
     {
         var faces = new float[6][];
@@ -100,11 +118,21 @@ public sealed class PlanetSurfaceCubemap
         w.Write(Resolution);
         w.Write(RecipeHash);
         for (int f = 0; f < 6; f++)
-        {
-            PlanetBakeCacheIO.WriteFloats(w, Height[f]);
-            PlanetBakeCacheIO.WriteUnitBytes(w, Splat0[f]);
-            PlanetBakeCacheIO.WriteUnitBytes(w, Splat1[f]);
-        }
+            WriteFaceTo(w, f);
+    }
+
+    public void WriteFaceTo(System.IO.BinaryWriter w, int face)
+    {
+        PlanetBakeCacheIO.WriteFloats(w, Height[face]);
+        PlanetBakeCacheIO.WriteUnitBytes(w, Splat0[face]);
+        PlanetBakeCacheIO.WriteUnitBytes(w, Splat1[face]);
+    }
+
+    public void ReadFaceFrom(System.IO.BinaryReader r, int face)
+    {
+        PlanetBakeCacheIO.ReadFloats(r, Height[face]);
+        PlanetBakeCacheIO.ReadUnitBytes(r, Splat0[face]);
+        PlanetBakeCacheIO.ReadUnitBytes(r, Splat1[face]);
     }
 
     /// <summary>Inverse of <see cref="WriteBakedTo"/>; the result reports <see cref="HasBaseHeights"/>.</summary>
@@ -116,11 +144,7 @@ public sealed class PlanetSurfaceCubemap
         ulong hash = r.ReadUInt64();
         var cube = new PlanetSurfaceCubemap(res, hash);
         for (int f = 0; f < 6; f++)
-        {
-            PlanetBakeCacheIO.ReadFloats(r, cube.Height[f]);
-            PlanetBakeCacheIO.ReadUnitBytes(r, cube.Splat0[f]);
-            PlanetBakeCacheIO.ReadUnitBytes(r, cube.Splat1[f]);
-        }
+            cube.ReadFaceFrom(r, f);
         cube.MarkBaseHeightsReady();
         cube.BumpVersion();
         return cube;

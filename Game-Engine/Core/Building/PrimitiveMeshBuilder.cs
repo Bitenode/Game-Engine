@@ -10,6 +10,21 @@ using SN = System.Numerics;
 namespace Game_Engine.Core.Building;
 
 /// <summary>
+/// Lightweight metadata tag attached to instantiated primitives and structures so
+/// live library edits can sync meshes/materials in-place and runtime builds can identify blocks.
+/// </summary>
+[ComponentCategory("Building")]
+public sealed class PrimitiveInstanceTag : Behavior
+{
+    [Persist] public string PrimitiveId { get; set; } = "";
+    [Persist] public string StructureBlueprintPath { get; set; } = "";
+    [Persist] public string PlacementId { get; set; } = "";
+    /// <summary>Embedded blueprint used to rebuild merged structures that have no <c>.structure.json</c> on disk.</summary>
+    [Persist, HideInInspector] public string StructureBlueprintJson { get; set; } = "";
+    [HideInInspector] public int LibraryRevision { get; set; }
+}
+
+/// <summary>
 /// Procedural 3D mesh, material, collider, and <see cref="Prefab"/> builder for
 /// <see cref="PrimitiveDefinition"/> blocks and <see cref="StructureBlueprint"/> buildings.
 /// Groups faces by identical <see cref="FacePaint"/> so multi-textured blocks and merged
@@ -26,7 +41,7 @@ public static class PrimitiveMeshBuilder
         public readonly List<int> Indices = new();
 
         public void AddQuad(SN.Vector3 a, SN.Vector3 b, SN.Vector3 c, SN.Vector3 d,
-            SN.Vector3 normal, float tileU, float tileV, in SN.Matrix4x4 xform)
+            SN.Vector3 normal, FacePaint paint, in SN.Matrix4x4 xform)
         {
             var wa = SN.Vector3.Transform(a, xform);
             var wb = SN.Vector3.Transform(b, xform);
@@ -37,17 +52,17 @@ public static class PrimitiveMeshBuilder
             int i = Positions.Count;
             Positions.Add(wa); Positions.Add(wb); Positions.Add(wc); Positions.Add(wd);
             Normals.Add(wn); Normals.Add(wn); Normals.Add(wn); Normals.Add(wn);
-            UVs.Add(new SN.Vector2(0, tileV));
-            UVs.Add(new SN.Vector2(tileU, tileV));
-            UVs.Add(new SN.Vector2(tileU, 0));
-            UVs.Add(new SN.Vector2(0, 0));
+            UVs.Add(TransformFaceUv(0f, 1f, paint));
+            UVs.Add(TransformFaceUv(1f, 1f, paint));
+            UVs.Add(TransformFaceUv(1f, 0f, paint));
+            UVs.Add(TransformFaceUv(0f, 0f, paint));
             Indices.Add(i); Indices.Add(i + 1); Indices.Add(i + 2);
             Indices.Add(i); Indices.Add(i + 2); Indices.Add(i + 3);
         }
 
         public void AddTri(SN.Vector3 a, SN.Vector3 b, SN.Vector3 c,
             SN.Vector2 ua, SN.Vector2 ub, SN.Vector2 uc,
-            SN.Vector3 normal, in SN.Matrix4x4 xform)
+            SN.Vector3 normal, FacePaint paint, in SN.Matrix4x4 xform)
         {
             var wa = SN.Vector3.Transform(a, xform);
             var wb = SN.Vector3.Transform(b, xform);
@@ -57,7 +72,9 @@ public static class PrimitiveMeshBuilder
             int i = Positions.Count;
             Positions.Add(wa); Positions.Add(wb); Positions.Add(wc);
             Normals.Add(wn); Normals.Add(wn); Normals.Add(wn);
-            UVs.Add(ua); UVs.Add(ub); UVs.Add(uc);
+            UVs.Add(TransformFaceUv(ua.X, ua.Y, paint));
+            UVs.Add(TransformFaceUv(ub.X, ub.Y, paint));
+            UVs.Add(TransformFaceUv(uc.X, uc.Y, paint));
             Indices.Add(i); Indices.Add(i + 1); Indices.Add(i + 2);
         }
 
@@ -71,6 +88,26 @@ public static class PrimitiveMeshBuilder
                 Kind = MeshKind.Generic
             };
         }
+    }
+
+    /// <summary>Transform normalized [0..1] face UV by rotation around (0.5, 0.5), then tiling and offset.</summary>
+    public static SN.Vector2 TransformFaceUv(float u, float v, FacePaint paint)
+    {
+        float du = u - 0.5f;
+        float dv = v - 0.5f;
+        if (MathF.Abs(paint.UvRotationDeg) > 1e-4f)
+        {
+            float rad = paint.UvRotationDeg * (MathF.PI / 180f);
+            float cos = MathF.Cos(rad);
+            float sin = MathF.Sin(rad);
+            float ru = du * cos - dv * sin;
+            float rv = du * sin + dv * cos;
+            du = ru;
+            dv = rv;
+        }
+        float tu = (du + 0.5f) * paint.TileU + paint.OffsetU;
+        float tv = (dv + 0.5f) * paint.TileV + paint.OffsetV;
+        return new SN.Vector2(tu, tv);
     }
 
     /// <summary>Build a ready-to-use <see cref="GameObject"/> for one painted primitive with automatic colliders.</summary>
@@ -87,6 +124,7 @@ public static class PrimitiveMeshBuilder
 
         AttachSubMeshes(go, buckets, projectRootOverride);
         AttachCollider(go, def, gridScale: 1f);
+        go.AddBehavior(new PrimitiveInstanceTag { PrimitiveId = def.Id });
         return go;
     }
 
@@ -99,15 +137,34 @@ public static class PrimitiveMeshBuilder
         StructureBlueprint bp,
         PrimitiveLibrary library,
         bool? mergeOverride = null,
-        string? projectRootOverride = null)
+        string? projectRootOverride = null,
+        string? structureBlueprintPath = null)
     {
         bool merge = mergeOverride ?? bp.MergeByMaterial;
         float gs = MathF.Max(0.1f, bp.GridSize);
         string rootName = string.IsNullOrWhiteSpace(bp.Name) ? "Structure" : bp.Name.Trim();
         var root = new GameObject(rootName);
+        var tag = new PrimitiveInstanceTag
+        {
+            StructureBlueprintPath = structureBlueprintPath?.Trim() ?? "",
+            LibraryRevision = library.Revision
+        };
+        if (merge && bp.Blocks.Count > 0)
+        {
+            var snapshot = bp.Clone();
+            snapshot.MergeByMaterial = true;
+            tag.StructureBlueprintJson = System.Text.Json.JsonSerializer.Serialize(snapshot);
+        }
+        root.AddBehavior(tag);
 
+        PopulateStructure(root, bp, library, merge, gs, projectRootOverride);
+        return root;
+    }
+
+    static void PopulateStructure(GameObject root, StructureBlueprint bp, PrimitiveLibrary library, bool merge, float gs, string? projectRootOverride)
+    {
         if (bp.Blocks.Count == 0)
-            return root;
+            return;
 
         // Center horizontally around X/Z centroid and keep base sitting cleanly on Y = 0!
         int minX = bp.Blocks.Min(b => b.X);
@@ -134,7 +191,7 @@ public static class PrimitiveMeshBuilder
                 child.Transform.Scale = new Vector3(gs, gs, gs);
                 root.AddChild(child);
             }
-            return root;
+            return;
         }
 
         // Merged mode: separate solid geometry from pass-through ("Door") geometry so colliders stay exact.
@@ -188,8 +245,6 @@ public static class PrimitiveMeshBuilder
             });
             root.AddChild(trigGo);
         }
-
-        return root;
     }
 
     /// <summary>Export a built <see cref="StructureBlueprint"/> as a reusable <c>.prefab</c> file on disk.</summary>
@@ -215,6 +270,21 @@ public static class PrimitiveMeshBuilder
     }
 
     static (Prefab Prefab, string RelPath, string AbsPath) SaveGameObjectAsPrefab(
+        GameObject go, string? customRelPath, string? projectRootOverride)
+    {
+        try
+        {
+            return WritePrefab(go, customRelPath, projectRootOverride);
+        }
+        finally
+        {
+            // Tear down temporary detached build GO so its colliders never remain in static Collider registries.
+            if (go.Parent == null && !SceneService.Root.Contains(go))
+                SceneService.DestroyDetached(go);
+        }
+    }
+
+    static (Prefab Prefab, string RelPath, string AbsPath) WritePrefab(
         GameObject go, string? customRelPath, string? projectRootOverride)
     {
         string root = projectRootOverride ?? ProjectService.Current?.RootPath ?? Directory.GetCurrentDirectory();
@@ -245,9 +315,6 @@ public static class PrimitiveMeshBuilder
         // Write directly to absPath so tests with custom projectRootOverride work even when ProjectService.Current is null.
         var prefab = Prefab.CreateFrom(go, projectRootOverride != null ? absPath : relPath);
         prefab.Save();
-        // Tear down temporary detached build GO so its colliders never remain in static Collider registries.
-        if (go.Parent == null && !SceneService.Root.Contains(go))
-            SceneService.DestroyDetached(go);
         return (prefab, relPath, absPath);
     }
 
@@ -287,11 +354,225 @@ public static class PrimitiveMeshBuilder
         }
     }
 
+    /// <summary>
+    /// Computes a clean socket-to-socket snap transform between a block being placed and an existing block,
+    /// supporting arbitrary 3D / planet-aligned orientations.
+    /// </summary>
+    public static bool TryComputeSocketSnap(
+        PrimitiveDefinition placingDef,
+        int yawQuarterTurns,
+        SN.Vector3 targetPos,
+        SN.Quaternion targetRot,
+        PrimitiveDefinition existingDef,
+        SN.Vector3 existingPos,
+        SN.Quaternion existingRot,
+        float maxSnapDistance,
+        out SN.Vector3 snappedPos,
+        out SN.Quaternion snappedRot)
+        => TryComputeSocketSnap(placingDef, yawQuarterTurns, targetPos, targetRot, existingDef, existingPos, existingRot,
+            maxSnapDistance, null, out snappedPos, out snappedRot);
+
+    /// <param name="accept">Optional filter on candidate positions (e.g. reject occupied cells).</param>
+    internal static bool TryComputeSocketSnap(
+        PrimitiveDefinition placingDef,
+        int yawQuarterTurns,
+        SN.Vector3 targetPos,
+        SN.Quaternion targetRot,
+        PrimitiveDefinition existingDef,
+        SN.Vector3 existingPos,
+        SN.Quaternion existingRot,
+        float maxSnapDistance,
+        Func<SN.Vector3, SN.Quaternion, bool>? accept,
+        out SN.Vector3 snappedPos,
+        out SN.Quaternion snappedRot)
+    {
+        snappedPos = targetPos;
+        snappedRot = targetRot;
+        if (placingDef == null || existingDef == null || maxSnapDistance <= 0f)
+            return false;
+
+        var existingSockets = existingDef.GetEffectiveSockets();
+        var placingSockets = placingDef.GetEffectiveSockets();
+        if (existingSockets.Count == 0 || placingSockets.Count == 0)
+            return false;
+
+        var eRot = existingRot.LengthSquared() > 1e-12f ? SN.Quaternion.Normalize(existingRot) : SN.Quaternion.Identity;
+        float yawRad = (yawQuarterTurns & 3) * (MathF.PI * 0.5f);
+        var localYaw = SN.Quaternion.CreateFromAxisAngle(SN.Vector3.UnitY, yawRad);
+        // Apply local yaw first, then align to existing block's world/planet frame.
+        var candRot = SN.Quaternion.Normalize(SN.Quaternion.Concatenate(localYaw, eRot));
+
+        bool found = false;
+        float bestDistSq = maxSnapDistance * maxSnapDistance;
+        SN.Vector3 bestPos = targetPos;
+
+        var pOffsets = new SN.Vector3[placingSockets.Count];
+        var pNorms = new SN.Vector3[placingSockets.Count];
+        for (int pi = 0; pi < placingSockets.Count; pi++)
+        {
+            var ps = placingSockets[pi];
+            if (ps == null) continue;
+            pOffsets[pi] = SN.Vector3.Transform(ps.LocalPosition, candRot);
+            pNorms[pi] = PlanetSurfaceFrame.NormalizeOr(SN.Vector3.Transform(ps.LocalNormal, candRot), SN.Vector3.Zero);
+        }
+
+        for (int ei = 0; ei < existingSockets.Count; ei++)
+        {
+            var es = existingSockets[ei];
+            if (es == null) continue;
+            var esWorldPos = existingPos + SN.Vector3.Transform(es.LocalPosition, eRot);
+            var esNormRaw = SN.Vector3.Transform(es.LocalNormal, eRot);
+            if (esNormRaw.LengthSquared() <= 1e-8f) continue;
+            var esWorldNorm = SN.Vector3.Normalize(esNormRaw);
+
+            for (int pi = 0; pi < placingSockets.Count; pi++)
+            {
+                var ps = placingSockets[pi];
+                if (ps == null || !PrimitiveSocket.AreKindsCompatible(es.Kind, ps.Kind))
+                    continue;
+
+                // Mating sockets must face directly opposite each other.
+                if (SN.Vector3.Dot(esWorldNorm, pNorms[pi]) > -0.85f)
+                    continue;
+
+                var candPos = esWorldPos - pOffsets[pi];
+                float distSq = SN.Vector3.DistanceSquared(targetPos, candPos);
+                if (distSq <= bestDistSq && (accept == null || accept(candPos, candRot)))
+                {
+                    bestDistSq = distSq;
+                    bestPos = candPos;
+                    found = true;
+                }
+            }
+        }
+
+        if (!found)
+            return false;
+
+        snappedPos = bestPos;
+        snappedRot = candRot;
+        return true;
+    }
+
+    /// <summary>
+    /// Rebuilds meshes, materials, and colliders in-place for every active scene <see cref="GameObject"/>
+    /// tagged with a <see cref="PrimitiveInstanceTag"/> whose <see cref="PrimitiveInstanceTag.PrimitiveId"/>
+    /// exists in <paramref name="library"/>. Returns the number of updated objects.
+    /// </summary>
+    public static int SyncLibraryToScene(PrimitiveLibrary library, string? projectRootOverride = null)
+    {
+        if (library == null) return 0;
+        int updated = 0;
+        var roots = SceneService.Root.ToArray();
+        for (int i = 0; i < roots.Length; i++)
+            SyncSubtreeRecursive(roots[i], library, projectRootOverride, ref updated);
+
+        if (updated > 0)
+            SceneService.NotifyChanged();
+        return updated;
+    }
+
+    static void SyncSubtreeRecursive(GameObject go, PrimitiveLibrary library, string? projectRootOverride, ref int updated)
+    {
+        var tag = go.GetComponent<PrimitiveInstanceTag>();
+        if (tag != null && !string.IsNullOrWhiteSpace(tag.PrimitiveId))
+        {
+            var def = library.FindById(tag.PrimitiveId);
+            if (def != null)
+            {
+                RebuildPrimitiveInPlace(go, def, tag, library.Revision, projectRootOverride);
+                updated++;
+            }
+        }
+        else if (tag != null && RebuildStructureInPlace(go, tag, library, projectRootOverride))
+        {
+            updated++;
+            return;
+        }
+
+        var children = go.Children.ToArray();
+        for (int i = 0; i < children.Length; i++)
+            SyncSubtreeRecursive(children[i], library, projectRootOverride, ref updated);
+    }
+
+    static bool RebuildStructureInPlace(GameObject go, PrimitiveInstanceTag tag, PrimitiveLibrary library, string? projectRootOverride)
+    {
+        StructureBlueprint? bp = null;
+        bool embedded = !string.IsNullOrWhiteSpace(tag.StructureBlueprintJson);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(tag.StructureBlueprintPath))
+            {
+                string abs = PrimitiveLibrary.ResolveAbsolutePath(tag.StructureBlueprintPath, projectRootOverride);
+                if (File.Exists(abs)) bp = StructureBlueprint.LoadFromFile(abs);
+            }
+            if (bp == null && embedded)
+                bp = System.Text.Json.JsonSerializer.Deserialize<StructureBlueprint>(tag.StructureBlueprintJson);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning($"[PrimitiveMeshBuilder] Could not read blueprint for '{go.Name}': {ex.Message}");
+            return false;
+        }
+        if (bp?.Blocks == null || bp.Blocks.Count == 0) return false;
+
+        // Unmerged structures keep individually tagged children, which sync on their own.
+        bool hasTaggedChildren = go.Children.Any(c => c.GetComponent<PrimitiveInstanceTag>() != null);
+        if (hasTaggedChildren && (string.IsNullOrWhiteSpace(tag.StructureBlueprintPath) || !bp.MergeByMaterial))
+            return false;
+        if (!bp.Blocks.Any(b => library.FindById(b.PrimitiveId) != null))
+            return false;
+
+        StripGeneratedComponents(go);
+        foreach (var child in go.Children.ToArray())
+        {
+            string n = child.Name ?? "";
+            if (n == "Door_PassThrough" || n.StartsWith("Trigger_", StringComparison.Ordinal)
+                || child.GetComponent<PrimitiveInstanceTag>() != null)
+            {
+                child.RemoveFromParent();
+                SceneService.DestroyDetached(child);
+            }
+        }
+        PopulateStructure(go, bp, library, embedded || bp.MergeByMaterial, MathF.Max(0.1f, bp.GridSize), projectRootOverride);
+        tag.LibraryRevision = library.Revision;
+        return true;
+    }
+
+    static void StripGeneratedComponents(GameObject go)
+    {
+        var toRemove = new List<Behavior>();
+        for (int i = 0; i < go.Behaviors.Count; i++)
+        {
+            var b = go.Behaviors[i];
+            if (b is MeshFilter or MeshRenderer or Collider)
+                toRemove.Add(b);
+        }
+        for (int i = 0; i < toRemove.Count; i++)
+            go.RemoveBehavior(toRemove[i]);
+    }
+
+    static void RebuildPrimitiveInPlace(GameObject go, PrimitiveDefinition def, PrimitiveInstanceTag tag, int revision, string? projectRootOverride)
+    {
+        def.EnsureSixFaces();
+        StripGeneratedComponents(go);
+
+        var buckets = new Dictionary<string, SubMeshAccum>(StringComparer.Ordinal);
+        AppendPrimitiveGeometry(buckets, def, SN.Matrix4x4.Identity, gridScale: 1f);
+        AttachSubMeshes(go, buckets, projectRootOverride);
+        AttachCollider(go, def, gridScale: 1f);
+        tag.LibraryRevision = revision;
+    }
+
     static Material CreateMaterialForPaint(FacePaint paint, string? projectRootOverride)
     {
         Color col = Colors.White;
         if (!string.IsNullOrWhiteSpace(paint.TintHex) && Color.TryParse(paint.TintHex, out var parsed))
             col = parsed;
+
+        Color emCol = Colors.Black;
+        if (!string.IsNullOrWhiteSpace(paint.EmissiveHex) && Color.TryParse(paint.EmissiveHex, out var parsedEm))
+            emCol = parsedEm;
 
         var mat = new Material
         {
@@ -301,30 +582,50 @@ public static class PrimitiveMeshBuilder
             BaseColor = col,
             Roughness = Math.Clamp(paint.Roughness, 0.02f, 1f),
             Metallic = Math.Clamp(paint.Metallic, 0f, 1f),
-            Transparent = paint.Transparent
+            Transparent = paint.Transparent,
+            EmissiveColor = emCol,
+            EmissiveIntensity = MathF.Max(0f, paint.EmissiveIntensity),
+            NormalStrength = 1f
         };
 
-        if (!string.IsNullOrWhiteSpace(paint.TexturePath))
+        TryAttachTextureSlot(mat, paint.TexturePath, "Albedo", projectRootOverride);
+        TryAttachTextureSlot(mat, paint.NormalPath, "Normal", projectRootOverride);
+        TryAttachTextureSlot(mat, paint.RoughnessPath, "Roughness", projectRootOverride);
+        bool hasEmissiveTex = TryAttachTextureSlot(mat, paint.EmissivePath, "Emissive", projectRootOverride);
+
+        // Emissive color multiplies the glow: with the default black, fall back to white for a map
+        // or to the face tint when only the intensity was raised.
+        if (mat.EmissiveColor.R == 0 && mat.EmissiveColor.G == 0 && mat.EmissiveColor.B == 0)
         {
-            string abs = PrimitiveLibrary.ResolveAbsolutePath(paint.TexturePath, projectRootOverride);
-            if (File.Exists(abs))
-            {
-                try
-                {
-                    var tex = Texture2D.FromFile(abs);
-                    string rel = PrimitiveLibrary.NormalizeToProjectRelative(paint.TexturePath, projectRootOverride);
-                    mat.Textures.Add(new RuntimeTexSlot
-                    {
-                        Texture = tex,
-                        Usage = "Albedo",
-                        FaceMask = -1,
-                        SourcePath = rel
-                    });
-                }
-                catch { /* keep tint color fallback */ }
-            }
+            if (hasEmissiveTex) mat.EmissiveColor = Colors.White;
+            else if (mat.EmissiveIntensity > 0f) mat.EmissiveColor = Color.FromRgb(col.R, col.G, col.B);
         }
+
         return mat;
+    }
+
+    static bool TryAttachTextureSlot(Material mat, string? path, string usage, string? projectRootOverride)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string abs = PrimitiveLibrary.ResolveAbsolutePath(path, projectRootOverride);
+        if (!File.Exists(abs)) return false;
+        try
+        {
+            var tex = Texture2D.FromFile(abs);
+            string rel = PrimitiveLibrary.NormalizeToProjectRelative(path, projectRootOverride);
+            mat.Textures.Add(new RuntimeTexSlot
+            {
+                Texture = tex,
+                Usage = usage,
+                FaceMask = -1,
+                SourcePath = rel
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     static SubMeshAccum Bucket(Dictionary<string, SubMeshAccum> map, FacePaint paint)
@@ -395,37 +696,37 @@ public static class PrimitiveMeshBuilder
         var fTop = def.GetFace(PrimitiveFace.Top);
         Bucket(buckets, fTop).AddQuad(
             new(x0, y1, z0), new(x1, y1, z0), new(x1, y1, z1), new(x0, y1, z1),
-            SN.Vector3.UnitY, fTop.TileU, fTop.TileV, in xform);
+            SN.Vector3.UnitY, fTop, in xform);
 
         // Bottom (-Y)
         var fBot = def.GetFace(PrimitiveFace.Bottom);
         Bucket(buckets, fBot).AddQuad(
             new(x0, y0, z1), new(x1, y0, z1), new(x1, y0, z0), new(x0, y0, z0),
-            -SN.Vector3.UnitY, fBot.TileU, fBot.TileV, in xform);
+            -SN.Vector3.UnitY, fBot, in xform);
 
         // Front (-Z)
         var fFront = def.GetFace(PrimitiveFace.Front);
         Bucket(buckets, fFront).AddQuad(
             new(x1, y0, z0), new(x0, y0, z0), new(x0, y1, z0), new(x1, y1, z0),
-            -SN.Vector3.UnitZ, fFront.TileU, fFront.TileV, in xform);
+            -SN.Vector3.UnitZ, fFront, in xform);
 
         // Back (+Z)
         var fBack = def.GetFace(PrimitiveFace.Back);
         Bucket(buckets, fBack).AddQuad(
             new(x0, y0, z1), new(x1, y0, z1), new(x1, y1, z1), new(x0, y1, z1),
-            SN.Vector3.UnitZ, fBack.TileU, fBack.TileV, in xform);
+            SN.Vector3.UnitZ, fBack, in xform);
 
         // Left (-X)
         var fLeft = def.GetFace(PrimitiveFace.Left);
         Bucket(buckets, fLeft).AddQuad(
             new(x0, y0, z0), new(x0, y0, z1), new(x0, y1, z1), new(x0, y1, z0),
-            -SN.Vector3.UnitX, fLeft.TileU, fLeft.TileV, in xform);
+            -SN.Vector3.UnitX, fLeft, in xform);
 
         // Right (+X)
         var fRight = def.GetFace(PrimitiveFace.Right);
         Bucket(buckets, fRight).AddQuad(
             new(x1, y0, z1), new(x1, y0, z0), new(x1, y1, z0), new(x1, y1, z1),
-            SN.Vector3.UnitX, fRight.TileU, fRight.TileV, in xform);
+            SN.Vector3.UnitX, fRight, in xform);
     }
 
     static void AppendSlope(
@@ -442,33 +743,33 @@ public static class PrimitiveMeshBuilder
         var slopeN = SN.Vector3.Normalize(new SN.Vector3(0, sz, -(y1 - y0)));
         Bucket(buckets, fTop).AddQuad(
             new(x0, y0, z0), new(x1, y0, z0), new(x1, y1, z1), new(x0, y1, z1),
-            slopeN, fTop.TileU, fTop.TileV, in xform);
+            slopeN, fTop, in xform);
 
         // Bottom (-Y)
         var fBot = def.GetFace(PrimitiveFace.Bottom);
         Bucket(buckets, fBot).AddQuad(
             new(x0, y0, z1), new(x1, y0, z1), new(x1, y0, z0), new(x0, y0, z0),
-            -SN.Vector3.UnitY, fBot.TileU, fBot.TileV, in xform);
+            -SN.Vector3.UnitY, fBot, in xform);
 
         // Back vertical wall (+Z)
         var fBack = def.GetFace(PrimitiveFace.Back);
         Bucket(buckets, fBack).AddQuad(
             new(x0, y0, z1), new(x1, y0, z1), new(x1, y1, z1), new(x0, y1, z1),
-            SN.Vector3.UnitZ, fBack.TileU, fBack.TileV, in xform);
+            SN.Vector3.UnitZ, fBack, in xform);
 
         // Left triangle (-X)
         var fLeft = def.GetFace(PrimitiveFace.Left);
         Bucket(buckets, fLeft).AddTri(
             new(x0, y0, z0), new(x0, y0, z1), new(x0, y1, z1),
-            new(0, fLeft.TileV), new(fLeft.TileU, fLeft.TileV), new(fLeft.TileU, 0),
-            -SN.Vector3.UnitX, in xform);
+            new(0f, 1f), new(1f, 1f), new(1f, 0f),
+            -SN.Vector3.UnitX, fLeft, in xform);
 
         // Right triangle (+X)
         var fRight = def.GetFace(PrimitiveFace.Right);
         Bucket(buckets, fRight).AddTri(
             new(x1, y0, z1), new(x1, y0, z0), new(x1, y1, z1),
-            new(0, fRight.TileV), new(fRight.TileU, fRight.TileV), new(0, 0),
-            SN.Vector3.UnitX, in xform);
+            new(0f, 1f), new(1f, 1f), new(0f, 0f),
+            SN.Vector3.UnitX, fRight, in xform);
     }
 
     static void AppendStairs(
@@ -531,7 +832,7 @@ public static class PrimitiveMeshBuilder
             var wn = SN.Vector3.TransformNormal(n, xform);
             acc.Normals.Add(wn.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(wn) : SN.Vector3.UnitY);
             var uv = (uvs != null && i < uvs.Length) ? uvs[i] : SN.Vector2.Zero;
-            acc.UVs.Add(new SN.Vector2(uv.X * paint.TileU, uv.Y * paint.TileV));
+            acc.UVs.Add(TransformFaceUv(uv.X, uv.Y, paint));
         }
         for (int i = 0; i < tris.Length; i++)
             acc.Indices.Add(baseIdx + tris[i]);

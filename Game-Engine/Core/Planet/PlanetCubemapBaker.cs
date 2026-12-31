@@ -28,21 +28,47 @@ public static class PlanetCubemapBaker
         BiomeMap biomeMap,
         PlanetNoiseCache? noise,
         int resolution = PlanetSurfaceCubemap.DefaultResolution,
-        PlanetSurfaceCubemap? preserveDeltasFrom = null)
+        PlanetSurfaceCubemap? preserveDeltasFrom = null,
+        System.Threading.CancellationToken cancellation = default,
+        PlanetBakeProgress? progress = null)
     {
-        var surface = BakeSurface(config, biomeMap, noise, resolution, preserveDeltasFrom);
-        int climateRes = Math.Min(256, surface.Resolution);
-        var climate = PlanetClimateAtlas.Bake(config, biomeMap, noise, climateRes);
+        progress ??= new PlanetBakeProgress();
+        var surface = BakeSurface(config, biomeMap, noise, resolution, preserveDeltasFrom, cancellation, progress);
+        var climate = PlanetClimateAtlas.Bake(config, biomeMap, noise, ClimateResolution(surface.Resolution), cancellation, progress);
         return new BakeResult(surface, climate);
     }
+
+    static int ClimateResolution(int surfaceResolution) => Math.Min(PlanetClimateAtlas.DefaultResolution, surfaceResolution);
+
+    /// <summary>
+    /// Cores are left for the game thread and the chunk jobs that run while a bake is under way.
+    /// Asked again for every batch: a bake goes on when Play is pressed or stopped.
+    /// </summary>
+    internal static System.Threading.Tasks.ParallelOptions ThreadOptions(System.Threading.CancellationToken cancellation) => new()
+    {
+        CancellationToken = cancellation,
+#if XBOX_UWP
+        // The console bakes during the first seconds of play, with chunk jobs
+        // and the frame itself competing for the same cores.
+        MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2 - 1)
+#else
+        MaxDegreeOfParallelism = SceneService.PlayMode
+            ? Math.Max(1, Environment.ProcessorCount / 2)
+            : Math.Max(1, Environment.ProcessorCount - 2)
+#endif
+    };
 
     public static PlanetSurfaceCubemap BakeSurface(
         PlanetConfig config,
         BiomeMap biomeMap,
         PlanetNoiseCache? noise,
         int resolution = PlanetSurfaceCubemap.DefaultResolution,
-        PlanetSurfaceCubemap? preserveDeltasFrom = null)
+        PlanetSurfaceCubemap? preserveDeltasFrom = null,
+        System.Threading.CancellationToken cancellation = default,
+        PlanetBakeProgress? progress = null)
     {
+        cancellation.ThrowIfCancellationRequested();
+        progress ??= new PlanetBakeProgress();
         resolution = Math.Clamp(resolution, PlanetSurfaceCubemap.MinResolution, PlanetSurfaceCubemap.MaxResolution);
         var surface = new PlanetSurfaceCubemap(resolution, config.RecipeHash);
 
@@ -63,27 +89,14 @@ public static class PlanetCubemapBaker
         }
 
         // Every texel is worked out from its own direction alone, so rows can be baked on
-        // several cores and the result is the same whatever order they finish in. Cores
-        // are left for the game thread and the chunk jobs that run while a bake is under way.
-        var options = new System.Threading.Tasks.ParallelOptions
+        // several cores and the result is the same whatever order they finish in.
+        progress.Begin(surface, ClimateResolution(res));
+        while (progress.TryTakeBatch(out int faceIndex, out int firstRow, out int endRow))
         {
-#if XBOX_UWP
-            // The console bakes during the first seconds of play, with chunk jobs
-            // and the frame itself competing for the same cores.
-            MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2 - 1)
-#else
-            MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2)
-#endif
-        };
-
-        for (int face = 0; face < 6; face++)
-        {
-            int faceIndex = face;
-            var fHeight = surface.Height[face];
-            var fSplat0 = surface.Splat0[face];
-            var fSplat1 = surface.Splat1[face];
-
-            System.Threading.Tasks.Parallel.For(0, res, options, y =>
+            var fHeight = surface.Height[faceIndex];
+            var fSplat0 = surface.Splat0[faceIndex];
+            var fSplat1 = surface.Splat1[faceIndex];
+            System.Threading.Tasks.Parallel.For(firstRow, endRow, ThreadOptions(cancellation), LowerThreadPriority, (y, _, previous) =>
             {
                 Span<float> weights = stackalloc float[8];
                 for (int x = 0; x < res; x++)
@@ -118,7 +131,9 @@ public static class PlanetCubemapBaker
                     fSplat1[s + 2] = weights[6];
                     fSplat1[s + 3] = weights[7];
                 }
-            });
+                progress.RowDone(faceIndex, y);
+                return previous;
+            }, RestoreThreadPriority);
         }
 
         if (preserveDeltasFrom != null)
@@ -128,6 +143,21 @@ public static class PlanetCubemapBaker
         surface.BumpVersion();
         return surface;
     }
+
+    /// <summary>
+    /// A bake runs for minutes on half the cores or more. At normal priority it took turns with the
+    /// frame and the graphics driver's threads; below them it only uses what they leave over.
+    /// </summary>
+    internal static System.Threading.ThreadPriority LowerThreadPriority()
+    {
+        var thread = System.Threading.Thread.CurrentThread;
+        var previous = thread.Priority;
+        thread.Priority = System.Threading.ThreadPriority.Lowest;
+        return previous;
+    }
+
+    internal static void RestoreThreadPriority(System.Threading.ThreadPriority previous)
+        => System.Threading.Thread.CurrentThread.Priority = previous;
 
     /// <summary>
     /// Map top biome blends into 8 splat slots by <see cref="BiomeDefinition.BiomeIndex"/>.

@@ -137,6 +137,14 @@ namespace Game_Engine.Core.Physics
             base.OnDisable();
         }
 
+        internal void ShiftCachedWorld(SN.Vector3 delta)
+        {
+            // A world-anchored joint stores its anchor in world space.
+            if (_connectedBody != null || !string.IsNullOrEmpty(ConnectedBodyPath)) return;
+            if (AutoConfigureConnectedAnchor && !_initialized) return;
+            ConnectedAnchor = new Vector3(ConnectedAnchor.X + delta.X, ConnectedAnchor.Y + delta.Y, ConnectedAnchor.Z + delta.Z);
+        }
+
         public override void Start()
         {
             _bodiesResolved = false;

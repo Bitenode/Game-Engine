@@ -27,7 +27,7 @@ public static class PlanetSurfaceUtility
             return 1f;
 
         float alt = Math.Clamp(normalizedAlt, 0f, 1f);
-        System.Threading.Interlocked.Increment(ref ColumnSampleStats.NodeMaskCalls);
+        ColumnSampleStats.Mine.NodeMaskCalls++;
 
         // Every mask (ecotone, lava river, geyser, spring, archipelago…) is asked
         // for the same vertex, and Evaluate walks the whole program up to the slot
@@ -36,21 +36,28 @@ public static class PlanetSurfaceUtility
         if (!ReferenceEquals(memo.Graph, graph) || !ReferenceEquals(memo.Slots, slots))
             memo.Bind(graph, slots);
 
-        int count = memo.SlotIds.Length;
-        if (!memo.SlotIndex.TryGetValue(slot, out int si))
+        // Most masks are plain noise over the direction. One terrain height asks for them at
+        // several altitudes, so those are kept per direction and only masks that read the
+        // altitude are worked out again.
+        bool fixedMask = memo.AnyAltitude.SlotIndex.TryGetValue(slot, out int si);
+        var table = fixedMask ? memo.AnyAltitude : memo.ByAltitude;
+        if (!fixedMask && !table.SlotIndex.TryGetValue(slot, out si))
             return Math.Clamp(graph.Evaluate(slot, MakeMaskContext(config, sphereDir, alt)), 0f, 1f);
+        if (fixedMask)
+            alt = 0f;
 
-        int h = ColumnSampleMemo<float>.Hash(sphereDir, alt) & (NodeMaskMemo.Capacity - 1);
-        if (!(memo.Valid[h] && memo.Alt[h] == alt && memo.Dir[h] == sphereDir))
+        int count = table.SlotIds.Length;
+        int h = ColumnSampleMemo<float>.Hash(sphereDir, alt) & (NodeMaskTable.Capacity - 1);
+        if (!(table.Valid[h] && table.Alt[h] == alt && table.Dir[h] == sphereDir))
         {
             var ctx = MakeMaskContext(config, sphereDir, alt);
-            graph.EvaluateSlots(memo.SlotIds, in ctx, memo.Values.AsSpan(h * count, count));
-            memo.Dir[h] = sphereDir;
-            memo.Alt[h] = alt;
-            memo.Valid[h] = true;
-            System.Threading.Interlocked.Increment(ref ColumnSampleStats.NodeMaskEvals);
+            graph.EvaluateSlots(table.SlotIds, table.NeededOps, in ctx, table.Values.AsSpan(h * count, count));
+            table.Dir[h] = sphereDir;
+            table.Alt[h] = alt;
+            table.Valid[h] = true;
+            ColumnSampleStats.Mine.NodeMaskEvals++;
         }
-        return Math.Clamp(memo.Values[h * count + si], 0f, 1f);
+        return Math.Clamp(table.Values[h * count + si], 0f, 1f);
     }
 
     static BiomeEvalContext MakeMaskContext(PlanetConfig config, SN.Vector3 sphereDir, float alt)
@@ -73,9 +80,24 @@ public static class PlanetSurfaceUtility
 
     sealed class NodeMaskMemo
     {
-        public const int Capacity = 2048;
         public CompiledScalarGraph? Graph;
         public System.Collections.Generic.Dictionary<string, int>? Slots;
+        public readonly NodeMaskTable AnyAltitude = new();
+        public readonly NodeMaskTable ByAltitude = new();
+
+        public void Bind(CompiledScalarGraph graph, System.Collections.Generic.Dictionary<string, int> slots)
+        {
+            Graph = graph;
+            Slots = slots;
+            AnyAltitude.Bind(graph, slots, readsAltitude: false);
+            ByAltitude.Bind(graph, slots, readsAltitude: true);
+        }
+    }
+
+    sealed class NodeMaskTable
+    {
+        public const int Capacity = 2048;
+        public bool[]? NeededOps;
         public int[] SlotIds = Array.Empty<int>();
         public readonly System.Collections.Generic.Dictionary<int, int> SlotIndex = new();
         public readonly SN.Vector3[] Dir = new SN.Vector3[Capacity];
@@ -83,20 +105,21 @@ public static class PlanetSurfaceUtility
         public readonly bool[] Valid = new bool[Capacity];
         public float[] Values = Array.Empty<float>();
 
-        public void Bind(CompiledScalarGraph graph, System.Collections.Generic.Dictionary<string, int> slots)
+        public void Bind(CompiledScalarGraph graph, System.Collections.Generic.Dictionary<string, int> slots, bool readsAltitude)
         {
-            Graph = graph;
-            Slots = slots;
             SlotIndex.Clear();
             var ids = new System.Collections.Generic.List<int>(slots.Count);
             foreach (var kv in slots)
             {
                 if (kv.Value < 0 || SlotIndex.ContainsKey(kv.Value))
                     continue;
+                if (graph.DependsOnAltitude(kv.Value) != readsAltitude)
+                    continue;
                 SlotIndex[kv.Value] = ids.Count;
                 ids.Add(kv.Value);
             }
             SlotIds = ids.ToArray();
+            NeededOps = graph.FindNeededOps(SlotIds);
             int need = Capacity * Math.Max(1, SlotIds.Length);
             if (Values.Length < need)
                 Values = new float[need];
@@ -118,7 +141,11 @@ public static class PlanetSurfaceUtility
         float ny = sphereDir.Y * radius;
         float nz = sphereDir.Z * radius;
 
-        float Accumulate(BiomeBlend[] src)
+        // The two passes below mostly blend the same biomes, so each noise is sampled once.
+        Span<float> samples = stackalloc float[biomeNoises.Length];
+        samples.Fill(float.NaN);
+
+        float Accumulate(BiomeBlend[] src, Span<float> samples)
         {
             float h = 0f;
             for (int b = 0; b < src.Length && b < 4; b++)
@@ -126,7 +153,9 @@ public static class PlanetSurfaceUtility
                 var biome = src[b].Biome;
                 float w = src[b].Weight;
                 int idx = Math.Clamp(biome.BiomeIndex, 0, biomeNoises.Length - 1);
-                float sample = biomeNoises[idx].Sample3D(nx, ny, nz);
+                float sample = samples[idx];
+                if (float.IsNaN(sample))
+                    samples[idx] = sample = biomeNoises[idx].Sample3D(nx, ny, nz);
                 if (biome.NoiseMode == "Ridged") sample = sample * 0.7f - 0.3f;
                 else if (biome.NoiseMode == "Billow") sample = sample * 0.8f;
                 // Compress biome amplitude so Ocean(5) next to Mountains(85)
@@ -138,10 +167,10 @@ public static class PlanetSurfaceUtility
             return h;
         }
 
-        float height = Accumulate(blends);
+        float height = Accumulate(blends, samples);
         float altitude = biomeMap.NormalizeAltitude(height);
         blends = biomeMap.GetBiomes(sphereDir, altitude);
-        height = Accumulate(blends);
+        height = Accumulate(blends, samples);
 
         if (erosionNoise != null && blends.Length > 0)
         {
@@ -325,7 +354,7 @@ public static class PlanetSurfaceUtility
                 float skirtFade = t <= caldera
                     ? 1f
                     : 1f + (columnFade - 1f) * Smooth01(caldera, 1f, t);
-                volcanoAdd += v.Height * peak * hit.Inland * skirtFade;
+                volcanoAdd += PlanetConfig.VolcanoHeightMeters(v, config.Radius) * peak * hit.Inland * skirtFade;
 
                 // Level the underlying hillside to a constant pedestal elevation across the
                 // caldera, rim, and upper flanks, blending smoothly back to surrounding terrain
@@ -836,6 +865,72 @@ public static class PlanetSurfaceUtility
         return height;
     }
 
+    /// <summary>
+    /// Flatten terrain smoothly toward each active streamed landmark's level pad elevation.
+    /// Used by chunk meshing, stand queries, and density sampling so every streamed building
+    /// (including large-planet cell POIs) sits on flat ground without requiring a surface re-bake.
+    /// </summary>
+    public static float ApplyRuntimeLandmarkPads(PlanetConfig config, SN.Vector3 sphereDir, float height)
+    {
+        var pads = config.RuntimeLandmarkPads;
+        if (pads.Length == 0)
+            return height;
+        for (int i = 0; i < pads.Length; i++)
+        {
+            ref readonly var pad = ref pads[i];
+            float dot = SN.Vector3.Dot(sphereDir, pad.Dir);
+            if (dot <= pad.CosOuter)
+                continue;
+            float ang = MathF.Acos(Math.Clamp(dot, -1f, 1f));
+            if (ang >= pad.OuterAng)
+                continue;
+            float w = ang <= pad.FlatAng ? 1f : 1f - Smooth01(pad.FlatAng, pad.OuterAng, ang);
+            height += (pad.PadHeight - height) * w;
+        }
+        return height;
+    }
+
+    /// <summary>
+    /// True when <paramref name="sphereDir"/> lies inside or within <paramref name="extraMarginMeters"/>
+    /// of any active runtime building pad or baked landmark flatten pad. Used to keep streams,
+    /// rivers, and waterfalls from generating across building yards and pad ramps.
+    /// </summary>
+    public static bool InsideLandmarkPadZone(PlanetConfig config, SN.Vector3 sphereDir, float extraMarginMeters = 24f)
+    {
+        float invR = 1f / MathF.Max(1f, config.Radius);
+        float marginAng = MathF.Max(0f, extraMarginMeters) * invR;
+
+        var runtimePads = config.RuntimeLandmarkPads;
+        for (int i = 0; i < runtimePads.Length; i++)
+        {
+            ref readonly var pad = ref runtimePads[i];
+            float limitAng = pad.OuterAng + marginAng;
+            float cosLimit = MathF.Cos(MathF.Min(MathF.PI, limitAng));
+            if (SN.Vector3.Dot(sphereDir, pad.Dir) >= cosLimit)
+                return true;
+        }
+
+        var pois = config.LandmarkPois;
+        if (pois is { Length: > 0 } && config.GeologyNoise != null)
+        {
+            for (int i = 0; i < pois.Length; i++)
+            {
+                var poi = pois[i];
+                if (poi.FlattenRadius <= 0.5f) continue;
+                float flatAng = Math.Clamp(poi.FlattenRadius * invR, 0.006f, 0.45f);
+                float limitAng = flatAng * 1.35f + marginAng;
+                float cosLimit = MathF.Cos(MathF.Min(MathF.PI, limitAng));
+                var anchors = GetLandmarkPoiAnchors(config, poi, i);
+                for (int k = 0; k < anchors.Length; k++)
+                {
+                    if (SN.Vector3.Dot(sphereDir, anchors[k]) >= cosLimit)
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static bool MatchesTargetBiome(string? targetBiome, SN.Vector3 sphereDir, BiomeMap? biomeMap)
     {
         if (string.IsNullOrWhiteSpace(targetBiome) || biomeMap == null)
@@ -1038,6 +1133,18 @@ public static class PlanetSurfaceUtility
                 float m = 1f - Smooth01(flatAng * 0.82f, flatAng, ang);
                 if (m > best) best = m;
             }
+        }
+        var runtimePads = config.RuntimeLandmarkPads;
+        for (int i = 0; i < runtimePads.Length; i++)
+        {
+            ref readonly var pad = ref runtimePads[i];
+            float dot = SN.Vector3.Dot(sphereDir, pad.Dir);
+            if (dot <= pad.CosOuter) continue;
+            float ang = MathF.Acos(Math.Clamp(dot, -1f, 1f));
+            float clearAng = pad.FlatAng * 0.65f;
+            if (ang >= clearAng) continue;
+            float m = 1f - Smooth01(clearAng * 0.82f, clearAng, ang);
+            if (m > best) best = m;
         }
         return best;
     }
@@ -1497,8 +1604,9 @@ public static class PlanetSurfaceUtility
 
             // Exact level horizontal lava pool: constant radius from the volcano's
             // leveled pedestal + constant lake offset. Never tilts or pokes out of hills.
-            float lakeAdd = lakePeak * v.Height * hit.Inland;
-            float floorAdd = peak * v.Height * hit.Inland;
+            float coneHeight = PlanetConfig.VolcanoHeightMeters(v, config.Radius);
+            float lakeAdd = lakePeak * coneHeight * hit.Inland;
+            float floorAdd = peak * coneHeight * hit.Inland;
             if (lakeAdd - floorAdd < 0.35f)
                 continue;
 
@@ -1510,7 +1618,7 @@ public static class PlanetSurfaceUtility
 
             // The bowl was leveled away (a building pad, or anything else that
             // removed the cone). Don't leave a lava disk floating in the air.
-            if (terrainRadius > 1f && MathF.Abs(terrainRadius - floorR) > MathF.Max(8f, v.Height * 0.22f))
+            if (terrainRadius > 1f && MathF.Abs(terrainRadius - floorR) > MathF.Max(8f, coneHeight * 0.22f))
                 continue;
 
             float inner = 1f - t / MathF.Max(1e-4f, caldera * 0.92f);
@@ -1860,7 +1968,8 @@ public static class PlanetSurfaceUtility
             float r2 = SoftRidge(n.Noise3D(
                 featDir.X * 4.8f - 4.2f, featDir.Y * 4.8f + 2.1f, featDir.Z * 4.8f), 0.055f);
             float ranges = r1 * (0.62f + 0.38f * r2);
-            baseH += ranges * inland * 34f * legacyScale;
+            // Same planet scale as the land in ApplyGraphGeology, or the cone sinks into a flattened dip.
+            baseH += ranges * inland * 34f * legacyScale * PlanetConfig.ReliefScale(config.Radius);
         }
         return baseH;
     }

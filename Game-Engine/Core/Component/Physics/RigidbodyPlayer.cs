@@ -352,6 +352,68 @@ namespace Game_Engine.Core.Component
             _lastAlignUp = swimAxis;
         }
 
+        /// <summary>Planet this player is currently walking on.</summary>
+        public PlanetTerrain? BoundPlanet => _planet;
+
+        internal Camera? PlayerCamera
+        {
+            get
+            {
+                if (_cam == null || !_cam.IsActiveAndEnabled) ResolveCamera();
+                return _cam;
+            }
+        }
+
+        internal void ShiftCachedWorld(SN.Vector3 delta)
+        {
+            _tpCamWorld += delta;
+            _planetCenter += delta;
+            _planetCachePos += delta;
+            _restPos += delta;
+        }
+
+        /// <summary>Rebind to the planet under the player after a teleport (leaving a spacecraft).</summary>
+        internal void ResetAfterTeleport(bool airborne)
+        {
+            _rb ??= GetComponent<Rigidbody>();
+            _capsule ??= GetComponent<CapsuleCollider>();
+            _planet = null;
+            _activePlanetCount = -1;
+            _neighborhoodFrame = -1;
+            _surfaceMode = true;
+            _surfaceFrameValid = false;
+            _tpCamWorldValid = false;
+            _lastAlignYaw = float.NaN;
+            _lastAlignUp = SN.Vector3.Zero;
+            _airborne = airborne;
+            _verticalVel = 0f;
+            _jumpBuf = 0f;
+            _wishLocal = SN.Vector2.Zero;
+            _pitchDeg = 0f;
+            _planetInWater = _planetDiving = _planetWasDiving = _planetSubmergedLatch = false;
+            IsPlanetSwimming = IsPlanetSubmerged = false;
+            PlanetSubmergeDepth = 0f;
+            _swimRadialVel = 0f;
+            _swimPlanarVel = SN.Vector3.Zero;
+            InvalidateCollisionCache();
+            ResetStandEase();
+
+            var pos = Transform.LocalPosition;
+            var planet = BindPlanet(pos);
+            _cameraUp = planet != null ? SafeNormalize(pos - _planetCenter, SN.Vector3.UnitY) : SN.Vector3.UnitY;
+            _rb?.ResetAfterTeleport(_cameraUp);
+            if (planet != null)
+            {
+                UpdateSurfaceFrame(_cameraUp, 0f);
+                planet.UpdateLOD(pos);
+            }
+            if (SceneService.PlayMode && PlayerCamera != null)
+            {
+                ApplyPlanetCamera(_cameraUp, planet != null, 0f, planet, pos);
+                _cam!.InvalidateTemporalHistory = true;
+            }
+        }
+
         PlanetTerrain? BindPlanet(SN.Vector3 pos)
         {
             _planet = Rigidbody.FindNearestPlanetCached(

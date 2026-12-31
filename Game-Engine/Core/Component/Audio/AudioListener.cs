@@ -15,6 +15,7 @@ namespace Game_Engine.Core.Component
         [Persist] public float Volume { get; set; } = 1f;
 
         SN.Vector3 _lastPosition;
+        internal void ShiftCachedWorld(SN.Vector3 delta) => _lastPosition += delta;
         bool _hasLastPosition;
         SN.Vector3 _velocity;
 

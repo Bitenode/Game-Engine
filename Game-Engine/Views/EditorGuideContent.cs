@@ -950,6 +950,7 @@ static class EditorGuideContent
                 "Biome Graph panel: + Add Node ▾, Delete, Save, Load, Compile, New Default, Preview, Validate, Undo, Redo.",
                 "Inspector planet brushes: Dig, Build, Smooth, Flatten with Radius / Strength / Falloff. Releasing the mouse saves the voxel edits (.planetvox sidecar).",
                 "Bake cache: Library/Cache/PlanetBake/ — reused when recipe, seed and radius match.",
+                "Bake progress: the top bar shows the planet being baked, percent done and time left. The bake keeps going through Play and Stop and resumes after an editor restart.",
                 "PlanetAtmosphere per planet draws sky and clouds (not the Skybox). PlanetWeatherController can drive soft land fog tinted by time-of-day on the planet; no rain or snow underwater.",
                 "Default Radius is 1000. Worlds can go to 10× (10000); continents stay planet-scale and mountain ranges are taller.",
                 "Water: per-chunk patches (or 3D volumetric Voxel Water — toggle Voxel Water (3D) in the Biome Graph toolbar / Output node or Solar System Creator so dug canals and caves below sea level flood!) with Gerstner swells, procedural ripples, GGX sun glint, foam, and subsurface turquoise scatter — tune Water Wave/Ripple/Foam fields on PlanetTerrain. Lava (calderas + graph LavaRiver) uses procedural pahoehoe basalt (Voronoi crust, blackbody glow, thermal heave); lava is not swim water.",
@@ -1102,8 +1103,9 @@ static class EditorGuideContent
             "Engine.Tests holds the automated tests. GitHub Actions (.github/workflows/tests.yml, \"Build and Test\") builds the editor and runs the tests on every push, pull request or manual run.",
             [
                 "Runner: windows-latest, .NET 9, 45-minute timeout; NuGet cache keyed on the .csproj files.",
-                "Steps: restore Game-Engine/Game_Engine.csproj and Engine.Tests/Engine.Tests.csproj → build editor (Debug) → build tests → dotnet test with a .trx logger → upload test-results artifact.",
+                "Steps: restore Game-Engine/Game_Engine.csproj and Engine.Tests/Engine.Tests.csproj → build editor (Debug) → build tests → dotnet test with a .trx logger → headless player smoke with --smoke-report → upload test-results artifact.",
                 "Only individual projects are built in CI (the solutions also contain Android/Xbox projects that need extra SDKs).",
+                "New gameplay/rendering systems: FloatingOrigin + OrbitalBody + SpacecraftController, StructureBuilderBehavior (Play-mode Block Studio base building), LightProbeVolume + FogVolume, PlanetNavGrid + BehaviorTree fauna, PrefabStage, and Console → Script line jump.",
             ],
             [
                 "Locally, from the repository root: dotnet build Game-Engine/Game_Engine.csproj -c Debug",

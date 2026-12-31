@@ -1293,6 +1293,12 @@ public sealed partial class ProjectPanel : UserControl
             return Task.CompletedTask;
         }
 
+        if (PrefabStage.IsOpen)
+        {
+            Log.Warning("[PrefabStage] Exit the prefab stage before loading an additive scene.");
+            return Task.CompletedTask;
+        }
+
         int before = SceneService.Root.Count;
         int n;
         try
@@ -1353,9 +1359,14 @@ public sealed partial class ProjectPanel : UserControl
             ScriptEditorWindow.Open(OwnerWindow, absPath);
             return true;
         }
+        if (ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase))
+        {
+            PrefabStage.Open(absPath);
+            ProjectService.SelectAssetForInspector(absPath);
+            return true;
+        }
         if (ext.Equals(".material", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".mat", StringComparison.OrdinalIgnoreCase) ||
-            ext.Equals(".prefab", StringComparison.OrdinalIgnoreCase) ||
             EditorModelDrop.IsModelExtension(ext) ||
             ObjectReferenceEditor.IsImagePath(absPath))
         {

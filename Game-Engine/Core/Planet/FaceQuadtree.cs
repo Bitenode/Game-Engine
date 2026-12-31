@@ -41,6 +41,8 @@ public sealed class FaceQuadtree
     /// </summary>
     public float BlockedSplitRatio { get; private set; } = float.PositiveInfinity;
 
+    float _splitRatioLimit = float.PositiveInfinity;
+
     /// <summary>Leaves this face will have once every split being prefetched has committed.</summary>
     public int CountCommittedLeaves() => CountCommittedLeaves(Root);
 
@@ -59,8 +61,14 @@ public sealed class FaceQuadtree
     /// are committed: committing first and paying later put the planet over budget, which cancelled every
     /// prefetch, which freed the budget again, and so on every frame.
     /// </param>
-    public void Update(SN.Vector3 cameraPos, PlanetConfig config, float approachSpeed, ref int remainingSplitBudget)
+    /// <param name="splitRatioLimit">
+    /// Only patches at least this urgent (<see cref="QuadNode.SplitUrgency"/>) may start a split. Finite right after a
+    /// patch was merged to make room for a more urgent one.
+    /// </param>
+    public void Update(SN.Vector3 cameraPos, PlanetConfig config, float approachSpeed, ref int remainingSplitBudget,
+        float splitRatioLimit = float.PositiveInfinity)
     {
+        _splitRatioLimit = splitRatioLimit;
         BlockedSplitRatio = float.PositiveInfinity;
         UpdateRecursive(Root, cameraPos, config, approachSpeed, ref remainingSplitBudget);
     }
@@ -118,7 +126,9 @@ public sealed class FaceQuadtree
         }
 
         // Children already allocated have their leaves reserved.
-        bool allowSplit = remainingSplitBudget >= 3 || node.HasPrefetchChildren;
+        bool allowSplit = node.HasPrefetchChildren
+            || (remainingSplitBudget >= 3
+                && (float.IsPositiveInfinity(_splitRatioLimit) || node.SplitUrgency(cameraPos, worldRadius) <= _splitRatioLimit));
         int minDepth = config.EditorCoverWholePlanet ? config.EditorMinLodDepth : 0;
         bool wantsSplit = node.IsLeaf && node.ShouldSplit(cameraPos, worldRadius, splitMult, config.MaxLodDepth, minDepth);
         bool shouldSplit = allowSplit && wantsSplit;

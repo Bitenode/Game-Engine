@@ -196,6 +196,8 @@
 					<StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
 						<ComboBox x:Name="CmbSystemPreset" Width="170" MinHeight="26" Height="26" FontSize="11" VerticalContentAlignment="Center"/>
 						<CheckBox x:Name="ChkReplaceOnGenerate" Content="Replace" FontSize="10.5" Foreground="#B5C7E4" VerticalAlignment="Center" Margin="2,0"/>
+						<CheckBox x:Name="ChkAttachOrbits" Content="Orbits" FontSize="10.5" Foreground="#B5C7E4" VerticalAlignment="Center" Margin="2,0"
+								  ToolTip.Tip="Give generated and newly added bodies an OrbitalBody so they orbit and run a day/night cycle in Play"/>
 						<Button x:Name="BtnGenerateSystem" Classes="ss-accent" Content="Generate System" Height="26"/>
 					</StackPanel>
 				</Border>
@@ -208,6 +210,8 @@
 					<Button x:Name="BtnAddMoon" Classes="ss-btn" Content="+ Moon" ToolTip.Tip="Add a moon orbiting the selected planet"/>
 					<Button x:Name="BtnAddStar" Classes="ss-btn" Content="+ Star"/>
 					<Button x:Name="BtnAddBelt" Classes="ss-btn" Content="+ Asteroid Belt"/>
+					<Button x:Name="BtnAddShip" Classes="ss-btn" Content="+ Spacecraft"
+							ToolTip.Tip="Add a flyable spacecraft that parks beside the player. Press E to board."/>
 					<Button x:Name="BtnEnsurePlayable" Classes="ss-btn" Content="Ensure Playable"
 							ToolTip.Tip="Add missing Space Skybox, Sun, Main Camera, and Player Spawner"/>
 					<Button x:Name="BtnRefresh" Classes="ss-btn" Content="Refresh"/>

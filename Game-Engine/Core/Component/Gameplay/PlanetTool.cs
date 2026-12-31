@@ -37,7 +37,18 @@ namespace Game_Engine.Core.Component
         SN.Vector3 _lastPaintHit;
         bool _hasLastPaintHit;
 
-        public void BindPlanet(PlanetTerrain planet) => _targetPlanet = planet;
+        public void BindPlanet(PlanetTerrain planet)
+        {
+            if (!ReferenceEquals(_targetPlanet, planet))
+            {
+                if (_wasPainting) _targetPlanet?.SaveVoxelEdits();
+                _wasPainting = false;
+                _hasLastPaintHit = false;
+            }
+            _targetPlanet = planet;
+        }
+
+        internal void ShiftCachedWorld(SN.Vector3 delta) => _lastPaintHit += delta;
 
         public override void Start()
         {

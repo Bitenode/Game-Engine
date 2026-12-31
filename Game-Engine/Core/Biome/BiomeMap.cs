@@ -187,10 +187,10 @@ public sealed class BiomeMap
     {
         var memo = t_memo ??= new ColumnSampleMemo<BiomeBlend[]>(2048);
         long tag = MemoTag;
-        System.Threading.Interlocked.Increment(ref Planet.ColumnSampleStats.BiomeCalls);
+        Planet.ColumnSampleStats.Mine.BiomeCalls++;
         if (memo.TryGet(this, tag, sphereDir, altitude, out var cached))
             return cached;
-        System.Threading.Interlocked.Increment(ref Planet.ColumnSampleStats.BiomeEvals);
+        Planet.ColumnSampleStats.Mine.BiomeEvals++;
 
         if (!TrySampleAtlasClimate(sphereDir, altitude, out float temperature, out float moisture))
         {
@@ -383,10 +383,32 @@ public sealed class BiomeMap
     public float GetMoisture(SN.Vector3 dir) => GetMoisture(dir, -1f);
 
     /// <summary>
-    /// Base moisture noise + water proximity boost − rain-shadow on ridge lee sides.
+    /// The part of the moisture that depends on the direction alone. One terrain height asks for the
+    /// climate at four or five altitudes, and rivers, ridges and mountain ranges were worked out again
+    /// for each of them. That was most of the time a surface bake took.
     /// </summary>
-    public float GetMoisture(SN.Vector3 dir, float altitude)
+    struct MoistureColumn
     {
+        public float Base;
+        public bool HasShadow;
+        public OrographicColumn Here, Up, Down;
+    }
+
+    struct OrographicColumn
+    {
+        public float Field;
+        public float Mountain;
+    }
+
+    [ThreadStatic] static ColumnSampleMemo<MoistureColumn>? t_moistureMemo;
+
+    MoistureColumn GetMoistureColumn(SN.Vector3 dir)
+    {
+        var memo = t_moistureMemo ??= new ColumnSampleMemo<MoistureColumn>(2048);
+        long tag = MemoTag;
+        if (memo.TryGet(this, tag, dir, 0f, out var column))
+            return column;
+
         float mScale = _noiseScale * _moistureNoiseScale;
         float noise = _moistNoise.Noise3D(dir.X * mScale, dir.Y * mScale, dir.Z * mScale);
         float moist = (noise + 1f) * 0.5f;
@@ -395,12 +417,26 @@ public sealed class BiomeMap
             moist += _config.MoistureBias + SampleLatitudeBandBias(dir, wantTemp: false);
 
         moist += SampleWaterMoistureBoost(dir);
-        moist -= SampleRainShadow(dir, altitude);
+
+        column = default;
+        column.Base = moist;
+        SampleRainShadowColumn(dir, ref column);
+        memo.Set(this, tag, dir, 0f, column);
+        return column;
+    }
+
+    /// <summary>
+    /// Base moisture noise + water proximity boost − rain-shadow on ridge lee sides.
+    /// </summary>
+    public float GetMoisture(SN.Vector3 dir, float altitude)
+    {
+        var column = GetMoistureColumn(dir);
+        float moist = column.Base;
+        moist -= RainShadow(column, altitude);
         moist += SampleWetlandMoistureBoost(dir, altitude);
 
         return Math.Clamp(moist, 0f, 1f);
     }
-
     /// <summary>0–1 climate moisture used to bias shore sand (no biome recursion).</summary>
     public float SampleShoreClimateWeight(SN.Vector3 dir, float altitude = -1f)
     {
@@ -481,16 +517,16 @@ public sealed class BiomeMap
         return prox * boost;
     }
 
-    float SampleRainShadow(SN.Vector3 dir, float altitude)
+    void SampleRainShadowColumn(SN.Vector3 dir, ref MoistureColumn column)
     {
         if (_config == null)
-            return 0f;
+            return;
 
         float strength = Math.Clamp(_config.RainShadowStrength, 0f, 1.5f);
         float ridge = Math.Max(0f, _config.RidgeStrength);
         bool hasMountains = _config.MountainRanges is { Length: > 0 };
         if (strength <= 1e-4f || (ridge <= 1e-4f && _ridgeNoise == null && !hasMountains))
-            return 0f;
+            return;
 
         // Prevailing wind along +X in tangent space (constant planet wind for bake cost).
         var wind = SN.Vector3.Normalize(new SN.Vector3(1f, 0.15f, 0.35f));
@@ -504,45 +540,63 @@ public sealed class BiomeMap
 
         float width = Math.Clamp(_config.RainShadowWidth, 0.02f, 0.5f);
         float step = Math.Clamp(width * 0.12f, 0.006f, 0.04f);
-        float hHere = RoughOrographicHeight(dir, altitude);
-        float hUp = RoughOrographicHeight(SN.Vector3.Normalize(dir - windTan * step), altitude);
-        float hDown = RoughOrographicHeight(SN.Vector3.Normalize(dir + windTan * step), altitude);
+        column.HasShadow = true;
+        column.Here = SampleOrographicColumn(dir);
+        column.Up = SampleOrographicColumn(SN.Vector3.Normalize(dir - windTan * step));
+        column.Down = SampleOrographicColumn(SN.Vector3.Normalize(dir + windTan * step));
+    }
+
+    float RainShadow(in MoistureColumn column, float altitude)
+    {
+        if (!column.HasShadow || _config == null)
+            return 0f;
+
+        float strength = Math.Clamp(_config.RainShadowStrength, 0f, 1.5f);
+        float ridge = Math.Max(0f, _config.RidgeStrength);
+        float width = Math.Clamp(_config.RainShadowWidth, 0.02f, 0.5f);
+        float hHere = RoughOrographicHeight(column.Here, altitude);
+        float hUp = RoughOrographicHeight(column.Up, altitude);
+        float hDown = RoughOrographicHeight(column.Down, altitude);
 
         // Lee side: downhill along wind (hUp > hHere > hDown) with a ridge or MountainRange nearby.
         float drop = Math.Clamp((hUp - hDown) * 0.5f, 0f, 1f);
-        float mountainHere = hasMountains ? PlanetSurfaceUtility.SampleMountainRangeRidgeMask(_config, dir) : 0f;
-        float ridgePresence = Math.Clamp(MathF.Max(ridge * 0.35f + hHere * 0.65f, mountainHere), 0f, 1f);
+        float ridgePresence = Math.Clamp(MathF.Max(ridge * 0.35f + hHere * 0.65f, column.Here.Mountain), 0f, 1f);
         // Wider authored shadows stretch the lee influence gently.
         float widthScale = Math.Clamp(0.65f + width * 2.5f, 0.65f, 1.6f);
         return drop * ridgePresence * strength * widthScale;
     }
 
-    float RoughOrographicHeight(SN.Vector3 dir, float altitude)
+    bool UsesRidgeField => _ridgeNoise != null && _config != null && _config.RidgeStrength > 0f;
+
+    OrographicColumn SampleOrographicColumn(SN.Vector3 dir)
     {
-        float h = altitude >= 0f ? altitude : 0.45f;
-        if (_ridgeNoise != null && _config != null && _config.RidgeStrength > 0f)
+        OrographicColumn column = default;
+        if (UsesRidgeField)
         {
-            float r = Math.Clamp(_ridgeNoise.Sample3D(
-                dir.X * _config.Radius,
+            float r = Math.Clamp(_ridgeNoise!.Sample3D(
+                dir.X * _config!.Radius,
                 dir.Y * _config.Radius,
                 dir.Z * _config.Radius), 0f, 1f);
-            h = Math.Clamp(h * 0.35f + r * Math.Clamp(_config.RidgeStrength, 0f, 2f) * 0.5f, 0f, 1f);
+            column.Field = r * Math.Clamp(_config.RidgeStrength, 0f, 2f) * 0.5f;
         }
         else
         {
             // Fallback: large-scale moisture noise as a stand-in ridge field.
             float n = _moistNoise.Noise3D(dir.X * 1.7f, dir.Y * 1.7f, dir.Z * 1.7f);
-            h = Math.Clamp(h * 0.5f + (n * 0.5f + 0.5f) * 0.5f, 0f, 1f);
+            column.Field = (n * 0.5f + 0.5f) * 0.5f;
         }
 
         if (_config?.MountainRanges is { Length: > 0 })
-        {
-            float mRidge = PlanetSurfaceUtility.SampleMountainRangeRidgeMask(_config, dir);
-            if (mRidge > h) h = mRidge;
-        }
-        return h;
+            column.Mountain = PlanetSurfaceUtility.SampleMountainRangeRidgeMask(_config, dir);
+        return column;
     }
 
+    float RoughOrographicHeight(in OrographicColumn column, float altitude)
+    {
+        float h = altitude >= 0f ? altitude : 0.45f;
+        h = Math.Clamp(h * (UsesRidgeField ? 0.35f : 0.5f) + column.Field, 0f, 1f);
+        return column.Mountain > h ? column.Mountain : h;
+    }
     float SampleLatitudeBandBias(SN.Vector3 dir, bool wantTemp)
     {
         var bands = _config?.LatitudeBands;

@@ -42,6 +42,7 @@ namespace Game_Engine.Core
             _cachedBaseColor = null;
             _cachedUnderColor = null;
             _cachedHasUnder = null;
+            s_biomeTexSets.Clear();
             _biomeTexDirty = true;
             ClearMeshMetadata();
         }
@@ -1537,10 +1538,7 @@ namespace Game_Engine.Core
             s_projectedDecalPass = projectedDecals;
             try
             {
-                foreach (var root in SceneService.Root)
-                {
-                    GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
-                }
+                GatherSceneDrawItems(view, proj, planes, opaqueItems, transparentItems, allowReuse: false);
             }
             finally { s_projectedDecalPass = false; }
 
@@ -2552,6 +2550,8 @@ namespace Game_Engine.Core
                 shader.SetFloat("uEnvIntensity", 0f);
                 shader.SetFloat("uEnvMaxMip", 0f);
                 EnvironmentLighting.BindAmbient(gl, shader, worldPos, allowProbes: false);
+                if (shader.GetUniformLocation("uHasLightProbeSample") >= 0)
+                    shader.SetInt("uHasLightProbeSample", 0);
                 return;
             }
 
@@ -2586,6 +2586,7 @@ namespace Game_Engine.Core
             }
 
             EnvironmentLighting.BindAmbient(gl, shader, worldPos);
+            LightProbeVolume.BindForwardSample(shader, worldPos);
 
             if (cube != null && intensity > 0.001f)
             {
@@ -2897,6 +2898,322 @@ namespace Game_Engine.Core
         }
 
         // ---------- Internal traversal ----------
+
+        private struct CachedRenderable
+        {
+            public GameObject GO;
+            public MeshFilter MF;
+            public MeshRenderer MR;
+            public Mesh Mesh;
+            public SN.Matrix4x4 World;
+            public Sphere LocalSphere;
+            public Terrain? Terrain;
+            public Tree? Tree;
+            public TreeLOD? TreeLOD;
+            public Water? Water;
+        }
+
+        [ThreadStatic] private static List<CachedRenderable>? s_frameRenderables;
+        [ThreadStatic] private static StaticRenderBvh? s_frameRenderBvh;
+        [ThreadStatic] private static List<int>? s_bvhQueryScratch;
+        [ThreadStatic] private static long s_bvhFrame = -1;
+        [ThreadStatic] private static long s_bvhSceneGen = -1;
+        [ThreadStatic] private static bool s_bvhSkipVeg;
+        [ThreadStatic] private static int s_bvhRebaseCount = -1;
+
+        /// <summary>
+        /// Collect visible draw items using a per-frame <see cref="StaticRenderBvh"/> when the scene has
+        /// at least <see cref="StaticRenderBvh.BvhThreshold"/> renderables (reused across GBuffer, ForwardOverlays,
+        /// and multi-pass views in the same frame), falling back directly to linear traversal for small scenes.
+        /// </summary>
+        private static void GatherSceneDrawItems(
+            in SN.Matrix4x4 view,
+            in SN.Matrix4x4 proj,
+            Plane[] planes,
+            List<DrawItem> opaque,
+            List<DrawItem> transparent,
+            bool allowReuse)
+        {
+            var renderables = s_frameRenderables ??= new List<CachedRenderable>(256);
+            var bvh = s_frameRenderBvh ??= new StaticRenderBvh();
+            long curFrame = Time.frameCount;
+            long curGen = SceneService.SceneGeneration;
+            int curRebase = FloatingOrigin.RebaseCount;
+
+            bool cacheValid = allowReuse
+                && s_bvhFrame == curFrame
+                && s_bvhSceneGen == curGen
+                && s_bvhSkipVeg == SkipPlanetVegetationDraws
+                && s_bvhRebaseCount == curRebase
+                && renderables.Count >= StaticRenderBvh.BvhThreshold
+                && bvh.UsesBvh;
+
+            if (!cacheValid)
+            {
+                renderables.Clear();
+                bvh.Clear();
+                var roots = SceneService.Root;
+                for (int r = 0; r < roots.Count; r++)
+                    CollectRenderables(roots[r], SN.Matrix4x4.Identity, renderables);
+
+                if (renderables.Count >= StaticRenderBvh.BvhThreshold)
+                {
+                    for (int i = 0; i < renderables.Count; i++)
+                    {
+                        var cr = renderables[i];
+                        StaticRenderBvh.SphereToWorldAabb(cr.LocalSphere.Center, cr.LocalSphere.Radius, in cr.World, out var bMin, out var bMax);
+                        bvh.Add(i, bMin, bMax);
+                    }
+                    bvh.Build();
+                }
+
+                s_bvhFrame = curFrame;
+                s_bvhSceneGen = curGen;
+                s_bvhSkipVeg = SkipPlanetVegetationDraws;
+                s_bvhRebaseCount = curRebase;
+            }
+
+            if (bvh.UsesBvh)
+            {
+                Span<SN.Vector4> planeVecs = stackalloc SN.Vector4[planes.Length];
+                for (int i = 0; i < planes.Length; i++)
+                    planeVecs[i] = new SN.Vector4(planes[i].A, planes[i].B, planes[i].C, planes[i].D);
+
+                var hits = s_bvhQueryScratch ??= new List<int>(256);
+                bvh.QueryFrustum(planeVecs, hits);
+
+                for (int h = 0; h < hits.Count; h++)
+                {
+                    var cr = renderables[hits[h]];
+                    if (!cr.GO.Enabled || !cr.MF.Enabled || !cr.MR.Enabled || cr.MR.Wireframe) continue;
+                    var world = cr.GO.Transform.LocalToWorldMatrix;
+                    var sph = cr.LocalSphere;
+                    if (!SphereInsideFrustum(ref sph, world, planes)) continue;
+                    EmitDrawItem(in cr, in world, in view, in proj, opaque, transparent);
+                }
+                return;
+            }
+
+            // Linear fallback for small scenes (< 64 renderables) — zero BVH overhead.
+            for (int i = 0; i < renderables.Count; i++)
+            {
+                var cr = renderables[i];
+                var sph = cr.LocalSphere;
+                if (!SphereInsideFrustum(ref sph, cr.World, planes)) continue;
+                EmitDrawItem(in cr, in cr.World, in view, in proj, opaque, transparent);
+            }
+        }
+
+        private static void CollectRenderables(GameObject go, in SN.Matrix4x4 parentWorld, List<CachedRenderable> dst)
+        {
+            if (!go.Enabled) return;
+            if (go.Name != null && (go.Name.StartsWith("PlanetChunk_") || go.Name == "PlanetWater"))
+                return;
+            if (SkipPlanetVegetationDraws && IsPlanetVegetationDrawName(go.Name))
+                return;
+            if (go.Name != null && go.Name.StartsWith("chunk_"))
+            {
+                var bh = go.Behaviors;
+                for (int k = 0; k < bh.Count; k++)
+                    if (bh[k] is MeshRenderer cmr) { if (!cmr.Enabled) return; break; }
+            }
+
+            var world = TransformUtil.WorldFromTransform(go.Transform) * parentWorld;
+
+            Terrain? terrain = null;
+            Tree? tree = null;
+            TreeLOD? treeLod = null;
+            Water? water = null;
+            foreach (var b in go.Behaviors.Each())
+            {
+                if (terrain == null && b is Terrain tt && tt.Enabled) terrain = tt;
+                if (tree == null && b is Tree tr && tr.Enabled) tree = tr;
+                if (treeLod == null && b is TreeLOD tl && tl.Enabled) treeLod = tl;
+                if (water == null && b is Water w && w.Enabled) water = w;
+            }
+            if (terrain == null && go.Parent != null)
+            {
+                foreach (var b in go.Parent.Behaviors.Each())
+                    if (b is Terrain tt && tt.Enabled) { terrain = tt; break; }
+            }
+            if (tree == null)
+            {
+                var ancestor = go.Parent;
+                int hops = 0;
+                while (ancestor != null && tree == null && hops < 6)
+                {
+                    foreach (var b in ancestor.Behaviors.Each())
+                        if (b is Tree tr && tr.Enabled) { tree = tr; break; }
+                    ancestor = ancestor.Parent;
+                    hops++;
+                }
+            }
+
+            var behaviors = go.Behaviors;
+            int nextMR = 0;
+            for (int i = 0; i < behaviors.Count; i++)
+            {
+                if (behaviors[i] is MeshFilter f && f.Enabled)
+                {
+                    var mesh = f.Mesh;
+                    if (mesh == null) continue;
+                    if (!TryPairMeshRendererForFilter(behaviors, ref nextMR, mesh, out var mr) || mr == null || mr.Wireframe)
+                        continue;
+                    if (terrain != null && ReferenceEquals(go, terrain.gameObject) && terrain.IsChunkedRenderingActive)
+                        continue;
+
+                    dst.Add(new CachedRenderable
+                    {
+                        GO = go,
+                        MF = f,
+                        MR = mr,
+                        Mesh = mesh,
+                        World = world,
+                        LocalSphere = GetMeshSphere(mesh),
+                        Terrain = terrain,
+                        Tree = tree,
+                        TreeLOD = treeLod,
+                        Water = water
+                    });
+                }
+            }
+
+            var ch = go.Children;
+            for (int i = 0; i < ch.Count; i++)
+                CollectRenderables(ch[i], world, dst);
+        }
+
+        private static void EmitDrawItem(
+            in CachedRenderable cr,
+            in SN.Matrix4x4 world,
+            in SN.Matrix4x4 view,
+            in SN.Matrix4x4 proj,
+            List<DrawItem> opaque,
+            List<DrawItem> transparent)
+        {
+            var surface = new Size(1920, 1080);
+            var lodMesh = MeshLod.EnsureProceduralLod(cr.MF, world, view, proj, surface);
+            if (lodMesh == null) return;
+
+            var mat = cr.MR.Material;
+            bool isTransparent = mat?.Transparent == true || cr.MR.Color.A < 255;
+            if (!isTransparent && mat != null && !string.IsNullOrWhiteSpace(mat.ShaderAssetPath))
+            {
+                var absShader = ResolveShaderAbsPath(mat.ShaderAssetPath);
+                var schema = ShaderFileParser.GetCachedSchema(absShader);
+                if (schema != null && (schema.RenderState.Queue == ShaderRenderQueue.Transparent
+                    || schema.RenderState.Queue == ShaderRenderQueue.Overlay))
+                {
+                    isTransparent = true;
+                }
+            }
+
+            float sortZ = 0f;
+            if (isTransparent)
+            {
+                var wv = world * view;
+                var centerV = SN.Vector3.Transform(cr.LocalSphere.Center, wv);
+                sortZ = centerV.Z;
+            }
+
+            var skinned = cr.MR as SkinnedMeshRenderer;
+            if (skinned != null)
+                skinned.EnsureBoneMatrices();
+
+            var item = new DrawItem
+            {
+                SortZ = sortZ,
+                World = world,
+                MF = cr.MF,
+                MR = cr.MR,
+                Mat = mat,
+                IsTransparent = isTransparent,
+                Terrain = cr.Terrain,
+                Tree = cr.Tree,
+                TreeLOD = cr.TreeLOD,
+                Water = cr.Water,
+                Skinned = skinned
+            };
+
+            if (isTransparent)
+                transparent.Add(item);
+            else
+                opaque.Add(item);
+        }
+
+        private static void BindPlanetForwardLightsAndProbes(ShaderProgram planetShader, SN.Vector3 camPos)
+        {
+            LightProbeVolume.BindForwardSample(planetShader, camPos);
+
+            if (planetShader.GetUniformLocation("uPlanetClusteredLights") < 0)
+                return;
+
+            var clusters = ClusteredLightSystem.Active;
+            if (clusters is { Ready: true })
+            {
+                planetShader.SetInt("uPlanetClusteredLights", 1);
+                planetShader.SetInt("uPlanetFwdLightCount", 0);
+                clusters.Bind(planetShader, 11);
+                return;
+            }
+
+            planetShader.SetInt("uPlanetClusteredLights", 0);
+
+            var posArr = s_planetFwdPosRange ??= new SN.Vector4[ForwardLightSelector.MaxPerObject];
+            var colArr = s_planetFwdColor ??= new SN.Vector4[ForwardLightSelector.MaxPerObject];
+            var dirArr = s_planetFwdDirType ??= new SN.Vector4[ForwardLightSelector.MaxPerObject];
+            var coneArr = s_planetFwdCone ??= new SN.Vector4[ForwardLightSelector.MaxPerObject];
+
+            int maxLights = ProjectQualitySettings.Current.EffectiveLightsPerObject(ForwardLightSelector.MaxPerObject);
+            int count = 0;
+            Span<float> scores = stackalloc float[ForwardLightSelector.MaxPerObject];
+            var lights = Light.AllLights;
+            for (int i = 0; i < lights.Count; i++)
+            {
+                var l = lights[i];
+                if (l is not { IsActiveAndEnabled: true, gameObject: not null }) continue;
+                if (l.Type == LightType.Directional || l.Intensity <= 0.01f || l.Range <= 0.05f) continue;
+
+                var lp = l.GetWorldPosition();
+                float dist = SN.Vector3.Distance(camPos, lp);
+                float score = l.GetShaderIntensity() / MathF.Max(1f, dist - l.Range * 0.5f + 1f);
+
+                int slot = count;
+                if (count < maxLights)
+                {
+                    count++;
+                }
+                else
+                {
+                    int worst = 0;
+                    for (int k = 1; k < maxLights; k++)
+                        if (scores[k] < scores[worst]) worst = k;
+                    if (score <= scores[worst]) continue;
+                    slot = worst;
+                }
+
+                scores[slot] = score;
+                var col = ProjectQualitySettings.ColorToShader(l.GetFilteredColor01());
+                posArr[slot] = new SN.Vector4(lp, l.Range);
+                colArr[slot] = new SN.Vector4(col, l.GetShaderIntensity());
+                bool isSpot = l.Type == LightType.Spot;
+                var dir = isSpot ? l.GetWorldDirection() : -SN.Vector3.UnitY;
+                dir = dir.LengthSquared() > 1e-8f ? SN.Vector3.Normalize(dir) : -SN.Vector3.UnitZ;
+                dirArr[slot] = new SN.Vector4(dir, isSpot ? 1f : 0f);
+                float cosIn = isSpot ? MathF.Cos(Math.Clamp(l.InnerAngle, 0.5f, 89f) * MathF.PI / 180f) : 1f;
+                float cosOut = isSpot ? MathF.Cos(Math.Clamp(l.OuterAngle, 1f, 90f) * MathF.PI / 180f) : 0f;
+                coneArr[slot] = new SN.Vector4(cosIn, cosOut, -1f, l.GetFalloffMode(ProjectQualitySettings.LinearActive));
+            }
+
+            planetShader.SetInt("uPlanetFwdLightCount", count);
+            if (count > 0)
+            {
+                planetShader.SetVector4Array("uPlanetFwdPosRange", posArr.AsSpan(0, count));
+                planetShader.SetVector4Array("uPlanetFwdColor", colArr.AsSpan(0, count));
+                planetShader.SetVector4Array("uPlanetFwdDirType", dirArr.AsSpan(0, count));
+                planetShader.SetVector4Array("uPlanetFwdCone", coneArr.AsSpan(0, count));
+            }
+        }
 
         private static void GatherDrawItems(
             GameObject go,
@@ -3914,8 +4231,7 @@ namespace Game_Engine.Core
             s_projectedDecalPass = DecalRenderer.Active?.CanRenderDeferred(gl) == true;
             try
             {
-                foreach (var root in SceneService.Root)
-                    GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
+                GatherSceneDrawItems(view, proj, planes, opaqueItems, transparentItems, allowReuse: false);
             }
             finally { s_projectedDecalPass = false; }
             SkipPlanetVegetationDraws = prevSkipG;
@@ -4187,6 +4503,9 @@ namespace Game_Engine.Core
             // Point/spot shadow atlas (unit 5)
             LocalShadowAtlas.BindActive(gl, deferredShader, 5);
 
+            // Interior / cave 3D light probe volume (unit 15 — always bound with 1x1x1 fallback)
+            LightProbeVolume.BindToDeferredShader(gl, deferredShader, camPos, 15);
+
             // Draw fullscreen quad — do not write depth here; scene FBO depth is filled by the
             // gbuffer→scene blit in GameView so forward overlays (terrain) depth-test correctly.
             gl.Disable(EnableCap.DepthTest);
@@ -4270,8 +4589,7 @@ namespace Game_Engine.Core
             s_projectedDecalPass = projectedDecals;
             try
             {
-                foreach (var root in SceneService.Root)
-                    GatherDrawItems(root, SN.Matrix4x4.Identity, view, proj, planes, opaqueItems, transparentItems);
+                GatherSceneDrawItems(view, proj, planes, opaqueItems, transparentItems, allowReuse: true);
             }
             finally { s_projectedDecalPass = false; }
             SkipPlanetVegetationDraws = prevSkipF;
@@ -4640,18 +4958,62 @@ namespace Game_Engine.Core
             bool linear = ProjectQualitySettings.LinearActive;
             volFogShader.SetVector3("uLightColor", ProjectQualitySettings.ColorToShader(lightColor, linear));
 
-            volFogShader.SetFloat("uFogDensity", settings.VolumetricFogDensity);
+            bool globalFogOn = settings.VolumetricFogEnabled;
+            volFogShader.SetFloat("uFogDensity", globalFogOn ? settings.VolumetricFogDensity : 0f);
             volFogShader.SetFloat("uFogAnisotropy", settings.VolumetricFogAnisotropy);
             volFogShader.SetFloat("uFogScattering", settings.VolumetricFogScattering);
             volFogShader.SetFloat("uFogHeightFalloff", settings.VolumetricFogHeightFalloff);
             volFogShader.SetFloat("uFogBaseHeight", settings.VolumetricFogBaseHeight);
             volFogShader.SetFloat("uFogNoiseScale", settings.VolumetricFogNoiseScale);
             volFogShader.SetFloat("uFogNoiseSpeed", settings.VolumetricFogNoiseSpeed);
-            volFogShader.SetFloat("uFogMaxDistance", settings.VolumetricFogMaxDistance);
+            float maxFogDist = globalFogOn ? settings.VolumetricFogMaxDistance : MathF.Max(settings.VolumetricFogMaxDistance, 160f);
+            volFogShader.SetFloat("uFogMaxDistance", maxFogDist);
             volFogShader.SetVector3("uFogColor", ProjectQualitySettings.ColorToShader(settings.VolumetricFogColor, linear));
             int fogSteps = Math.Clamp(settings.VolumetricFogSteps, 4, 64);
             volFogShader.SetInt("uFogSteps", fogSteps);
             volFogShader.SetFloat("uTime", time);
+
+            // Spherical planet radial height for volumetric fog (nearest active planet within 2.5x radius).
+            SN.Vector3 fogPlanetCenter = SN.Vector3.Zero;
+            float fogPlanetRadius = 0f;
+            float bestPlanetDist = float.PositiveInfinity;
+            var activePlanets = PlanetTerrain.ActivePlanets;
+            for (int pi = 0; pi < activePlanets.Count; pi++)
+            {
+                var p = activePlanets[pi];
+                if (p == null || !p.IsActiveAndEnabled) continue;
+                var pc = p.GetWorldCenter();
+                float pr = MathF.Max(1f, (p.Config?.Radius ?? p.Radius) * p.GetWorldRadiusScale());
+                float d = SN.Vector3.Distance(camPos, pc);
+                if (d < pr * 2.5f && d < bestPlanetDist)
+                {
+                    bestPlanetDist = d;
+                    fogPlanetCenter = pc;
+                    fogPlanetRadius = pr;
+                }
+            }
+            volFogShader.SetVector3("uFogPlanetCenter", fogPlanetCenter);
+            volFogShader.SetFloat("uFogPlanetRadius", fogPlanetRadius);
+
+            // Localized FogVolume regions (caves, interiors, mist pockets)
+            Span<PackedFogVolume> packedVols = stackalloc PackedFogVolume[FogVolume.MaxShaderVolumes];
+            int volCount = FogVolume.PackNearest(camPos, linear, packedVols);
+            volFogShader.SetInt("uFogVolumeCount", volCount);
+            if (volCount > 0)
+            {
+                var mats = s_fogVolMats ??= new SN.Matrix4x4[FogVolume.MaxShaderVolumes];
+                var cols = s_fogVolCols ??= new SN.Vector4[FogVolume.MaxShaderVolumes];
+                var prms = s_fogVolParams ??= new SN.Vector4[FogVolume.MaxShaderVolumes];
+                for (int vi = 0; vi < volCount; vi++)
+                {
+                    mats[vi] = packedVols[vi].WorldToUnit;
+                    cols[vi] = packedVols[vi].ColorDensity;
+                    prms[vi] = packedVols[vi].Params;
+                }
+                volFogShader.SetMatrix4Array("uFogVolInvWorld", mats.AsSpan(0, volCount));
+                volFogShader.SetVector4Array("uFogVolColorDensity", cols.AsSpan(0, volCount));
+                volFogShader.SetVector4Array("uFogVolParams", prms.AsSpan(0, volCount));
+            }
             // Animated IGN hides banding without TAA. With TAA the offset must stay put or fog flickers
             // across the whole frame as history rejects the changing dither.
             if (stabilizeJitter)
@@ -4715,6 +5077,13 @@ namespace Game_Engine.Core
         // ══════════════════════════════════════════════════════════
 
         [ThreadStatic] private static SN.Matrix4x4[]? s_volFogShadowVps;
+        [ThreadStatic] private static SN.Matrix4x4[]? s_fogVolMats;
+        [ThreadStatic] private static SN.Vector4[]? s_fogVolCols;
+        [ThreadStatic] private static SN.Vector4[]? s_fogVolParams;
+        [ThreadStatic] private static SN.Vector4[]? s_planetFwdPosRange;
+        [ThreadStatic] private static SN.Vector4[]? s_planetFwdColor;
+        [ThreadStatic] private static SN.Vector4[]? s_planetFwdDirType;
+        [ThreadStatic] private static SN.Vector4[]? s_planetFwdCone;
 
         // Reusable scratch buffers for zero-allocation nearest point-light gathering
         [ThreadStatic] private static Light?[]? s_nearestPointSlots;
@@ -5709,6 +6078,9 @@ namespace Game_Engine.Core
             planetShader.SetVector3("uAtmoHorizonTint", atmo.HorizonTint);
             planetShader.SetVector3("uAtmoSkyTint", atmo.SkyTint);
 
+            // Forward planet terrain multi-light + interior cave probe binding (skipped silently on GBUFFER_PASS).
+            BindPlanetForwardLightsAndProbes(planetShader, camPos);
+
             // Units 7..10: 4-cascade CSM shadows (or single shadowFBO / safe 2D fallback so
             // no sampler2D shadow uniform remains on unit 0 where uBiomeTexArray is sampler2DArray).
             BindShadowMapsToShader(
@@ -6053,6 +6425,7 @@ namespace Game_Engine.Core
 
         public static void ResetBiomeTexDebug()
         {
+            s_biomeTexSets.Clear();
             _biomeTexDirty = true;
             _biomeLoadCursor = 0;
 #if XBOX_UWP
@@ -6102,6 +6475,43 @@ namespace Game_Engine.Core
             wetness = BiomeWeatherRuntime.Wetness;
             snowCoverage = BiomeWeatherRuntime.EffectiveSnowCover;
             weatherOn = (wetness > 0.02f || snowCoverage > 0.02f) ? 1f : 0f;
+        }
+
+        private sealed class CachedBiomeTexSet
+        {
+            public string TopArrayKey = "planet:biome_top";
+            public string UnderArrayKey = "planet:biome_under";
+            public Texture2D?[] TopTex = new Texture2D?[8];
+            public Texture2D?[] UnderTex = new Texture2D?[MaxBoundUnderBiomes];
+            public int[] HasUnder = new int[8];
+            public SN.Vector3[] UnderColor = new SN.Vector3[8];
+        }
+
+        private static readonly Dictionary<string, CachedBiomeTexSet> s_biomeTexSets = new(StringComparer.Ordinal);
+
+        private static string ComputeBiomeSetKey(Game_Engine.Core.Biome.BiomeDefinition[] biomes)
+        {
+            var sb = new System.Text.StringBuilder(256);
+            int n = Math.Min(8, biomes.Length);
+            for (int i = 0; i < n; i++)
+            {
+                sb.Append(biomes[i].TopTexturePath ?? "");
+                sb.Append('|');
+                sb.Append(biomes[i].UnderTexturePath ?? "");
+                sb.Append(';');
+            }
+            return sb.ToString();
+        }
+
+        private static string ShortStableHash(string s)
+        {
+            ulong h = 14695981039346656037UL;
+            for (int i = 0; i < s.Length; i++)
+            {
+                h ^= s[i];
+                h *= 1099511628211UL;
+            }
+            return h.ToString("x16");
         }
 
         private static void BindBiomeTextures(GL gl, ShaderProgram shader, ResourceCache cache,
@@ -6203,114 +6613,6 @@ namespace Game_Engine.Core
                 if (_biomeLoadCursor >= biomeCount)
                     _biomeTexDirty = false;
             }
-#else
-            // Desktop editor Game View: load every biome in one rebuild (pre-Xbox behavior).
-            bool needRebuild = _biomeTexDirty;
-            if (!needRebuild)
-            {
-                for (int i = 0; i < 8 && i < biomes.Length; i++)
-                {
-                    if (_boundBiomePaths![i] != biomes[i].TopTexturePath
-                        || _boundBiomeUnderPaths![i] != biomes[i].UnderTexturePath)
-                    { needRebuild = true; break; }
-                }
-            }
-
-            if (needRebuild)
-            {
-                Log.Info("[BiomeTex] Rebuilding biome texture bindings...");
-
-                for (int i = 0; i < 8 && i < biomes.Length; i++)
-                {
-                    var b = biomes[i];
-                    _boundBiomePaths![i] = b.TopTexturePath;
-                    _boundBiomeUnderPaths![i] = b.UnderTexturePath;
-                    _boundBiomeTex2D[i] = null;
-                    _boundBiomeUnderTex2D![i] = null;
-                    _cachedHasUnder![i] = 0;
-
-                    if (!string.IsNullOrWhiteSpace(b.TopTexturePath))
-                    {
-                        try
-                        {
-                            var tex2d = TryLoadLayerTexture(b.TopTexturePath);
-                            if (tex2d != null)
-                            {
-                                _boundBiomeTex2D[i] = tex2d;
-                                Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}': {tex2d.Width}x{tex2d.Height} OK");
-                            }
-                            else
-                                Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}': file not found '{b.TopTexturePath}'");
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}' EXCEPTION: {ex.Message}");
-                        }
-                    }
-
-                    _cachedTiling![i] = b.TopTiling;
-                    _cachedUnderTiling![i] = Math.Max(0.25f, b.UnderTiling);
-                    _cachedBaseColor![i] = new SN.Vector3(b.BaseColorR, b.BaseColorG, b.BaseColorB);
-
-                    var underCol = new SN.Vector3(
-                        Math.Max(b.BaseColorR * 0.6f, 0.12f),
-                        Math.Max(b.BaseColorG * 0.5f, 0.1f),
-                        Math.Max(b.BaseColorB * 0.5f, 0.1f));
-                    if (!string.IsNullOrWhiteSpace(b.UnderTexturePath))
-                    {
-                        try
-                        {
-                            var underTex = TryLoadLayerTexture(b.UnderTexturePath);
-                            if (underTex != null)
-                            {
-                                if (i < MaxBoundUnderBiomes)
-                                {
-                                    _boundBiomeUnderTex2D![i] = underTex;
-                                    _cachedHasUnder![i] = 1;
-                                    Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}' under: {underTex.Width}x{underTex.Height} OK");
-                                }
-                                else
-                                {
-                                    var pixels = underTex.Rgba;
-                                    long rSum = 0, gSum = 0, bSum = 0;
-                                    int step = Math.Max(1, pixels.Length / 256);
-                                    int samples = 0;
-                                    for (int px = 0; px < pixels.Length; px += step * 4)
-                                    {
-                                        if (px + 2 < pixels.Length)
-                                        {
-                                            rSum += pixels[px]; gSum += pixels[px + 1]; bSum += pixels[px + 2];
-                                            samples++;
-                                        }
-                                    }
-                                    if (samples > 0)
-                                        underCol = new SN.Vector3(
-                                            rSum / (samples * 255f), gSum / (samples * 255f), bSum / (samples * 255f));
-                                }
-                            }
-                        }
-                        catch { /* fall back to darkened base */ }
-                    }
-                    _cachedUnderColor![i] = underCol;
-                }
-
-                for (int i = biomes.Length; i < 8; i++)
-                {
-                    _boundBiomePaths![i] = "";
-                    _boundBiomeUnderPaths![i] = "";
-                    _boundBiomeTex2D[i] = null;
-                    _boundBiomeUnderTex2D![i] = null;
-                    _cachedHasUnder![i] = 0;
-                    _cachedTiling![i] = 24f;
-                    _cachedUnderTiling![i] = 10f;
-                    _cachedBaseColor![i] = new SN.Vector3(0.5f);
-                    _cachedUnderColor![i] = new SN.Vector3(0.22f);
-                }
-
-                _biomeLoadCursor = Math.Min(8, biomes.Length);
-                _biomeTexDirty = false;
-            }
-#endif
 
             // Unit 0: 8-layer biome top albedo texture array (GL_TEXTURE_2D_ARRAY)
             // Unit 1: 4-layer biome under/cliff albedo texture array (GL_TEXTURE_2D_ARRAY)
@@ -6345,6 +6647,125 @@ namespace Game_Engine.Core
                 shader.SetVector3(UniformNames.At("uBiomeUnderColor", i), underCol);
                 shader.SetFloat(UniformNames.At("uBiomeHasUnder", i), _cachedHasUnder![i]);
             }
+#else
+            // Desktop: cache per unique biome-texture signature so multi-planet scenes with different
+            // biome graphs build each GL_TEXTURE_2D_ARRAY once instead of thrashing every frame.
+            string setKey = ComputeBiomeSetKey(biomes);
+            if (!s_biomeTexSets.TryGetValue(setKey, out var set))
+            {
+                string hash = ShortStableHash(setKey);
+                set = new CachedBiomeTexSet
+                {
+                    TopArrayKey = $"planet:biome_top:{hash}",
+                    UnderArrayKey = $"planet:biome_under:{hash}"
+                };
+
+                Log.Info($"[BiomeTex] Building cached biome texture set ({hash[..8]})...");
+                for (int i = 0; i < 8; i++)
+                {
+                    if (i < biomes.Length)
+                    {
+                        var b = biomes[i];
+                        if (!string.IsNullOrWhiteSpace(b.TopTexturePath))
+                        {
+                            try
+                            {
+                                var tex2d = TryLoadLayerTexture(b.TopTexturePath);
+                                if (tex2d != null)
+                                {
+                                    set.TopTex[i] = tex2d;
+                                    Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}': {tex2d.Width}x{tex2d.Height} OK");
+                                }
+                                else
+                                    Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}': file not found '{b.TopTexturePath}'");
+                            }
+                            catch (Exception ex)
+                            {
+                                Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}' EXCEPTION: {ex.Message}");
+                            }
+                        }
+
+                        var underCol = new SN.Vector3(
+                            Math.Max(b.BaseColorR * 0.6f, 0.12f),
+                            Math.Max(b.BaseColorG * 0.5f, 0.1f),
+                            Math.Max(b.BaseColorB * 0.5f, 0.1f));
+                        if (!string.IsNullOrWhiteSpace(b.UnderTexturePath))
+                        {
+                            try
+                            {
+                                var underTex = TryLoadLayerTexture(b.UnderTexturePath);
+                                if (underTex != null)
+                                {
+                                    if (i < MaxBoundUnderBiomes)
+                                    {
+                                        set.UnderTex[i] = underTex;
+                                        set.HasUnder[i] = 1;
+                                        Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}' under: {underTex.Width}x{underTex.Height} OK");
+                                    }
+                                    else
+                                    {
+                                        var pixels = underTex.Rgba;
+                                        long rSum = 0, gSum = 0, bSum = 0;
+                                        int step = Math.Max(1, pixels.Length / 256);
+                                        int samples = 0;
+                                        for (int px = 0; px < pixels.Length; px += step * 4)
+                                        {
+                                            if (px + 2 < pixels.Length)
+                                            {
+                                                rSum += pixels[px]; gSum += pixels[px + 1]; bSum += pixels[px + 2];
+                                                samples++;
+                                            }
+                                        }
+                                        if (samples > 0)
+                                            underCol = new SN.Vector3(
+                                                rSum / (samples * 255f), gSum / (samples * 255f), bSum / (samples * 255f));
+                                    }
+                                }
+                            }
+                            catch { /* fall back to darkened base */ }
+                        }
+                        set.UnderColor[i] = underCol;
+                    }
+                    else
+                    {
+                        set.UnderColor[i] = new SN.Vector3(0.22f);
+                    }
+                }
+
+                s_biomeTexSets[setKey] = set;
+                _biomeLoadCursor = Math.Min(8, biomes.Length);
+                _biomeTexDirty = false;
+            }
+
+            // Unit 0: 8-layer biome top albedo texture array (GL_TEXTURE_2D_ARRAY)
+            // Unit 1: 4-layer biome under/cliff albedo texture array (GL_TEXTURE_2D_ARRAY)
+            int targetSize = cache.IsESContext ? 512 : 1024;
+            var topArray = cache.GetOrCreateTexture2DArray(
+                set.TopArrayKey, set.TopTex, targetSize, 255, 255, 255, 255);
+            topArray.Bind(TextureUnit.Texture0);
+            shader.SetTexture("uBiomeTexArray", 0);
+
+            var underArray = cache.GetOrCreateTexture2DArray(
+                set.UnderArrayKey, set.UnderTex, targetSize, 255, 255, 255, 255);
+            underArray.Bind(TextureUnit.Texture1);
+            shader.SetTexture("uUnderTexArray", 1);
+
+            for (int i = 0; i < 8; i++)
+            {
+                bool has = i < biomes.Length;
+                float tiling = has ? Math.Max(0.25f, biomes[i].TopTiling) : 24f;
+                float underTiling = has ? Math.Max(0.25f, biomes[i].UnderTiling) : 10f;
+                var baseCol = has
+                    ? new SN.Vector3(biomes[i].BaseColorR, biomes[i].BaseColorG, biomes[i].BaseColorB)
+                    : new SN.Vector3(0.5f);
+                var underCol = set.UnderColor[i];
+                shader.SetFloat(UniformNames.At("uBiomeTiling", i), tiling);
+                shader.SetFloat(UniformNames.At("uBiomeUnderTiling", i), underTiling);
+                shader.SetVector3(UniformNames.At("uBiomeBaseColor", i), baseCol);
+                shader.SetVector3(UniformNames.At("uBiomeUnderColor", i), underCol);
+                shader.SetFloat(UniformNames.At("uBiomeHasUnder", i), set.HasUnder[i]);
+            }
+#endif
         }
 
         // ==================================================================

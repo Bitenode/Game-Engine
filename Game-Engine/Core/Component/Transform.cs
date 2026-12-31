@@ -96,7 +96,8 @@ public sealed class Transform : Behavior
     {
         v.PropertyChanged -= OnVecChanged;
         v.PropertyChanged += OnVecChanged;
-        SceneService.NotifyChanged();
+        if (!SceneService.PlayMode)
+            SceneService.NotifyChanged();
     }
 
     void OnVecChanged(object? s, System.ComponentModel.PropertyChangedEventArgs e)
@@ -109,7 +110,8 @@ public sealed class Transform : Behavior
         Raise(nameof(Position));
         Raise(nameof(Rotation));
         Raise(nameof(Scale));
-        SceneService.NotifyChanged();
+        if (!SceneService.PlayMode)
+            SceneService.NotifyChanged();
     }
 
     // Transform is always enabled and cannot be removed.

@@ -708,6 +708,19 @@ public static class SceneManager
             return new List<string>(_additivePaths.Values);
     }
 
+    /// <summary>Loaded additive scenes with their roots, so an editor stage can set them aside and restore them.</summary>
+    internal static List<(string Name, string? Path, List<GameObject> Roots)> CaptureAdditiveScenes()
+    {
+        var list = new List<(string, string?, List<GameObject>)>();
+        lock (s_lock)
+            foreach (var kv in _additiveScenes)
+                list.Add((kv.Key, _additivePaths.TryGetValue(kv.Key, out var p) ? p : null, new List<GameObject>(kv.Value)));
+        return list;
+    }
+
+    internal static void RestoreAdditiveScene(string name, string? path, List<GameObject> roots)
+        => RegisterAdditiveRoots(name, roots, path);
+
     /// <summary>Write each loaded additive scene back to its own file (does not touch the primary scene).</summary>
     public static void SaveLoadedAdditiveScenes()
     {

@@ -124,6 +124,7 @@ public partial class SolarSystemCreatorPanel : UserControl
         BtnAddStar.Click += (_, _) => OnAddStar();
         BtnAddBelt.Click += (_, _) => OnAddBelt();
         BtnEnsurePlayable.Click += (_, _) => OnEnsurePlayable();
+        BtnAddShip.Click += (_, _) => OnAddShip();
         BtnRefresh.Click += (_, _) => RefreshAll(fitMap: false);
         BtnViewIso.Click += (_, _) => MapCanvas.SetViewIso();
         BtnViewTop.Click += (_, _) => MapCanvas.SetViewTop();
@@ -326,7 +327,7 @@ public partial class SolarSystemCreatorPanel : UserControl
         List<GameObject> created;
         try
         {
-            created = SolarSystemBuilder.GeneratePresetSystem(preset, replace, starterGraph);
+            created = SolarSystemBuilder.GeneratePresetSystem(preset, replace, starterGraph, attachOrbits: ChkAttachOrbits.IsChecked == true);
         }
         finally { _suppressSceneRefresh = false; }
 
@@ -372,6 +373,7 @@ public partial class SolarSystemCreatorPanel : UserControl
                 EnableWater = arch is PlanetArchetype.TemperateOcean or PlanetArchetype.AlienViolet or PlanetArchetype.VolcanicWorld,
                 AddPlayerSpawner = _snap.Planets.Count == 0
             });
+            if (ChkAttachOrbits.IsChecked == true) SolarSystemBuilder.AttachDefaultOrbit(planet);
         }
         finally { _suppressSceneRefresh = false; }
 
@@ -414,6 +416,7 @@ public partial class SolarSystemCreatorPanel : UserControl
                 EnableWater = false,
                 Parent = host
             });
+            if (ChkAttachOrbits.IsChecked == true) SolarSystemBuilder.AttachDefaultOrbit(moon);
         }
         finally { _suppressSceneRefresh = false; }
 
@@ -478,6 +481,19 @@ public partial class SolarSystemCreatorPanel : UserControl
         SelectionService.Set(belt);
         RefreshAll(fitMap: true);
         UpdateStatus($"Created asteroid belt '{belt.Name}'.");
+    }
+
+    void OnAddShip()
+    {
+        var near = _selected != null && _selected.GetComponent<PlanetPlayerSpawner>() != null ? _selected : null;
+        _suppressSceneRefresh = true;
+        GameObject ship;
+        try { ship = SolarSystemBuilder.CreateSpacecraft(near); }
+        finally { _suppressSceneRefresh = false; }
+
+        SelectionService.Set(ship);
+        RefreshAll(fitMap: false);
+        UpdateStatus("Added a spacecraft. In Play press E to board; W/S thrust, Space up, Ctrl down, mouse steer, Shift boost, X brake.");
     }
 
     void OnEnsurePlayable()
@@ -1015,6 +1031,25 @@ public partial class SolarSystemCreatorPanel : UserControl
         AddSliderRow(waterCard, "UW God Rays", pt.UnderwaterGodRays, 0f, 1.5f, v => { pt.UnderwaterGodRays = v; NotifyLiveChange(); });
         AddSliderRow(waterCard, "UW Particles", pt.UnderwaterParticles, 0f, 1.5f, v => { pt.UnderwaterParticles = v; NotifyLiveChange(); });
         AddSliderRow(waterCard, "UW Absorption", pt.UnderwaterAbsorption, 0f, 2f, v => { pt.UnderwaterAbsorption = v; NotifyLiveChange(); });
+
+        var orbitCard = MakeCard(false, "Orbit & Day Length");
+        var orbit = go.GetComponent<OrbitalBody>();
+        AddCheckRow(orbitCard, "Simulate Orbit", orbit != null, want =>
+        {
+            if (want && orbit == null) SolarSystemBuilder.AttachDefaultOrbit(go);
+            else if (!want && orbit != null) go.RemoveBehavior(orbit);
+            NotifyLiveChange();
+            RebuildInspector();
+        });
+        if (orbit != null)
+        {
+            AddFloatRow(orbitCard, "Orbit Radius (m)", orbit.SemiMajorAxis, v => { orbit.SemiMajorAxis = MathF.Max(0f, v); NotifyLiveChange(); });
+            AddFloatRow(orbitCard, "Orbit Period (s)", orbit.OrbitalPeriodSeconds, v => { orbit.OrbitalPeriodSeconds = MathF.Max(0f, v); NotifyLiveChange(); });
+            AddSliderRow(orbitCard, "Eccentricity", orbit.Eccentricity, 0f, 0.9f, v => { orbit.Eccentricity = v; NotifyLiveChange(); });
+            AddFloatRow(orbitCard, "Day Length (s)", orbit.RotationPeriodSeconds, v => { orbit.RotationPeriodSeconds = MathF.Max(0f, v); NotifyLiveChange(); });
+            AddFloatRow(orbitCard, "Time Scale", orbit.TimeScale, v => { orbit.TimeScale = v; NotifyLiveChange(); });
+            AddCheckRow(orbitCard, "Keep Occupied Planet Fixed", orbit.AnchorOccupiedPlanet, v => { orbit.AnchorOccupiedPlanet = v; NotifyLiveChange(); });
+        }
 
         // 6. Atmosphere, Clouds, Rings & Aurora Card
         var atmoCard = MakeCard(false, "Atmosphere, Clouds, Rings & Aurora");

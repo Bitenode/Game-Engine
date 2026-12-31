@@ -13,8 +13,10 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Game_Engine.Core;
 using Game_Engine.Core.Building;
+using Game_Engine.Core.Component;
 using Grid = Avalonia.Controls.Grid;
 using Path = System.IO.Path;
+using SN = System.Numerics;
 
 namespace Game_Engine.Views;
 
@@ -44,6 +46,14 @@ public partial class PrimitiveBuilderPanel : UserControl
     float _activePaintRoughness = 0.72f;
     float _activePaintMetallic = 0f;
     bool _activePaintTransparent;
+    string _activePaintNormalPath = "";
+    string _activePaintRoughnessPath = "";
+    string _activePaintEmissivePath = "";
+    string _activePaintEmissiveHex = "#000000";
+    float _activePaintEmissiveIntensity = 0f;
+    float _activePaintUvRotationDeg = 0f;
+    float _activePaintOffsetU = 0f;
+    float _activePaintOffsetV = 0f;
 
     // Undo / Redo for 3D structure building
     readonly Stack<StructureBlueprint> _undo = new();
@@ -59,8 +69,10 @@ public partial class PrimitiveBuilderPanel : UserControl
         BtnSaveLibrary.Click += (_, _) =>
         {
             _library.SaveForProject();
-            UpdateStatus($"Saved {_library.Primitives.Count} primitives & {_library.TexturePaths.Count} textures to project library.");
+            UpdateStatus($"Saved {_library.Primitives.Count} primitives & {_library.TexturePaths.Count} textures to project library (rev {_library.Revision}).");
         };
+        BtnPlaceInScene.Click += (_, _) => OnPlaceActiveInScene();
+        BtnSyncToScene.Click += (_, _) => OnSyncLibraryToScene();
         BtnResetCam.Click += (_, _) => Viewport.ResetCameraForMode();
         TxtSearchPrimitives.TextChanged += (_, _) => RebuildPrimitiveList();
 
@@ -92,8 +104,7 @@ public partial class PrimitiveBuilderPanel : UserControl
     void LoadLibrary()
     {
         _library = PrimitiveLibrary.LoadForProject();
-        if (_selectedPrimitive == null || _library.FindById(_selectedPrimitive.Id) == null)
-            _selectedPrimitive = _library.Primitives.FirstOrDefault();
+        _selectedPrimitive = _library.FindById(_selectedPrimitive?.Id) ?? _library.Primitives.FirstOrDefault();
         if (_selectedPrimitive != null)
             SyncBrushFromFace(_selectedPrimitive.GetFace(PrimitiveFace.Top));
         RefreshAll();
@@ -182,6 +193,14 @@ public partial class PrimitiveBuilderPanel : UserControl
         _activePaintRoughness = fp.Roughness;
         _activePaintMetallic = fp.Metallic;
         _activePaintTransparent = fp.Transparent;
+        _activePaintNormalPath = fp.NormalPath ?? "";
+        _activePaintRoughnessPath = fp.RoughnessPath ?? "";
+        _activePaintEmissivePath = fp.EmissivePath ?? "";
+        _activePaintEmissiveHex = string.IsNullOrWhiteSpace(fp.EmissiveHex) ? "#000000" : fp.EmissiveHex;
+        _activePaintEmissiveIntensity = fp.EmissiveIntensity;
+        _activePaintUvRotationDeg = fp.UvRotationDeg;
+        _activePaintOffsetU = fp.OffsetU;
+        _activePaintOffsetV = fp.OffsetV;
     }
 
     // ───────────────────────────── Primitive CRUD & Painting ─────────────────────────────
@@ -216,7 +235,15 @@ public partial class PrimitiveBuilderPanel : UserControl
             TileV = MathF.Max(0.05f, _activePaintTileV),
             Roughness = _activePaintRoughness,
             Metallic = _activePaintMetallic,
-            Transparent = _activePaintTransparent
+            Transparent = _activePaintTransparent,
+            NormalPath = _activePaintNormalPath,
+            RoughnessPath = _activePaintRoughnessPath,
+            EmissivePath = _activePaintEmissivePath,
+            EmissiveHex = _activePaintEmissiveHex,
+            EmissiveIntensity = MathF.Max(0f, _activePaintEmissiveIntensity),
+            UvRotationDeg = _activePaintUvRotationDeg,
+            OffsetU = _activePaintOffsetU,
+            OffsetV = _activePaintOffsetV
         };
 
         if (_selectedPrimitive.AllSidesSame)
@@ -453,11 +480,7 @@ public partial class PrimitiveBuilderPanel : UserControl
         }));
         actionWrap.Children.Add(MakeBtn("Spawn in Scene", () =>
         {
-            var go = PrimitiveMeshBuilder.BuildPrimitiveGameObject(def);
-            SceneService.Add(go);
-            SelectionService.Set(go);
-            SelectionService.RequestFrame(go);
-            UpdateStatus($"Spawned '{go.Name}' into scene with automatic {def.Collider} collider.");
+            PlaceObjectInScene(PrimitiveMeshBuilder.BuildPrimitiveGameObject(def), isStructure: false);
         }));
         actionWrap.Children.Add(MakeBtn("Save as .prefab", () =>
         {
@@ -510,6 +533,86 @@ public partial class PrimitiveBuilderPanel : UserControl
         AddSliderRow(brushCard, "Roughness", _activePaintRoughness, 0.04f, 1f, v => _activePaintRoughness = v);
         AddSliderRow(brushCard, "Metallic", _activePaintMetallic, 0f, 1f, v => _activePaintMetallic = v);
         AddCheckRow(brushCard, "Transparent (Glass)", _activePaintTransparent, v => _activePaintTransparent = v);
+
+        // Extended PBR / UV edits go straight onto the block when all sides share one paint;
+        // in multi-face mode they stay on the brush until a face is painted.
+        void Edit(Action<FacePaint> apply, bool save = true)
+        {
+            if (!def.AllSidesSame) return;
+            def.EnsureSixFaces();
+            foreach (var f in def.Faces) apply(f);
+            if (save) SaveAndSync();
+        }
+        void MapRow(string label, string current, Action<string> setBrush, Action<FacePaint, string> setFace)
+        {
+            void Set(string v)
+            {
+                if (string.Equals(v, current, StringComparison.Ordinal)) return;
+                current = v;
+                setBrush(v);
+                Edit(f => setFace(f, v));
+            }
+            AddMapPathRow(brushCard, label, current, Set, async () =>
+            {
+                var p = await BrowseMapTextureAsync($"Select {label}");
+                if (p == null) return;
+                Set(p);
+                RebuildRightDrawer();
+            });
+        }
+        void SetUvRotation(float v)
+        {
+            v = ((v % 360f) + 360f) % 360f;
+            if (MathF.Abs(v - _activePaintUvRotationDeg) < 1e-3f) return;
+            _activePaintUvRotationDeg = v;
+            Edit(f => f.UvRotationDeg = v);
+        }
+
+        brushCard.Children.Add(new TextBlock { Text = "PBR Maps & UV Transform", Classes = { "pb-title" }, Margin = new Thickness(0, 6, 0, 4) });
+        MapRow("Normal Map", _activePaintNormalPath, v => _activePaintNormalPath = v, (f, v) => f.NormalPath = v);
+        MapRow("Roughness Map", _activePaintRoughnessPath, v => _activePaintRoughnessPath = v, (f, v) => f.RoughnessPath = v);
+        MapRow("Emissive Map", _activePaintEmissivePath, v => _activePaintEmissivePath = v, (f, v) => f.EmissivePath = v);
+        AddTextRow(brushCard, "Emissive Hex", _activePaintEmissiveHex, v =>
+        {
+            v = string.IsNullOrWhiteSpace(v) ? "#000000" : v.Trim();
+            if (v == _activePaintEmissiveHex || !Color.TryParse(v, out _)) return;
+            _activePaintEmissiveHex = v;
+            Edit(f => f.EmissiveHex = v);
+        });
+        var glow = AddSliderRow(brushCard, "Emissive Intensity", _activePaintEmissiveIntensity, 0f, 8f, v =>
+        {
+            _activePaintEmissiveIntensity = v;
+            Edit(f => f.EmissiveIntensity = v, save: false);
+        });
+        // Persist once the drag ends instead of on every tick.
+        void CommitGlow() { if (def.AllSidesSame && glow.Tag is true) { glow.Tag = null; SaveAndSync(); } }
+        glow.ValueChanged += (_, _) => glow.Tag = true;
+        glow.AddHandler(PointerReleasedEvent, (_, _) => CommitGlow(), Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+        glow.LostFocus += (_, _) => CommitGlow();
+        glow.PointerExited += (_, _) => CommitGlow();
+
+        AddFloatRow(brushCard, "UV Rotation (°)", _activePaintUvRotationDeg, SetUvRotation);
+        var rotWrap = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(112, 0, 0, 5) };
+        foreach (float deg in new[] { 0f, 90f, 180f, 270f })
+        {
+            float d = deg;
+            var rb = new Button { Classes = { MathF.Abs(_activePaintUvRotationDeg - d) < 0.1f ? "pb-accent" : "pb-pill" }, Height = 23, Content = $"{(int)d}°", Margin = new Thickness(0, 0, 4, 2) };
+            rb.Click += (_, _) => { SetUvRotation(d); RebuildRightDrawer(); };
+            rotWrap.Children.Add(rb);
+        }
+        brushCard.Children.Add(rotWrap);
+        AddFloatRow(brushCard, "Offset U", _activePaintOffsetU, v =>
+        {
+            if (MathF.Abs(v - _activePaintOffsetU) < 1e-4f) return;
+            _activePaintOffsetU = v;
+            Edit(f => f.OffsetU = v);
+        });
+        AddFloatRow(brushCard, "Offset V", _activePaintOffsetV, v =>
+        {
+            if (MathF.Abs(v - _activePaintOffsetV) < 1e-4f) return;
+            _activePaintOffsetV = v;
+            Edit(f => f.OffsetV = v);
+        });
 
         var applyAllBtn = new Button { Classes = { "pb-accent" }, Content = "Apply Brush to ALL 6 Sides", HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 4, 0, 6) };
         applyAllBtn.Click += (_, _) =>
@@ -769,11 +872,7 @@ public partial class PrimitiveBuilderPanel : UserControl
             UpdateStatus("Place at least one block first.");
             return;
         }
-        var go = PrimitiveMeshBuilder.BuildStructureGameObject(_structure, _library);
-        SceneService.Add(go);
-        SelectionService.Set(go);
-        SelectionService.RequestFrame(go);
-        UpdateStatus($"Placed '{go.Name}' ({_structure.Blocks.Count} blocks) into the open scene.");
+        PlaceObjectInScene(PrimitiveMeshBuilder.BuildStructureGameObject(_structure, _library), isStructure: true);
     }
 
     void OnSaveStructureBlueprint()
@@ -860,6 +959,121 @@ public partial class PrimitiveBuilderPanel : UserControl
             : "Selected texture is already in the project palette.");
     }
 
+    void OnPlaceActiveInScene()
+    {
+        bool isStructure = _mode == BuilderViewportMode.BuildStructure && _structure.Blocks.Count > 0;
+        if (!isStructure && _selectedPrimitive == null)
+        {
+            UpdateStatus("Select a primitive or place blocks in 3D Builder first.");
+            return;
+        }
+        var go = isStructure
+            ? PrimitiveMeshBuilder.BuildStructureGameObject(_structure, _library)
+            : PrimitiveMeshBuilder.BuildPrimitiveGameObject(_selectedPrimitive!);
+        PlaceObjectInScene(go, isStructure);
+    }
+
+    /// <summary>Adds <paramref name="go"/> to the scene, seated on the nearest planet surface or at the origin.</summary>
+    void PlaceObjectInScene(GameObject go, bool isStructure)
+    {
+        var selected = SelectionService.Current;
+        var anchor = selected != null && selected.IsInScene ? selected.Transform.WorldPosition : SN.Vector3.Zero;
+        var planet = Game_Engine.Core.Planet.PlanetManipulationApi.FindNearestPlanet(anchor);
+        if (planet != null)
+        {
+            var center = planet.GetWorldCenter();
+            var up = SN.Vector3.UnitY;
+            var offset = anchor - center;
+            if (offset.Length() > planet.Radius * planet.GetWorldRadiusScale() * 0.25f)
+                up = SN.Vector3.Normalize(offset);
+            else if (PlanetPlayerSpawner.TryGetPlayLodSeedPosition(out var seed)
+                     && ReferenceEquals(Game_Engine.Core.Planet.PlanetManipulationApi.FindNearestPlanet(seed), planet))
+                up = PlanetSurfaceFrame.NormalizeOr(seed - center, SN.Vector3.UnitY);
+
+            float standR = planet.SampleStandWorldRadius(up);
+            if (standR <= 0.1f) standR = planet.Radius * planet.GetWorldRadiusScale();
+            // Structures have their base at local y = 0; single blocks at y = -0.5.
+            go.Transform.LocalPosition = center + up * (standR + (isStructure ? 0f : 0.5f));
+            var rot = TransformUtil.LookRotation(PlanetSurfaceFrame.Transport(-SN.Vector3.UnitZ, up), up);
+            go.Transform.LocalRotation = rot; // Euler so the orientation survives scene save/load
+        }
+        else
+        {
+            go.Transform.LocalPosition = SN.Vector3.Zero;
+        }
+
+        SceneService.Add(go);
+        SelectionService.Set(go);
+        SelectionService.RequestFrame(go);
+        string what = isStructure ? $"'{go.Name}' ({_structure.Blocks.Count} blocks)" : $"'{go.Name}'";
+        UpdateStatus(planet != null
+            ? $"Placed {what} on the surface of '{planet.gameObject?.Name ?? "Planet"}'."
+            : $"Placed {what} in the open scene at (0, 0, 0).");
+    }
+
+    void OnSyncLibraryToScene()
+    {
+        _library.SaveForProject();
+        int updated = PrimitiveMeshBuilder.SyncLibraryToScene(_library);
+        UpdateStatus(updated > 0
+            ? $"Synced library — {updated} placed block(s)/structure(s) updated live in the scene."
+            : "No placed Block Studio blocks found in the open scene (0 updated).");
+    }
+
+    async Task<string?> BrowseMapTextureAsync(string title)
+    {
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider == null) return null;
+
+        IStorageFolder? startFolder = null;
+        string? root = ProjectService.Current?.RootPath;
+        if (!string.IsNullOrWhiteSpace(root))
+        {
+            string assets = Path.Combine(root, "Assets");
+            string dir = Directory.Exists(assets) ? assets : root;
+            try { startFolder = await top.StorageProvider.TryGetFolderFromPathAsync(dir); }
+            catch { }
+        }
+
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false,
+            SuggestedStartLocation = startFolder,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("Image Textures")
+                {
+                    Patterns = new[] { "*.png", "*.jpg", "*.jpeg", "*.tga", "*.bmp", "*.webp", "*.psd" }
+                }
+            }
+        });
+
+        string? abs = files.FirstOrDefault()?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(abs)) return null;
+        return PrimitiveLibrary.NormalizeToProjectRelative(abs);
+    }
+
+    static void AddMapPathRow(StackPanel parent, string label, string current, Action<string> onChanged, Func<Task> onBrowse)
+    {
+        var row = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("112,*,Auto"), Margin = new Thickness(0, 0, 0, 5) };
+        row.Children.Add(new TextBlock { Text = label, Classes = { "pb-label" } });
+        var tb = new TextBox { Text = current ?? "", PlaceholderText = "(none)" };
+        void Commit() => onChanged((tb.Text ?? "").Trim());
+        tb.LostFocus += (_, _) => Commit();
+        tb.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
+        Grid.SetColumn(tb, 1);
+        row.Children.Add(tb);
+
+        var browse = new Button { Classes = { "pb-btn" }, Content = "Browse", Margin = new Thickness(4, 0, 0, 0), Padding = new Thickness(7, 0) };
+        ToolTip.SetTip(browse, $"Browse {label}");
+        browse.Click += async (_, _) => await onBrowse();
+        Grid.SetColumn(browse, 2);
+        row.Children.Add(browse);
+
+        parent.Children.Add(row);
+    }
+
     void SaveAndSync(bool list = false, bool drawer = false)
     {
         _library.SaveForProject();
@@ -926,7 +1140,7 @@ public partial class PrimitiveBuilderPanel : UserControl
         parent.Children.Add(row);
     }
 
-    static void AddSliderRow(StackPanel parent, string label, float current, float min, float max, Action<float> onChanged)
+    static Slider AddSliderRow(StackPanel parent, string label, float current, float min, float max, Action<float> onChanged)
     {
         var row = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("112,*,42"), Margin = new Thickness(0, 0, 0, 4) };
         row.Children.Add(new TextBlock { Text = label, Classes = { "pb-label" } });
@@ -938,6 +1152,7 @@ public partial class PrimitiveBuilderPanel : UserControl
         row.Children.Add(sl);
         row.Children.Add(txt);
         parent.Children.Add(row);
+        return sl;
     }
 
     static void AddComboRow(StackPanel parent, string label, string[] options, string current, Action<string> onChanged)

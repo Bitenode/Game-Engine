@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -16,6 +18,156 @@ namespace Game_Engine.Views;
 
 public partial class ConsolePanel : UserControl
 {
+    // Roslyn / C# compiler format (drive-rooted path, allowing spaces in directory names):
+    //   C:\Users\Me\Proj\Assets\Foo.cs(42,15): error CS1002
+    private static readonly Regex RxRoslynDrive = new(
+        @"(?<path>[A-Za-z]:[\\/][^\r\n<>|""*?:()]+?\.(?:cs|shader|glsl|hlsl))\s*\(\s*(?<line>\d+)(?:\s*,\s*(?<col>\d+)(?:\s*,\s*\d+\s*,\s*\d+)?)?\s*\)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    // Roslyn / C# compiler format (relative or bare path):
+    //   Path/Foo.cs(42,15): error CS...  or  File.cs(12,5)
+    private static readonly Regex RxRoslynRelative = new(
+        @"(?<path>[^\s<>|""*?:()\[\]'`]+?\.(?:cs|shader|glsl|hlsl))\s*\(\s*(?<line>\d+)(?:\s*,\s*(?<col>\d+)(?:\s*,\s*\d+\s*,\s*\d+)?)?\s*\)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    // .NET stack trace format:
+    //   at MyGame.Player.Update() in C:\Path\Foo.cs:line 42
+    private static readonly Regex RxStackTrace = new(
+        @"(?:^|[\s(])in\s+(?<path>(?:[A-Za-z]:[\\/])?(?:(?!\bin\s+)[^\r\n<>|""*?:])+?\.(?:cs|shader|glsl|hlsl)):line\s+(?<line>\d+)(?:\s*,\s*(?<col>\d+))?\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    // Compact format (drive-rooted):
+    //   C:\Path\Foo.cs:42  or  C:\Path\Foo.cs:42:8
+    private static readonly Regex RxCompactDrive = new(
+        @"(?<path>[A-Za-z]:[\\/][^\r\n<>|""*?:()]+?\.(?:cs|shader|glsl|hlsl)):(?<line>\d+)(?::(?<col>\d+))?\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    // Compact format (relative or bare):
+    //   Foo.cs:42  or  Assets/Scripts/MyScript.cs:18:4  or  Water.shader:30
+    private static readonly Regex RxCompactRelative = new(
+        @"(?<path>[^\s<>|""*?:()\[\]'`]+?\.(?:cs|shader|glsl|hlsl)):(?<line>\d+)(?::(?<col>\d+))?\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex[] SourceLocationRegexes =
+    {
+        RxRoslynDrive,
+        RxRoslynRelative,
+        RxStackTrace,
+        RxCompactDrive,
+        RxCompactRelative
+    };
+
+    /// <summary>
+    /// Parse a C# / shader source file location from a console message or stack trace.
+    /// Supports Roslyn (<c>Path/Foo.cs(42,15)</c>), .NET stack traces (<c>in C:\Path\Foo.cs:line 42</c>),
+    /// and compact (<c>Foo.cs:42</c> / <c>Foo.cs:42:10</c>) formats.
+    /// </summary>
+    public static bool TryParseSourceLocation(string? message, out string filePath, out int line, out int column)
+    {
+        filePath = string.Empty;
+        line = 0;
+        column = 0;
+        if (string.IsNullOrWhiteSpace(message))
+            return false;
+
+        foreach (var rx in SourceLocationRegexes)
+        {
+            var m = rx.Match(message);
+            if (!m.Success) continue;
+
+            var rawPath = m.Groups["path"].Value.Trim().Trim('"', '\'', '[', ']', '(', ')');
+            if (string.IsNullOrWhiteSpace(rawPath)) continue;
+            if (!int.TryParse(m.Groups["line"].Value, out int parsedLine) || parsedLine < 1) continue;
+
+            int parsedCol = 1;
+            var colGroup = m.Groups["col"];
+            if (colGroup.Success && int.TryParse(colGroup.Value, out int c) && c >= 1)
+                parsedCol = c;
+
+            filePath = rawPath;
+            line = parsedLine;
+            column = parsedCol;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Resolve a parsed source path against the current project root (or <paramref name="projectRootOverride"/>),
+    /// searching common script/shader asset folders when given a bare filename.
+    /// </summary>
+    public static string? ResolveSourcePath(string? parsedPath, string? projectRootOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(parsedPath))
+            return null;
+
+        var normalized = parsedPath.Trim().Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+        if (Path.IsPathRooted(normalized))
+        {
+            try
+            {
+                var full = Path.GetFullPath(normalized);
+                if (File.Exists(full)) return full;
+            }
+            catch { }
+        }
+
+        var root = !string.IsNullOrWhiteSpace(projectRootOverride)
+            ? projectRootOverride
+            : ProjectService.Current?.RootPath;
+
+        if (!string.IsNullOrWhiteSpace(root))
+        {
+            var candidates = new[]
+            {
+                Path.Combine(root, normalized),
+                Path.Combine(root, "Assets", normalized),
+                Path.Combine(root, "Assets", "Scripts", normalized),
+                Path.Combine(root, "Assets", "Shaders", normalized),
+                Path.Combine(root, "Packages", normalized)
+            };
+
+            foreach (var c in candidates)
+            {
+                try
+                {
+                    var full = Path.GetFullPath(c);
+                    if (File.Exists(full)) return full;
+                }
+                catch { }
+            }
+
+            // Bare filename fallback: search Assets and Packages recursively.
+            var fileName = Path.GetFileName(normalized);
+            if (!string.IsNullOrWhiteSpace(fileName))
+            {
+                foreach (var sub in new[] { "Assets", "Packages" })
+                {
+                    var searchRoot = Path.Combine(root, sub);
+                    if (!Directory.Exists(searchRoot)) continue;
+                    try
+                    {
+                        var hit = Directory.EnumerateFiles(searchRoot, fileName, SearchOption.AllDirectories)
+                            .FirstOrDefault();
+                        if (!string.IsNullOrWhiteSpace(hit))
+                            return Path.GetFullPath(hit);
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        try
+        {
+            var fallback = Path.GetFullPath(normalized);
+            if (File.Exists(fallback)) return fallback;
+        }
+        catch { }
+
+        return null;
+    }
+
     public ObservableCollection<ConsoleRow> VisibleLogs { get; } = new();
 
     // The console shares the UI thread with the game loop. Rebuilding the whole
@@ -87,8 +239,20 @@ public partial class ConsolePanel : UserControl
         List.SelectionChanged += (_, __) => UpdateDetails();
         List.DoubleTapped += OnListDoubleTapped;
 
+        var openSourceItem = new MenuItem { Header = "Open Source" };
+        openSourceItem.Click += (_, __) => TryOpenSelectedSource();
+        var copyItem = new MenuItem { Header = "Copy Selected" };
+        copyItem.Click += (_, __) => CopySelectedLine();
+        var listMenu = new ContextMenu { ItemsSource = new object[] { openSourceItem, copyItem } };
+        listMenu.Opening += (sender, args) =>
+        {
+            openSourceItem.IsEnabled = List.SelectedItem is ConsoleRow row
+                && TryFindSourceLocation(row.Item, out _, out _, out _);
+        };
+        List.ContextMenu = listMenu;
+
         RebuildVisibleLogs();
-        Log.Info("Console ready. Type 'help' for commands. Double-click a line with a .cs path to open the editor.");
+        Log.Info("Console ready. Type 'help' for commands. Double-click a line with a .cs/.shader path to open the editor.");
     }
 
     static void SaveSettingsQuietly()
@@ -255,6 +419,45 @@ public partial class ConsolePanel : UserControl
         return sb.ToString();
     }
 
+    private static bool TryFindSourceLocation(LogItem li, out string filePath, out int line, out int column)
+    {
+        if (TryParseSourceLocation(li.Message, out filePath, out line, out column))
+            return true;
+        if (!string.IsNullOrWhiteSpace(li.StackTrace)
+            && TryParseSourceLocation(li.StackTrace, out filePath, out line, out column))
+            return true;
+        filePath = string.Empty;
+        line = 0;
+        column = 0;
+        return false;
+    }
+
+    private bool TryOpenSelectedSource()
+    {
+        if (List.SelectedItem is not ConsoleRow row) return false;
+        return TryOpenSourceForLogItem(row.Item);
+    }
+
+    private bool TryOpenSourceForLogItem(LogItem li)
+    {
+        var win = this.GetVisualRoot() as Window;
+        if (TryFindSourceLocation(li, out var parsedPath, out var line, out var column))
+        {
+            var resolved = ResolveSourcePath(parsedPath);
+            if (!string.IsNullOrWhiteSpace(resolved) && File.Exists(resolved))
+            {
+                if (win is MainWindow mw)
+                    mw.OpenSourceLocation(resolved, line, column);
+                else
+                    ScriptEditorWindow.OpenAtLine(win, resolved, line);
+                return true;
+            }
+        }
+
+        return ConsoleLogNavigation.TryOpenFromMessage(li.Message ?? "", win)
+            || (li.StackTrace != null && ConsoleLogNavigation.TryOpenFromMessage(li.StackTrace, win));
+    }
+
     private void OnListDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (List.SelectedItem is not ConsoleRow row) return;
@@ -266,9 +469,7 @@ public partial class ConsolePanel : UserControl
             e.Handled = true;
             return;
         }
-        var win = this.GetVisualRoot() as Window;
-        if (ConsoleLogNavigation.TryOpenFromMessage(li.Message ?? "", win)
-            || (li.StackTrace != null && ConsoleLogNavigation.TryOpenFromMessage(li.StackTrace, win)))
+        if (TryOpenSourceForLogItem(li))
             e.Handled = true;
     }
 

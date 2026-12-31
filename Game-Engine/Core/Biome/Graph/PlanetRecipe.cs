@@ -362,6 +362,8 @@ public sealed class FaunaLayerRecipe
     public string BiomeMask { get; set; } = "";
     /// <summary>Optional habitat override: "" / "Auto" (inferred from biome SpawnWater), "Land", or "Aquatic".</summary>
     public string Habitat { get; set; } = "";
+    /// <summary>AI archetype: "" / "Auto" (from attack clips, habitat and Diurnal), "HerbivoreHerd", "Predator", "Aquatic" or "Nocturnal".</summary>
+    public string Archetype { get; set; } = "";
     /// <summary>Optional explicit model or prefab path. When empty, resolves dynamically by SpeciesId.</summary>
     public string ModelPath { get; set; } = "";
 }
