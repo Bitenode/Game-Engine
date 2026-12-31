@@ -1,4 +1,4 @@
-# Contributing to Game Engine (Engine 1.0.2 Orrery)
+# Contributing to Game Engine (Engine 1.0.3 Orrery)
 
 Thank you for your interest in contributing. This project is **MIT-licensed**; see [LICENSE](../LICENSE).
 

@@ -389,4 +389,95 @@ public sealed class SolarSystemGameplayTests : IDisposable
         Assert.True(V.Dot(playerUp, radialUp) > 0.99f,
             $"Disembarked player up {playerUp} should align with planet radial {radialUp}");
     }
+
+    [Fact]
+    public void SpacecraftController_InteractBoardsAfterParkNearPlayer_AndReboardsAfterBoardOnStartDisembark()
+    {
+        bool prevPlay = SceneService.PlayMode;
+        Game_Engine.Core.Input.Input.ResetToEngineDefaults();
+        SceneService.PlayMode = true;
+        try
+        {
+            var playerGo = new GameObject("Pilot");
+            var rb = new Rigidbody();
+            var player = new RigidbodyPlayer();
+            playerGo.AddBehavior(rb);
+            playerGo.AddBehavior(player);
+            playerGo.Transform.WorldPosition = new V(100f, 0f, 0f);
+            SceneService.Add(playerGo);
+            rb.OnEnable();
+            player.OnEnable();
+
+            // Case 1: ParkNearPlayerOnStart = true, BoardOnStart = false -> Interact must still board on later frames
+            var parkedGo = new GameObject("ParkedShip");
+            var parkedShip = new SpacecraftController
+            {
+                ParkNearPlayerOnStart = true,
+                BoardOnStart = false,
+                BoardingRange = 12f,
+                ManagePlanetWeather = false
+            };
+            parkedGo.AddBehavior(parkedShip);
+            parkedGo.Transform.WorldPosition = new V(500f, 0f, 0f);
+            SceneService.Add(parkedGo);
+
+            Time.BeginUpdate(1.0 / 60.0);
+            Game_Engine.Core.Input.Input.NewFrame(1f / 60f);
+            parkedShip.Update(); // parks near player and marks start handled
+            Assert.False(parkedShip.IsPiloted);
+            Assert.True(V.Distance(parkedShip.Transform.WorldPosition, playerGo.Transform.WorldPosition) <= parkedShip.BoardingRange);
+
+            Time.BeginUpdate(1.0 / 60.0);
+            Game_Engine.Core.Input.Input.NewFrame(1f / 60f);
+            Game_Engine.Core.Input.Input.FeedKeyDown(Game_Engine.Core.Input.KeyCode.E);
+            parkedShip.Update();
+            Assert.True(parkedShip.IsPiloted, "Player should be able to board with Interact after ParkNearPlayerOnStart");
+
+            // Disembark on next frame
+            Time.BeginUpdate(1.0 / 60.0);
+            Game_Engine.Core.Input.Input.NewFrame(1f / 60f);
+            Game_Engine.Core.Input.Input.FeedKeyUp(Game_Engine.Core.Input.KeyCode.E);
+            Game_Engine.Core.Input.Input.FeedKeyDown(Game_Engine.Core.Input.KeyCode.E);
+            parkedShip.Update();
+            Assert.False(parkedShip.IsPiloted);
+            parkedGo.Enabled = false;
+
+            // Case 2: BoardOnStart = true -> Disembark -> Interact must allow re-boarding
+            var autoGo = new GameObject("AutoBoardShip");
+            var autoShip = new SpacecraftController
+            {
+                BoardOnStart = true,
+                ParkNearPlayerOnStart = false,
+                BoardingRange = 12f,
+                ManagePlanetWeather = false
+            };
+            autoGo.AddBehavior(autoShip);
+            autoGo.Transform.WorldPosition = playerGo.Transform.WorldPosition + new V(3f, 0f, 0f);
+            SceneService.Add(autoGo);
+
+            Time.BeginUpdate(1.0 / 60.0);
+            Game_Engine.Core.Input.Input.NewFrame(1f / 60f);
+            Game_Engine.Core.Input.Input.FeedKeyUp(Game_Engine.Core.Input.KeyCode.E);
+            autoShip.Update();
+            Assert.True(autoShip.IsPiloted, "BoardOnStart should board the player");
+
+            Time.BeginUpdate(1.0 / 60.0);
+            Game_Engine.Core.Input.Input.NewFrame(1f / 60f);
+            Game_Engine.Core.Input.Input.FeedKeyDown(Game_Engine.Core.Input.KeyCode.E);
+            autoShip.Update();
+            Assert.False(autoShip.IsPiloted, "Interact should disembark from BoardOnStart ship");
+
+            Time.BeginUpdate(1.0 / 60.0);
+            Game_Engine.Core.Input.Input.NewFrame(1f / 60f);
+            Game_Engine.Core.Input.Input.FeedKeyUp(Game_Engine.Core.Input.KeyCode.E);
+            Game_Engine.Core.Input.Input.FeedKeyDown(Game_Engine.Core.Input.KeyCode.E);
+            autoShip.Update();
+            Assert.True(autoShip.IsPiloted, "Player should be able to re-board with Interact after disembarking");
+        }
+        finally
+        {
+            Game_Engine.Core.Input.Input.FeedKeyUp(Game_Engine.Core.Input.KeyCode.E);
+            SceneService.PlayMode = prevPlay;
+        }
+    }
 }

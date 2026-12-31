@@ -351,28 +351,35 @@ public sealed class SpacecraftController : Behavior
 
     void UpdateUnpiloted()
     {
-        if (_startHandled || Piloted != null) return;
-        if (!BoardOnStart && !ParkNearPlayerOnStart)
+        if (Piloted != null) return;
+
+        if (!_startHandled && (BoardOnStart || ParkNearPlayerOnStart))
         {
-            if (!_promptShown && FindPlayerNear(Transform.WorldPosition, BoardingRange) != null)
+            if (FindPlayerNear(Transform.WorldPosition, 1e9f) is { } first)
+            {
+                _startHandled = true;
+                if (ParkNearPlayerOnStart) ParkNear(first);
+                if (BoardOnStart) { Board(first); return; }
+            }
+        }
+
+        var nearby = FindPlayerNear(Transform.WorldPosition, BoardingRange);
+        if (nearby != null)
+        {
+            if (!_promptShown)
             {
                 _promptShown = true;
                 LogInfo("Press E (gamepad X) to board.");
             }
-            else if (_promptShown && FindPlayerNear(Transform.WorldPosition, BoardingRange * 1.5f) == null)
-                _promptShown = false;
+            if (InteractPressed())
+            {
+                s_lastToggleFrame = Time.frameCount;
+                Board(nearby);
+            }
         }
-        else if (FindPlayerNear(Transform.WorldPosition, 1e9f) is { } first)
+        else if (_promptShown && FindPlayerNear(Transform.WorldPosition, BoardingRange * 1.5f) == null)
         {
-            _startHandled = true;
-            if (ParkNearPlayerOnStart) ParkNear(first);
-            if (BoardOnStart) { Board(first); return; }
-        }
-
-        if (InteractPressed() && FindPlayerNear(Transform.WorldPosition, BoardingRange) is { } player)
-        {
-            s_lastToggleFrame = Time.frameCount;
-            Board(player);
+            _promptShown = false;
         }
     }
 
@@ -825,6 +832,7 @@ public sealed class SpacecraftController : Behavior
         _hasPose = false;
         _settling = false;
         _settlePending = false;
+        _promptShown = false;
 
         _suspended.Clear();
         player.Enabled = false;

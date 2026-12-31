@@ -1,6 +1,6 @@
 # Game Engine (Editor project)
 
-**Engine 1.0.2 Orrery** — full-featured 3D engine and editor in C# (.NET 9.0) with Avalonia 12 and Silk.NET OpenGL. Features 34+ built-in components, a visual shader graph editor, physics with joints and BVH, skeletal animation with IK and blend trees, 2D support, GPU UI, runtime scene loading, networking, audio mixing, and multi-platform players (desktop, Android, Xbox UWP, Xbox GDK).
+**Engine 1.0.3 Orrery** — full-featured 3D engine and editor in C# (.NET 9.0) with Avalonia 12 and Silk.NET OpenGL. Features 34+ built-in components, a visual shader graph editor, physics with joints and BVH, skeletal animation with IK and blend trees, 2D support, GPU UI, runtime scene loading, networking, audio mixing, and multi-platform players (desktop, Android, Xbox UWP, Xbox GDK).
 
 See the [main README](../README.md) for the full feature list, **Engine.Tests**, Xbox UWP rendering notes, and getting started.
 

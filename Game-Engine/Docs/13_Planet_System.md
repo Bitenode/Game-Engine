@@ -1,4 +1,4 @@
-# Engine 1.0.2 Orrery — Planet System
+# Engine 1.0.3 Orrery — Planet System
 
 ## Overview
 
@@ -1041,5 +1041,7 @@ Recommended runtime tuning for weak CPUs:
 - **Spaceflight & Gravity Handoff (`SpacecraftController`):** Supports surface takeoff, atmospheric drag (`PlanetAtmosphere`), zero-G 6-DOF flight, multi-planet inverse-square gravity capture (`FindDominantPlanet`), atmospheric reentry & landing, and boarding/disembarking with `RigidbodyPlayer` aligned via `PlanetSurfaceFrame`.
 - **Budgeted Streaming (`StreamingUploadBudget`):** `PlanetChunkManager.ApplyCompletedMeshJobs` applies a per-frame main-thread time budget (default 3.5 ms) during Play mode, guaranteeing at least one chunk apply per frame so initial loading never starves while automatically trimming per-frame applies during high-speed spacecraft flight (> 60 m/s).
 - **Planet-Aware AI & Navigation (`PlanetNavGrid`, `PlanetFaunaBehaviors`):** Builds local `PlanetSurfaceFrame` tangent-plane navigation grids around the player/POIs, sampling planet slope, water/lava hazards, and `CollisionWorld` obstacles (including Block Studio buildings) for 8-directional surface-projected A* pathfinding. `PlanetFaunaTableBehavior` integrates opt-in `UseBehaviorTreeAi` and `UsePlanetNavGrid` with data-driven `FaunaArchetype` (`HerbivoreHerd`, `Predator`, `Aquatic`, `Nocturnal`) trees built on `Core/AI/BehaviorTree`.
+- **Resumable Shared Surface Baking (`PlanetSurfaceBakeJob`, `PlanetBakeProgress`):** Surface cubemap bakes are shared across `PlanetTerrain` instances so Play/Stop scene reloads reclaim an in-flight bake instead of restarting. Rows bake nearest to camera `Focus` first, completed faces checkpoint to disk incrementally, and the editor top bar shows live progress and ETA.
+- **10 km Mega-Planet Scale, Runtime Landmark Pads & Hydrology:** Large planets switch automatically to camera-following GPU tree streaming (`PlantsTreesAroundCamera`), scale volcano cones/pedestals by `ReliefScale` while keeping biome altitude normalization intact, filter `SpawnWater` biomes on dry land for fauna, scale streaming cells with planet radius, and stream large-planet POI cells (`StreamLargePlanetPoiCells`). Streamed landmarks register `RuntimeLandmarkPad` flattening zones directly into `PlanetDensitySampler` and `PlanetTerrain` (no cubemap rebake needed), seat idempotently across LOD refinements, hide from the Hierarchy (`HideInHierarchy`), and suppress stream/river carving inside pad zones. River channels differentiate the smooth signed field (`SampleRiverSignedField`) to prevent centerline spikes, dampen micro-relief inside carved beds, and validate dug-river water meshes against pre-dig baselines.
 
 

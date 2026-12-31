@@ -1175,7 +1175,7 @@ Custom bindings for registered commands live in `ProjectSettings/editor_shortcut
 | Item | Description |
 |------|-------------|
 | **Guide** (F1) | Open the Engine Guide window |
-| **About Engine 1.0.2 Orrery...** | Version information |
+| **About Engine 1.0.3 Orrery...** | Version information |
 
 ### Extension Menus
 Additional menus appear dynamically when editor extensions are compiled. Each `EditorExtension` class can add top-level menus with items, separators, sub-menus, toggles, and command invocations.
@@ -1206,4 +1206,5 @@ Important:
 - **Isolated Prefab Stage (`PrefabStage`):** Double-clicking a `.prefab` in the Project panel opens it in an isolated stage (snapshotting the open scene so nothing is lost) with a top **Save Prefab / Save & Exit / Exit Prefab** banner, nested prefab link preservation, and override-preserving instance refresh (`PrefabInstanceMerge`) upon return.
 - **Console → Script Jump & Hot-Reload State Preservation:** Double-clicking (or right-clicking → **Open Source**) a Console error/stack-trace entry jumps straight to the file and line in `ScriptEditorWindow`. `ScriptTypeReload` snapshots and restores `[Persist]` and public serializable fields/properties across Roslyn hot-reloads.
 - **Automated Smoke Perf Reports (`SmokePerfBudget`):** `Engine.Player --smoke <build.json> --smoke-report <path.json> [--smoke-budget <budget.json>]` records per-frame timings, allocations, and `FrameProfile` part averages to JSON (uploaded by `.github/workflows/tests.yml` on CI) and optionally enforces perf budgets.
+- **Planet Surface Bake Progress Pill (`PlanetSurfaceBakeJob`):** While a large planet cubemap bakes in the background, the top bar displays a live progress pill with percentage and estimated remaining time; bakes survive Play/Stop scene reloads and checkpoint finished faces to disk.
 

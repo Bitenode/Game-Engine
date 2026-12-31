@@ -1,6 +1,6 @@
 # Community guidelines
 
-**Game Engine (Engine 1.0.2 Orrery)** is a shared tool for people who build games—hobbyists, students, contributors, and anyone trying things in the editor or player. These guidelines keep GitHub and [Discord](https://discord.gg/KTVjHfFfP2) useful and safe so we can focus on shipping cool stuff.
+**Game Engine (Engine 1.0.3 Orrery)** is a shared tool for people who build games—hobbyists, students, contributors, and anyone trying things in the editor or player. These guidelines keep GitHub and [Discord](https://discord.gg/KTVjHfFfP2) useful and safe so we can focus on shipping cool stuff.
 
 This is not legal advice and does not replace the [MIT license](../LICENSE). It *is* how we expect people to treat each other in official project spaces.
 
