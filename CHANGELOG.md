@@ -2,9 +2,16 @@
 
 ## Unreleased
 
+### Planet — optional noise sources
+- **PlanetNoiseCache** now builds seeded `ValueNoise`, `PerlinNoise`, `WhiteNoise`, `PeriodicNoise`, and `CurlNoise` instances and binds them on `PlanetConfig`. Existing height, biome, river, and cave sampling still uses the previous fractal / simplex / cellular sources.
+- **Biome Graph** adds optional `ValueNoise`, `PerlinNoise`, `WhiteNoise`, `PeriodicNoise`, and `CurlNoise` nodes. Current graphs that do not place those nodes keep the same compiled masks and bakes.
+
 ### Editor — project open responsiveness
 - **Editor reveal pass** — Opening a project or loading a scene in the editor keeps `EditorRevealPending` set until the Hierarchy paints and deferred planets initialize. Scene/Game views clear to gray instead of running a full GPU pass; material rebind is skipped during reveal.
 - **Deferred planet init** — `PlanetTerrain` instantiates hierarchy objects first (`DeferPlanetHeavyInit`), then `EnsureInitializedForEditor()` runs async surface bakes with UI paints between planets. Vegetation import and `.planet` saves stay deferred until reveal ends; editor `EnsureSurfaceCubemap()` no longer starts sync cubemap bakes on missing cache files.
+- **Editor scene-load bakes** — Loading a multi-planet scene in the editor starts every planet’s surface bake or cache load immediately, including remote planets with no saved bake. The top-bar bake pill shows that work. Play still waits to bake a far planet until the player approaches it.
+- **Distant planet water stability** — Distant planets in a multi-planet solar system now render in a celestial pass right after the sky with a near plane matched to their distance before depth clears for local geometry, removing 24-bit depth z-fighting between ocean water and the seabed across tens of kilometers. Orbital water also fades vertex waves, high-frequency ripples, and foam out at range and enables backface culling above the surface.
+- **Scene View planet terrain visibility** — `BindPlanetForwardLightsAndProbes` now binds a fallback 2D texture to `uClusterTex` on texture unit 11 when clustered lighting is inactive (Scene View / reflection probes). Previously `uClusterTex` (`sampler2D`) remained on unit 0 and collided with `uBiomeTexArray` (`sampler2DArray`), causing OpenGL to reject forward `RenderPlanetTerrain` draws with `GL_INVALID_OPERATION`.
 - **Project panel** — Lazy one-level project tree at open; `AssetDatabase` fingerprint runs after hierarchy paint (`StartPendingAssetRefresh`).
 - **Extensions** — `ExtensionService` skips collectible GC when no hot assemblies are loaded; same EditorScripts DLL stamp fast-path.
 

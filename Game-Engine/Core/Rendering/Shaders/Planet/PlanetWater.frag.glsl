@@ -326,9 +326,11 @@ vec3 evalWaterDetailNormal(vec3 baseN, vec3 worldPos, vec3 T, vec3 B, float view
     float strength = max(uWaterRippleStrength, 0.0);
     if (strength <= 0.001) return baseN;
 
-    // Fade fine ripples smoothly with distance to keep far water crisp and alias-free.
+    // Fade fine ripples smoothly to zero at orbital/interplanetary range so far oceans stay clean.
+    float farFade = 1.0 - smoothstep(1200.0, 5000.0, viewDist);
+    if (farFade <= 0.001) return baseN;
     float distFade = exp(-viewDist * 0.0032);
-    float effStrength = strength * mix(0.22, 1.0, distFade);
+    float effStrength = strength * mix(0.22, 1.0, distFade) * farFade;
     float scale = max(uWaterRippleScale, 0.1);
     float t = uTime * max(uWaterWaveSpeed, 0.0);
     vec3 wp = worldPos - uPlanetCenter;
@@ -373,7 +375,8 @@ float evalWaterFoam(vec3 worldPos, float shoreWetness, float waveCrest, float vi
     float crestBand = smoothstep(0.70, 0.98, waveCrest);
     float crestFoam = crestBand * smoothstep(0.46, 0.80, lacy) * 0.45;
 
-    float distFade = mix(0.35, 1.0, exp(-viewDist * 0.0025));
+    float farFade = 1.0 - smoothstep(1200.0, 5000.0, viewDist);
+    float distFade = mix(0.35, 1.0, exp(-viewDist * 0.0025)) * farFade;
     return clamp((shoreFoam + crestFoam) * uFoamIntensity * distFade, 0.0, 1.0);
 }
 

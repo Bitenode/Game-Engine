@@ -306,6 +306,76 @@ public static class BiomeGraphEvaluator
                 };
             }
 
+            case BiomeValueNoiseNode vn:
+            {
+                float freq = MathF.Max(0.00001f, ResolvePropOrInput(vn, 0, vn.Frequency, in ctx, cache));
+                int octaves = Math.Clamp((int)ResolvePropOrInput(vn, 1, vn.Octaves, in ctx, cache), 1, 12);
+                var noise = new ValueNoise(ctx.Seed + vn.Seed + 41);
+                return BiomeNoiseSampling.FbmValue(
+                    noise,
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                    octaves);
+            }
+
+            case BiomePerlinNoiseNode pn:
+            {
+                float freq = MathF.Max(0.00001f, ResolvePropOrInput(pn, 0, pn.Frequency, in ctx, cache));
+                int octaves = Math.Clamp((int)ResolvePropOrInput(pn, 1, pn.Octaves, in ctx, cache), 1, 12);
+                var noise = new PerlinNoise(ctx.Seed + pn.Seed + 43);
+                return BiomeNoiseSampling.FbmPerlin(
+                    noise,
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                    octaves);
+            }
+
+            case BiomeWhiteNoiseNode wn:
+            {
+                float freq = MathF.Max(0.00001f, ResolvePropOrInput(wn, 0, wn.Frequency, in ctx, cache));
+                var noise = new WhiteNoise(ctx.Seed + wn.Seed + 47);
+                return BiomeNoiseSampling.White(
+                    noise,
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                    port.Name == "Signed");
+            }
+
+            case BiomePeriodicNoiseNode pr:
+            {
+                float freq = MathF.Max(0.00001f, ResolvePropOrInput(pr, 0, pr.Frequency, in ctx, cache));
+                int period = Math.Clamp((int)ResolvePropOrInput(pr, 1, pr.Period, in ctx, cache), 1, 256);
+                var noise = new PeriodicNoise(ctx.Seed + pr.Seed + 53);
+                return BiomeNoiseSampling.Periodic(
+                    noise,
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                    period);
+            }
+
+            case BiomeCurlNoiseNode cu:
+            {
+                float freq = MathF.Max(0.00001f, ResolvePropOrInput(cu, 0, cu.Frequency, in ctx, cache));
+                var noise = new CurlNoise(ctx.Seed + cu.Seed + 59);
+                int outKind = port.Name switch
+                {
+                    "FlowY" => 1,
+                    "FlowZ" => 2,
+                    "Magnitude" => 3,
+                    _ => 0,
+                };
+                return BiomeNoiseSampling.Curl(
+                    noise,
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                    BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                    outKind);
+            }
+
             case BiomeRemapNode rm:
             {
                 float val = EvaluateInput(rm, 0, in ctx, cache);

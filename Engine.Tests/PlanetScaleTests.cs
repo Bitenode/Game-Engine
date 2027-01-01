@@ -1,6 +1,7 @@
 using Game_Engine.Core.Biome.Graph;
 using Game_Engine.Core.Noise;
 using Game_Engine.Core.Planet;
+using Game_Engine.Core.Rendering;
 using System.Numerics;
 using Xunit;
 
@@ -36,6 +37,36 @@ public sealed class PlanetScaleTests
         Assert.Equal(2, PlanetConfig.EditorCoverDepth(1000f, 32));
         Assert.Equal(4, PlanetConfig.EditorCoverDepth(10000f, 32));
         Assert.True(PlanetConfig.LeafCountAtUniformDepth(4) > PlanetConfig.LeafCountAtUniformDepth(2));
+    }
+
+    [Fact]
+    public void BuildSubRangeProjection_PreservesFovAndJitterAndRestoresDepthPrecision()
+    {
+        var baseProj = Matrix4x4.CreatePerspectiveFieldOfView(70f * MathF.PI / 180f, 16f / 9f, 0.2f, 250000f);
+        var jittered = baseProj;
+        GameRenderPipeline.ApplyClipJitter(ref jittered, 0.0012f, -0.0008f);
+
+        var farProj = GameRenderPipeline.BuildSubRangeProjection(in jittered, 4000f, 250000f);
+        Assert.Equal(jittered.M11, farProj.M11, 5);
+        Assert.Equal(jittered.M22, farProj.M22, 5);
+        Assert.Equal(jittered.M31, farProj.M31, 6);
+        Assert.Equal(jittered.M32, farProj.M32, 6);
+
+        GameRenderPipeline.ExtractNearFar(in farProj, out float n, out float f);
+        Assert.InRange(n, 3999f, 4001f);
+        Assert.InRange(f, 249900f, 250100f);
+
+        static float Depth24(in Matrix4x4 p, float dist)
+        {
+            var clip = Vector4.Transform(new Vector4(0f, 0f, -dist, 1f), p);
+            float ndc = clip.Z / clip.W;
+            return (0.5f * ndc + 0.5f) * 16777215f;
+        }
+
+        float deltaBase = MathF.Abs(Depth24(in baseProj, 30040f) - Depth24(in baseProj, 30000f));
+        float deltaFar = MathF.Abs(Depth24(in farProj, 30040f) - Depth24(in farProj, 30000f));
+        Assert.True(deltaBase < 0.2f, $"Expected severe 24-bit depth loss at 30 km with 0.2 m near plane, got {deltaBase}");
+        Assert.True(deltaFar > 1000f, $"Expected >1000 depth ULPs across 40 m at 30 km with celestial near plane, got {deltaFar}");
     }
 
     [Fact]

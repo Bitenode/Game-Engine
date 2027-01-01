@@ -79,7 +79,7 @@ When a project is opened, the following sequence executes:
    - `SceneService.BeginEditorReveal()` — `DeferPlanetHeavyInit`, `EditorRevealPending`, and `DeferPlanetVegetationImport` stay true until reveal ends
    - `LoadFromFile` parses/instantiates the scene; `PlanetTerrain` defers heavy init; vegetation hydrate is scheduled but waits until reveal and surface bakes finish
    - **Hierarchy-first paint** (`PaintEditorUiAsync` at Background priority) — Scene/Game views **clear only** (no `RenderGPU` / material rebind) while `EditorRevealPending` is set
-   - Each `PlanetTerrain.EnsureInitializedForEditor()` runs with **async** surface bakes, with a paint between planets
+   - Each `PlanetTerrain.EnsureInitializedForEditor()` runs with **async** surface bakes, with a paint between planets. Every planet starts its cache load or bake on this pass, and the top-bar bake pill shows progress
    - `EndEditorReveal()` clears defer/reveal flags and requests a Scene frame; `ApplyProjectOpenedAfterCreateOrOpen` then calls `StartPendingAssetRefresh()` to fingerprint assets in the background
 8. Hierarchy and Project panels show the new scene; Console logs `[ProjectOpen] Hierarchy objects ready` then `Hierarchy and scene ready`
 

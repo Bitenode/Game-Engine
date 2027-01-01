@@ -828,6 +828,81 @@ public sealed class BiomeCellularNoiseNode : BiomeNode
     }
 }
 
+public sealed class BiomeValueNoiseNode : BiomeNode
+{
+    public float Frequency { get; set; } = 1f;
+    public int Octaves { get; set; } = 1;
+    public int Seed { get; set; } = 0;
+
+    public BiomeValueNoiseNode()
+    {
+        Name = "Value Noise";
+        AddInput("Frequency", BiomeDataType.Float, 1f);
+        AddInput("Octaves", BiomeDataType.Float, 1f);
+        AddOutput("Value", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomePerlinNoiseNode : BiomeNode
+{
+    public float Frequency { get; set; } = 1f;
+    public int Octaves { get; set; } = 1;
+    public int Seed { get; set; } = 0;
+
+    public BiomePerlinNoiseNode()
+    {
+        Name = "Perlin Noise";
+        AddInput("Frequency", BiomeDataType.Float, 1f);
+        AddInput("Octaves", BiomeDataType.Float, 1f);
+        AddOutput("Value", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeWhiteNoiseNode : BiomeNode
+{
+    public float Frequency { get; set; } = 0.01f;
+    public int Seed { get; set; } = 0;
+
+    public BiomeWhiteNoiseNode()
+    {
+        Name = "White Noise";
+        AddInput("Frequency", BiomeDataType.Float, 0.01f);
+        AddOutput("Value", BiomeDataType.Float);
+        AddOutput("Signed", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomePeriodicNoiseNode : BiomeNode
+{
+    public float Frequency { get; set; } = 1f;
+    public int Period { get; set; } = 8;
+    public int Seed { get; set; } = 0;
+
+    public BiomePeriodicNoiseNode()
+    {
+        Name = "Periodic Noise";
+        AddInput("Frequency", BiomeDataType.Float, 1f);
+        AddInput("Period", BiomeDataType.Float, 8f);
+        AddOutput("Value", BiomeDataType.Float);
+    }
+}
+
+public sealed class BiomeCurlNoiseNode : BiomeNode
+{
+    public float Frequency { get; set; } = 1f;
+    public int Seed { get; set; } = 0;
+
+    public BiomeCurlNoiseNode()
+    {
+        Name = "Curl Noise";
+        AddInput("Frequency", BiomeDataType.Float, 1f);
+        AddOutput("FlowX", BiomeDataType.Float);
+        AddOutput("FlowY", BiomeDataType.Float);
+        AddOutput("FlowZ", BiomeDataType.Float);
+        AddOutput("Magnitude", BiomeDataType.Float);
+    }
+}
+
 public sealed class BiomeRemapNode : BiomeNode
 {
     public float InMin { get; set; } = -1f;

@@ -685,6 +685,11 @@ public sealed class PlanetTerrain : Behavior
             _biomeMap.BindClimateCoupling(_config, _riverNoisePrimary, _riverNoiseMeander, _ridgeNoise);
             _config.GeologyNoise = new Noise.SimplexNoise(seed + 11000);
             _config.GeologyCellular = _noiseCache.GeologyCellular;
+            _config.ValueNoise = _noiseCache.Value;
+            _config.PerlinNoise = _noiseCache.Perlin;
+            _config.WhiteNoise = _noiseCache.White;
+            _config.PeriodicNoise = _noiseCache.Periodic;
+            _config.CurlNoise = _noiseCache.Curl;
             _densitySampler = new PlanetDensitySampler(_config, _biomeMap, _noiseCache, _voxelEditStore);
             // Keep live sculpt while a graph rebake is in flight.
             if (_surfaceCubemap != null)
@@ -697,11 +702,13 @@ public sealed class PlanetTerrain : Behavior
             _deferredSurfaceBake = false;
 
             // Scene load: bake off the UI thread so the project hub / editor stay responsive.
-            // In multi-planet scenes, defer huge 2048x2048 cubemap bakes on non-home planets until
-            // the player actually approaches them (loading from disk cache immediately if present).
+            // The editor starts every planet on load so the top-bar bake pill can show progress.
+            // Play still defers huge 2048x2048 cubemap bakes on non-home planets until the player
+            // approaches them (a saved bake still loads immediately).
             if (SceneService.DeferPlanetVegetationImport || PreferAsyncSurfaceBake)
             {
-                bool deferRemote = ActivePlanets.Count > 1
+                bool deferRemote = SceneService.PlayMode
+                    && ActivePlanets.Count > 1
                     && gameObject?.GetComponent<PlanetPlayerSpawner>() == null
                     && GetWorldCenter().LengthSquared() > MathF.Max(1f, Radius) * MathF.Max(1f, Radius) * 4f;
                 if (deferRemote)
@@ -4469,7 +4476,7 @@ public sealed class PlanetTerrain : Behavior
             return;
         }
         // Editor digs and .planet saves must not bake a 2048 cubemap on the UI thread.
-        // A far planet with no cache leaves the bake deferred; give callers a scratch map.
+        // Play may still leave a far planet deferred; give callers a scratch map.
         if (!SceneService.PlayMode)
         {
             if (!_deferredSurfaceBake)

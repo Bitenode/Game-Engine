@@ -69,7 +69,7 @@ public static class PlanetSkyPass
 
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
-            if (planet?.Config == null) continue;
+            if (planet?.Config == null || GameRenderPipeline.IsDistantCelestialPlanet(planet, camPos)) continue;
             var pc = planet.GetWorldCenter();
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
             if (clouds)

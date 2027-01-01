@@ -60,6 +60,147 @@ public static class GameRenderPipeline
         }
     }
 
+    /// <summary>
+    /// Rebuild only the near/far depth mapping of a perspective projection matrix,
+    /// preserving FOV, aspect ratio, and any TAA clip jitter in columns 0..1.
+    /// </summary>
+    public static SN.Matrix4x4 BuildSubRangeProjection(in SN.Matrix4x4 proj, float newNear, float newFar)
+    {
+        if (MathF.Abs(proj.M34) < 1e-5f) return proj; // orthographic
+        float n = MathF.Max(0.01f, newNear);
+        float f = MathF.Max(n + 1f, newFar);
+        var p = proj;
+        // Match System.Numerics.Matrix4x4.CreatePerspectiveFieldOfView.
+        p.M33 = f / (n - f);
+        p.M43 = (n * f) / (n - f);
+        return p;
+    }
+
+    /// <summary>Outer visual envelope of a planet including terrain relief, atmosphere, and rings.</summary>
+    public static float PlanetCelestialEnvelopeRadius(PlanetTerrain? planet)
+    {
+        if (planet?.Config == null) return 0f;
+        float r = MathF.Max(1f, planet.Config.EffectiveWorldRadius);
+        float outer = r + planet.Config.MaxSurfaceRelief() + 120f;
+        var atmo = planet.Atmosphere;
+        if (atmo != null && atmo.Enabled)
+        {
+            outer = MathF.Max(outer, r + planet.Config.SkyShellHeight(atmo.AtmosphereHeight));
+            if (atmo.EnableRings && atmo.RingOpacity > 0.005f)
+            {
+                float innerMul = MathF.Max(1.02f, atmo.RingInnerRadiusMul);
+                float outerMul = MathF.Max(innerMul + 0.08f, atmo.RingOuterRadiusMul);
+                outer = MathF.Max(outer, r * outerMul);
+            }
+        }
+        return outer;
+    }
+
+    /// <summary>
+    /// True when a planet is far enough from the camera (outside its atmosphere/rings and on
+    /// orbital LOD) that rendering it in the main 0.2 m near-plane depth buffer would quantize
+    /// its ocean and seabed into the same 24-bit depth buckets and z-fight.
+    /// </summary>
+    public static bool IsDistantCelestialPlanet(PlanetTerrain? planet, SN.Vector3 camPos)
+    {
+        if (planet?.Config == null || planet.gameObject == null || !planet.IsActiveAndEnabled)
+            return false;
+        if (!planet.Config.CameraIsFarFromPlanet)
+            return false;
+        float r = MathF.Max(1f, planet.Config.EffectiveWorldRadius);
+        float dist = (camPos - planet.GetWorldCenter()).Length();
+        // Keep the planet framed by Scene View (2.75x radius) in the main depth pass so local
+        // objects/buildings on it depth-test cleanly; planets farther out (other worlds in space)
+        // use the high-precision celestial pass.
+        return dist > r * 3.1f && dist - PlanetCelestialEnvelopeRadius(planet) >= 1000f;
+    }
+
+    [ThreadStatic] static List<(PlanetTerrain Planet, float DistSq, float Clearance, float FarExtent)>? s_celestialPlanets;
+
+    /// <summary>
+    /// Render distant solar-system planets right after the sky with a near plane matched to
+    /// their clearance, then clear depth so all local geometry cleanly occludes them.
+    /// </summary>
+    public static bool RenderDistantCelestialPlanets(
+        GL g, ViewRenderResources res,
+        in SN.Matrix4x4 view, in SN.Matrix4x4 proj,
+        SN.Vector3 camPos, SN.Vector3 lightDir, float diffuseK, float ambient,
+        Light? light, SN.Vector3 fallbackSun, float cloudTime)
+    {
+        if (res.Cache == null || PlanetTerrain.ActivePlanets.Count == 0)
+            return false;
+
+        var list = s_celestialPlanets ??= new List<(PlanetTerrain, float, float, float)>(8);
+        list.Clear();
+        float minClearance = float.PositiveInfinity;
+        float maxFarNeeded = 0f;
+        foreach (var planet in PlanetTerrain.ActivePlanets)
+        {
+            if (!IsDistantCelestialPlanet(planet, camPos))
+                continue;
+            var pc = planet.GetWorldCenter();
+            var d = pc - camPos;
+            float distSq = d.LengthSquared();
+            float dist = MathF.Sqrt(distSq);
+            float env = PlanetCelestialEnvelopeRadius(planet);
+            float clearance = dist - env;
+            minClearance = MathF.Min(minClearance, clearance);
+            maxFarNeeded = MathF.Max(maxFarNeeded, dist + env * 1.15f);
+            list.Add((planet, distSq, clearance, dist + env));
+        }
+
+        if (list.Count == 0)
+            return false;
+
+        ExtractNearFar(in proj, out float nearP, out float farP);
+        float farFar = MathF.Max(farP, maxFarNeeded);
+        float farNearMin = MathF.Max(nearP, 100f);
+        float farNear = Math.Clamp(minClearance * 0.4f, farNearMin, MathF.Max(farNearMin + 1f, farFar * 0.25f));
+        var farProj = BuildSubRangeProjection(in proj, farNear, farFar);
+
+        // Furthest planet first so closer celestial planets blend over farther ones.
+        list.Sort((a, b) => b.DistSq.CompareTo(a.DistSq));
+
+        using var dbg = GlDebug.Group(g, "Distant Celestial Planets");
+        g.DepthMask(true);
+        g.Clear(ClearBufferMask.DepthBufferBit);
+
+        if (res.PlanetTerrain != null)
+        {
+            var planetLit = ShadowSampling.SelectLit(g, res.PlanetTerrain,
+                ShaderSources.Paths.PlanetTerrainVert, ShaderSources.Paths.PlanetTerrainFrag);
+            for (int i = 0; i < list.Count; i++)
+            {
+                var planet = list[i].Planet;
+                var pc = planet.GetWorldCenter();
+                var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
+                SceneRenderer.RenderPlanetTerrain(g, planetLit, res.Cache, view, farProj, planet, atmo,
+                    lightDir, diffuseK, camPos, pc, null, SN.Matrix4x4.Identity, cascadedShadow: null);
+            }
+        }
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            var planet = list[i].Planet;
+            var pc = planet.GetWorldCenter();
+            var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
+            if (res.PlanetAtmosphere != null)
+                SceneRenderer.RenderPlanetAtmosphere(g, res.PlanetAtmosphere, res.Cache, view, farProj, planet, atmo, camPos, pc);
+            if (res.PlanetRings != null)
+                SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache, view, farProj, planet, atmo, camPos, pc);
+            if (res.PlanetCloud != null)
+                SceneRenderer.RenderPlanetClouds(g, res.PlanetCloud, res.Cache, view, farProj, planet, atmo, camPos, pc, cloudTime);
+            if (res.PlanetWater != null && planet.Config != null)
+                SceneRenderer.RenderPlanetWater(g, res.PlanetWater, res.Cache, view, farProj, planet, atmo,
+                    lightDir, diffuseK, camPos, pc, planet.Config.SeaLevel);
+        }
+
+        g.DepthMask(true);
+        g.Clear(ClearBufferMask.DepthBufferBit);
+        GlobalUniforms.ForContext(g).UpdateFrame(in view, in proj, camPos, WindSystem.Time, nearPlane: nearP, farPlane: farP);
+        return true;
+    }
+
     static long s_lastGBufferIncompleteWarnMs;
 
     static void WarnGBufferIncomplete()
@@ -449,6 +590,7 @@ public static class GameRenderPipeline
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
             if (planet?.Config == null) continue;
+            if (IsDistantCelestialPlanet(planet, camPos)) continue;
             // Drawn into the G-buffer by RenderPlanetTerrainGBuffer; vegetation below stays forward.
             if (TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, planetGBufferAvailable)) continue;
             var pc = planet.GetWorldCenter();
@@ -482,7 +624,8 @@ public static class GameRenderPipeline
         bool any = false;
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
-            if (planet?.Config != null && TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, deferredAvailable: true))
+            if (planet?.Config != null && !IsDistantCelestialPlanet(planet, camPos)
+                && TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, deferredAvailable: true))
             {
                 any = true;
                 break;
@@ -497,7 +640,8 @@ public static class GameRenderPipeline
         FrameProfile.Enter(FrameProfile.Part.PlanetGround);
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
-            if (planet?.Config == null || !TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, deferredAvailable: true)) continue;
+            if (planet?.Config == null || IsDistantCelestialPlanet(planet, camPos)
+                || !TerrainRenderPaths.PlanetDrawsDeferred(planet.RenderPath, deferredAvailable: true)) continue;
             var pc = planet.GetWorldCenter();
             var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
             SceneRenderer.RenderPlanetTerrain(g, shader, res.Cache, view, proj, planet, atmo,
@@ -552,7 +696,7 @@ public static class GameRenderPipeline
         {
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
-                if (planet?.Config == null) continue;
+                if (planet?.Config == null || IsDistantCelestialPlanet(planet, camPos)) continue;
                 var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetAtmosphere(g, res.PlanetAtmosphere, res.Cache, view, proj, planet, atmo, camPos, pc);
@@ -562,7 +706,7 @@ public static class GameRenderPipeline
         {
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
-                if (planet?.Config == null) continue;
+                if (planet?.Config == null || IsDistantCelestialPlanet(planet, camPos)) continue;
                 var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache, view, proj, planet, atmo, camPos, pc);
@@ -575,7 +719,7 @@ public static class GameRenderPipeline
         {
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
-                if (planet?.Config == null) continue;
+                if (planet?.Config == null || IsDistantCelestialPlanet(planet, camPos)) continue;
                 var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetClouds(g, res.PlanetCloud, res.Cache, view, proj, planet, atmo, camPos, pc, Time.time);
@@ -588,7 +732,7 @@ public static class GameRenderPipeline
         {
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
-                if (planet?.Config == null) continue;
+                if (planet?.Config == null || IsDistantCelestialPlanet(planet, camPos)) continue;
                 var pc = planet.GetWorldCenter();
                 var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackSun, ambient);
                 SceneRenderer.RenderPlanetWater(g, res.PlanetWater, res.Cache, view, proj, planet, atmo,
@@ -760,6 +904,10 @@ public static class GameRenderPipeline
         g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
         Sky.RenderGPU(g, res.Sky, res.FsQuad, res.Cache, view, proj, skyTop, skyBot, sunDir, skyTex, skyMix, skyYaw, planetSkyUp);
 
+        var lightDir = SN.Vector3.Normalize(-L);
+        RenderDistantCelestialPlanets(g, res, in view, in proj, camPos, lightDir, diffuseK, ambient,
+            light, fallbackSun, Time.time);
+
         g.BindVertexArray(res.FsQuad.VAO);
         float ssaoIntensity = postSettings != null ? postSettings.SSAOIntensity : 1f;
         Temporal.ClusteredLightSystem.Prepare(g, res, in view, in proj, camPos, W, H);
@@ -789,7 +937,6 @@ public static class GameRenderPipeline
             res.SceneFbo.Bind();
         }
 
-        var lightDir = SN.Vector3.Normalize(-L);
         if (PlanetTerrain.ActivePlanets.Count == 0) res.GpuTimers?.Begin(GpuPass.Overlays);
         if (res.Standard != null)
         {
@@ -859,6 +1006,8 @@ public static class GameRenderPipeline
         if (res.Standard == null || res.Depth == null || res.Cache == null) return;
         using var dbg = GlDebug.Group(g, "Forward Scene");
         var lightDir = SN.Vector3.Normalize(-L);
+        RenderDistantCelestialPlanets(g, res, in view, in proj, camPos, lightDir, diffuseK, ambient,
+            light, fallbackSun, Time.time);
         FrameProfile.Enter(FrameProfile.Part.Scene);
         int clusterW = sceneTarget?.Width ?? 0, clusterH = sceneTarget?.Height ?? 0;
         if (clusterW <= 0 || clusterH <= 0)

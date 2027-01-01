@@ -1992,6 +1992,8 @@ namespace Game_Engine.Core
             {
                 if (planet?.gameObject == null || !planet.IsActiveAndEnabled || !planet.EnableWater || planet.Config == null)
                     continue;
+                if (GameRenderPipeline.IsDistantCelestialPlanet(planet, camPos))
+                    continue;
 
                 bool camInsideCrust = planet.TrySampleWorldDensity(camPos, out float camDensity) && camDensity <= 0f;
                 var waterObj = planet.WaterGO;
@@ -2006,18 +2008,27 @@ namespace Game_Engine.Core
                 float radiusScale = MathF.Max(0.0001f, (sx + sy + sz) / 3f);
                 var atmo = ResolvePlanetAtmosphere(planet, null, SN.Vector3.UnitY, 0.2f);
                 float planetRadiusWorld = MathF.Max(1f, atmo.GroundRadius * radiusScale);
+                float seaLevelWorld = planet.Config.SeaLevel * radiusScale;
                 float camDist = (camPos - resolvedPlanetCenter).Length();
                 bool nearSurface = camDist < planetRadiusWorld + (planet.Config?.MaxSurfaceRelief() ?? 0f) + 80f;
+                float surfaceAlt = MathF.Max(0f, camDist - seaLevelWorld);
+                float farWaveFade = surfaceAlt <= 1200f
+                    ? 1f
+                    : surfaceAlt >= 3200f
+                        ? 0f
+                        : 1f - (surfaceAlt - 1200f) / 2000f;
+                farWaveFade *= farWaveFade;
                 float waveScale = Math.Clamp(planet.WaterWaveScale, 0f, 3f);
                 float waveSpeed = Math.Clamp(planet.WaterWaveSpeed, 0f, 3f);
-                float waveAmp = (nearSurface ? 0.08f : 0.4f) * waveScale;
+                float waveAmp = (nearSurface ? 0.08f : 0.4f) * waveScale * farWaveFade;
+                float waveSteep = (nearSurface ? 0.08f : 0.25f) * farWaveFade;
 
                 shader.SetVector3("uPlanetCenter", resolvedPlanetCenter);
                 shader.SetFloat("uTime", planet.WaterAnimTime);
                 shader.SetFloat("uPrevTime", store.PreviousScalar(planet, planet.WaterAnimTime));
                 shader.SetFloat("uWaveAmp1", waveAmp);
                 shader.SetFloat("uWaveFreq1", 0.6f);
-                shader.SetFloat("uWaveSteep1", nearSurface ? 0.08f : 0.25f);
+                shader.SetFloat("uWaveSteep1", waveSteep);
                 shader.SetFloat("uWaveAmp2", waveAmp * 0.45f);
                 shader.SetFloat("uWaveFreq2", 1.2f);
                 shader.SetFloat("uWaterWaveSpeed", waveSpeed);
@@ -2112,7 +2123,7 @@ namespace Game_Engine.Core
 
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
-                if (planet?.Config == null) continue;
+                if (planet?.Config == null || GameRenderPipeline.IsDistantCelestialPlanet(planet, camPos)) continue;
                 var atmo = ResolvePlanetAtmosphere(planet, null, SN.Vector3.UnitY, 0.2f);
                 if (!atmo.Enabled || !atmo.CloudsEnabled || atmo.CloudDensity <= 0.001f || atmo.CloudCoverage <= 0.001f
                     || planet.gameObject == null || !planet.IsActiveAndEnabled)
@@ -2152,7 +2163,8 @@ namespace Game_Engine.Core
             GlobalUniforms.ForContext(gl).UpdateFrame(in view, in proj, camPos, WindSystem.Time);
             foreach (var planet in PlanetTerrain.ActivePlanets)
             {
-                if (planet?.gameObject == null || !planet.IsActiveAndEnabled || planet.Config == null)
+                if (planet?.gameObject == null || !planet.IsActiveAndEnabled || planet.Config == null
+                    || GameRenderPipeline.IsDistantCelestialPlanet(planet, camPos))
                     continue;
                 var atmo = ResolvePlanetAtmosphere(planet, null, SN.Vector3.UnitY, 0.2f);
                 if (!atmo.Enabled) continue;
@@ -3141,7 +3153,7 @@ namespace Game_Engine.Core
                 opaque.Add(item);
         }
 
-        private static void BindPlanetForwardLightsAndProbes(ShaderProgram planetShader, SN.Vector3 camPos)
+        private static void BindPlanetForwardLightsAndProbes(ShaderProgram planetShader, ResourceCache cache, SN.Vector3 camPos)
         {
             LightProbeVolume.BindForwardSample(planetShader, camPos);
 
@@ -3157,6 +3169,11 @@ namespace Game_Engine.Core
                 return;
             }
 
+            // Always assign uClusterTex (sampler2D) away from texture unit 0 where uBiomeTexArray
+            // (sampler2DArray) lives — otherwise OpenGL core profile rejects every planet terrain
+            // draw call with GL_INVALID_OPERATION when clustered lighting is inactive (e.g. Scene View).
+            cache.GetBlackTexture().Bind(TextureUnit.Texture11);
+            planetShader.SetTexture("uClusterTex", 11);
             planetShader.SetInt("uPlanetClusteredLights", 0);
 
             var posArr = s_planetFwdPosRange ??= new SN.Vector4[ForwardLightSelector.MaxPerObject];
@@ -6104,7 +6121,7 @@ namespace Game_Engine.Core
             planetShader.SetVector3("uAtmoSkyTint", atmo.SkyTint);
 
             // Forward planet terrain multi-light + interior cave probe binding (skipped silently on GBUFFER_PASS).
-            BindPlanetForwardLightsAndProbes(planetShader, camPos);
+            BindPlanetForwardLightsAndProbes(planetShader, cache, camPos);
 
             // Units 7..10: 4-cascade CSM shadows (or single shadowFBO / safe 2D fallback so
             // no sampler2D shadow uniform remains on unit 0 where uBiomeTexArray is sampler2DArray).
@@ -6900,15 +6917,26 @@ namespace Game_Engine.Core
 
             waterShader.SetVector3("uPlanetCenter", resolvedPlanetCenter);
             float camDist = (camPos - resolvedPlanetCenter).Length();
-            bool nearSurface = camDist < planetRadiusWorld + (planet.Config?.MaxSurfaceRelief() ?? 0f) + 80f;
+            float relief = planet.Config?.MaxSurfaceRelief() ?? 0f;
+            bool nearSurface = camDist < planetRadiusWorld + relief + 80f;
+            float surfaceAlt = MathF.Max(0f, camDist - seaLevelWorld);
+            // Fade vertex wave displacement to 0 at orbital/interplanetary range so coarse
+            // LOD-1 water vertices do not bob or randomly tilt normals across distant oceans.
+            float farWaveFade = surfaceAlt <= 1200f
+                ? 1f
+                : surfaceAlt >= 3200f
+                    ? 0f
+                    : 1f - (surfaceAlt - 1200f) / 2000f;
+            farWaveFade *= farWaveFade;
             float waveScale = Math.Clamp(planet.WaterWaveScale, 0f, 3f);
             float waveSpeed = Math.Clamp(planet.WaterWaveSpeed, 0f, 3f);
-            float waveAmp = (nearSurface ? 0.08f : 0.4f) * waveScale;
+            float waveAmp = (nearSurface ? 0.08f : 0.4f) * waveScale * farWaveFade;
+            float waveSteep = (nearSurface ? 0.08f : 0.25f) * farWaveFade;
 
             waterShader.SetFloat("uTime", planet.WaterAnimTime);
             waterShader.SetFloat("uWaveAmp1", waveAmp);
             waterShader.SetFloat("uWaveFreq1", 0.6f);
-            waterShader.SetFloat("uWaveSteep1", nearSurface ? 0.08f : 0.25f);
+            waterShader.SetFloat("uWaveSteep1", waveSteep);
             waterShader.SetFloat("uWaveAmp2", waveAmp * 0.45f);
             waterShader.SetFloat("uWaveFreq2", 1.2f);
             waterShader.SetFloat("uWaterWaveSpeed", waveSpeed);
@@ -7015,7 +7043,15 @@ namespace Game_Engine.Core
             gl.DepthMask(false);
             gl.Enable(EnableCap.Blend);
             gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
-            gl.Disable(EnableCap.CullFace);
+            // Only disable backface culling near or under the water surface (swimming / caves).
+            // From orbit or another planet, backface culling keeps far-side faces out.
+            if (camInsideCrust || camDist <= seaLevelWorld + 40f)
+                gl.Disable(EnableCap.CullFace);
+            else
+            {
+                gl.Enable(EnableCap.CullFace);
+                gl.CullFace(TriangleFace.Back);
+            }
 
             var leaves = planet.ChunkManager?.GetRenderableLeaves();
             int chunkWaterDrawn = 0;

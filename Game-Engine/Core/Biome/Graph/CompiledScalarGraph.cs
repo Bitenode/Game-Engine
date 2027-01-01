@@ -47,6 +47,11 @@ internal enum ScalarOpCode : byte
     SandDunes,
     Glacier,
     TectonicPlates,
+    ValueNoise,
+    PerlinNoise,
+    WhiteNoise,
+    PeriodicNoise,
+    CurlNoise,
 }
 
 internal readonly struct ScalarOp
@@ -105,6 +110,11 @@ public sealed class CompiledScalarGraph
     readonly ScalarOp[] _ops;
     readonly SimplexNoise[] _simplexNoises;
     readonly CellularNoise[] _cellularNoises;
+    readonly ValueNoise[] _valueNoises;
+    readonly PerlinNoise[] _perlinNoises;
+    readonly WhiteNoise[] _whiteNoises;
+    readonly PeriodicNoise[] _periodicNoises;
+    readonly CurlNoise[] _curlNoises;
     readonly ulong _structureHash;
 
     [ThreadStatic] static float[]? t_scratch;
@@ -115,11 +125,21 @@ public sealed class CompiledScalarGraph
     internal CompiledScalarGraph(
         ScalarOp[] ops,
         SimplexNoise[] simplexNoises,
-        CellularNoise[] cellularNoises)
+        CellularNoise[] cellularNoises,
+        ValueNoise[]? valueNoises = null,
+        PerlinNoise[]? perlinNoises = null,
+        WhiteNoise[]? whiteNoises = null,
+        PeriodicNoise[]? periodicNoises = null,
+        CurlNoise[]? curlNoises = null)
     {
         _ops = ops;
         _simplexNoises = simplexNoises;
         _cellularNoises = cellularNoises;
+        _valueNoises = valueNoises ?? Array.Empty<ValueNoise>();
+        _perlinNoises = perlinNoises ?? Array.Empty<PerlinNoise>();
+        _whiteNoises = whiteNoises ?? Array.Empty<WhiteNoise>();
+        _periodicNoises = periodicNoises ?? Array.Empty<PeriodicNoise>();
+        _curlNoises = curlNoises ?? Array.Empty<CurlNoise>();
         _structureHash = ComputeHash(ops);
     }
 
@@ -328,6 +348,74 @@ public sealed class CompiledScalarGraph
                         2 => CellularNoise.HashToUnitFloat(hash),
                         _ => f1,
                     };
+                    break;
+                }
+
+                case ScalarOpCode.ValueNoise:
+                {
+                    float freq = MathF.Max(0.00001f, op.In0 >= 0 ? regs[op.In0] : op.P0);
+                    int octaves = Math.Clamp((int)(op.In1 >= 0 ? regs[op.In1] : op.P1), 1, 12);
+                    var noise = _valueNoises[op.AuxInt0];
+                    v = BiomeNoiseSampling.FbmValue(
+                        noise,
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                        octaves);
+                    break;
+                }
+
+                case ScalarOpCode.PerlinNoise:
+                {
+                    float freq = MathF.Max(0.00001f, op.In0 >= 0 ? regs[op.In0] : op.P0);
+                    int octaves = Math.Clamp((int)(op.In1 >= 0 ? regs[op.In1] : op.P1), 1, 12);
+                    var noise = _perlinNoises[op.AuxInt0];
+                    v = BiomeNoiseSampling.FbmPerlin(
+                        noise,
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                        octaves);
+                    break;
+                }
+
+                case ScalarOpCode.WhiteNoise:
+                {
+                    float freq = MathF.Max(0.00001f, op.In0 >= 0 ? regs[op.In0] : op.P0);
+                    var noise = _whiteNoises[op.AuxInt0];
+                    v = BiomeNoiseSampling.White(
+                        noise,
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                        op.AuxInt1 == 1);
+                    break;
+                }
+
+                case ScalarOpCode.PeriodicNoise:
+                {
+                    float freq = MathF.Max(0.00001f, op.In0 >= 0 ? regs[op.In0] : op.P0);
+                    int period = Math.Clamp((int)(op.In1 >= 0 ? regs[op.In1] : op.P1), 1, 256);
+                    var noise = _periodicNoises[op.AuxInt0];
+                    v = BiomeNoiseSampling.Periodic(
+                        noise,
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                        period);
+                    break;
+                }
+
+                case ScalarOpCode.CurlNoise:
+                {
+                    float freq = MathF.Max(0.00001f, op.In0 >= 0 ? regs[op.In0] : op.P0);
+                    var noise = _curlNoises[op.AuxInt0];
+                    v = BiomeNoiseSampling.Curl(
+                        noise,
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereX, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereY, freq),
+                        BiomeNoiseSampling.SampleCoords(ctx.SphereZ, freq),
+                        op.AuxInt1);
                     break;
                 }
 
@@ -954,6 +1042,16 @@ public sealed class CompiledScalarGraph
         readonly Dictionary<int, int> _simplexBySeed = new();
         readonly List<CellularNoise> _cellular = new(4);
         readonly Dictionary<int, int> _cellularBySeed = new();
+        readonly List<ValueNoise> _value = new(4);
+        readonly Dictionary<int, int> _valueBySeed = new();
+        readonly List<PerlinNoise> _perlin = new(4);
+        readonly Dictionary<int, int> _perlinBySeed = new();
+        readonly List<WhiteNoise> _white = new(4);
+        readonly Dictionary<int, int> _whiteBySeed = new();
+        readonly List<PeriodicNoise> _periodic = new(4);
+        readonly Dictionary<int, int> _periodicBySeed = new();
+        readonly List<CurlNoise> _curl = new(4);
+        readonly Dictionary<int, int> _curlBySeed = new();
         readonly Dictionary<string, int> _portSlots = new(StringComparer.Ordinal);
         readonly HashSet<string> _visiting = new(StringComparer.Ordinal);
 
@@ -974,6 +1072,51 @@ public sealed class CompiledScalarGraph
             idx = _cellular.Count;
             _cellular.Add(new CellularNoise(seed));
             _cellularBySeed[seed] = idx;
+            return idx;
+        }
+
+        int GetValue(int seed)
+        {
+            if (_valueBySeed.TryGetValue(seed, out int idx)) return idx;
+            idx = _value.Count;
+            _value.Add(new ValueNoise(seed));
+            _valueBySeed[seed] = idx;
+            return idx;
+        }
+
+        int GetPerlin(int seed)
+        {
+            if (_perlinBySeed.TryGetValue(seed, out int idx)) return idx;
+            idx = _perlin.Count;
+            _perlin.Add(new PerlinNoise(seed));
+            _perlinBySeed[seed] = idx;
+            return idx;
+        }
+
+        int GetWhite(int seed)
+        {
+            if (_whiteBySeed.TryGetValue(seed, out int idx)) return idx;
+            idx = _white.Count;
+            _white.Add(new WhiteNoise(seed));
+            _whiteBySeed[seed] = idx;
+            return idx;
+        }
+
+        int GetPeriodic(int seed)
+        {
+            if (_periodicBySeed.TryGetValue(seed, out int idx)) return idx;
+            idx = _periodic.Count;
+            _periodic.Add(new PeriodicNoise(seed));
+            _periodicBySeed[seed] = idx;
+            return idx;
+        }
+
+        int GetCurl(int seed)
+        {
+            if (_curlBySeed.TryGetValue(seed, out int idx)) return idx;
+            idx = _curl.Count;
+            _curl.Add(new CurlNoise(seed));
+            _curlBySeed[seed] = idx;
             return idx;
         }
 
@@ -1057,6 +1200,57 @@ public sealed class CompiledScalarGraph
                     int aux1 = ((int)cn.DistanceMode & 0xF) | (outKind << 4);
                     return Emit(new ScalarOp(ScalarOpCode.CellularNoise, in0: fSlot, in1: jSlot,
                         auxInt0: cIdx, auxInt1: aux1, p0: cn.Frequency, p1: cn.Jitter));
+                }
+
+                case BiomeValueNoiseNode vn:
+                {
+                    int fSlot = CompileOptionalInput(vn, 0);
+                    int oSlot = CompileOptionalInput(vn, 1);
+                    int nIdx = GetValue(_baseSeed + vn.Seed + 41);
+                    return Emit(new ScalarOp(ScalarOpCode.ValueNoise, in0: fSlot, in1: oSlot,
+                        auxInt0: nIdx, p0: vn.Frequency, p1: vn.Octaves));
+                }
+
+                case BiomePerlinNoiseNode pn:
+                {
+                    int fSlot = CompileOptionalInput(pn, 0);
+                    int oSlot = CompileOptionalInput(pn, 1);
+                    int nIdx = GetPerlin(_baseSeed + pn.Seed + 43);
+                    return Emit(new ScalarOp(ScalarOpCode.PerlinNoise, in0: fSlot, in1: oSlot,
+                        auxInt0: nIdx, p0: pn.Frequency, p1: pn.Octaves));
+                }
+
+                case BiomeWhiteNoiseNode wn:
+                {
+                    int fSlot = CompileOptionalInput(wn, 0);
+                    int nIdx = GetWhite(_baseSeed + wn.Seed + 47);
+                    int signed = port.Name == "Signed" ? 1 : 0;
+                    return Emit(new ScalarOp(ScalarOpCode.WhiteNoise, in0: fSlot,
+                        auxInt0: nIdx, auxInt1: signed, p0: wn.Frequency));
+                }
+
+                case BiomePeriodicNoiseNode pr:
+                {
+                    int fSlot = CompileOptionalInput(pr, 0);
+                    int pSlot = CompileOptionalInput(pr, 1);
+                    int nIdx = GetPeriodic(_baseSeed + pr.Seed + 53);
+                    return Emit(new ScalarOp(ScalarOpCode.PeriodicNoise, in0: fSlot, in1: pSlot,
+                        auxInt0: nIdx, p0: pr.Frequency, p1: pr.Period));
+                }
+
+                case BiomeCurlNoiseNode cu:
+                {
+                    int fSlot = CompileOptionalInput(cu, 0);
+                    int nIdx = GetCurl(_baseSeed + cu.Seed + 59);
+                    int outKind = port.Name switch
+                    {
+                        "FlowY" => 1,
+                        "FlowZ" => 2,
+                        "Magnitude" => 3,
+                        _ => 0,
+                    };
+                    return Emit(new ScalarOp(ScalarOpCode.CurlNoise, in0: fSlot,
+                        auxInt0: nIdx, auxInt1: outKind, p0: cu.Frequency));
                 }
 
                 case BiomeTemperatureNode tn:
@@ -1399,7 +1593,15 @@ public sealed class CompiledScalarGraph
         public CompiledScalarGraph? Build()
         {
             if (_ops.Count == 0) return null;
-            return new CompiledScalarGraph(_ops.ToArray(), _simplex.ToArray(), _cellular.ToArray());
+            return new CompiledScalarGraph(
+                _ops.ToArray(),
+                _simplex.ToArray(),
+                _cellular.ToArray(),
+                _value.ToArray(),
+                _perlin.ToArray(),
+                _white.ToArray(),
+                _periodic.ToArray(),
+                _curl.ToArray());
         }
     }
 

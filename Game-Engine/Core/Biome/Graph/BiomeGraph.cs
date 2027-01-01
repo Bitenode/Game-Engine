@@ -2258,6 +2258,16 @@ public sealed class BiomeGraph
             case BiomeCellularNoiseNode n:
                 obj["frequency"] = n.Frequency; obj["jitter"] = n.Jitter;
                 obj["distanceMode"] = n.DistanceMode.ToString(); obj["seed"] = n.Seed; break;
+            case BiomeValueNoiseNode n:
+                obj["frequency"] = n.Frequency; obj["octaves"] = n.Octaves; obj["seed"] = n.Seed; break;
+            case BiomePerlinNoiseNode n:
+                obj["frequency"] = n.Frequency; obj["octaves"] = n.Octaves; obj["seed"] = n.Seed; break;
+            case BiomeWhiteNoiseNode n:
+                obj["frequency"] = n.Frequency; obj["seed"] = n.Seed; break;
+            case BiomePeriodicNoiseNode n:
+                obj["frequency"] = n.Frequency; obj["period"] = n.Period; obj["seed"] = n.Seed; break;
+            case BiomeCurlNoiseNode n:
+                obj["frequency"] = n.Frequency; obj["seed"] = n.Seed; break;
             case BiomeRemapNode n:
                 obj["inMin"] = n.InMin; obj["inMax"] = n.InMax;
                 obj["outMin"] = n.OutMin; obj["outMax"] = n.OutMax;
@@ -2649,6 +2659,24 @@ public sealed class BiomeGraph
                 n.Jitter = item["jitter"]?.GetValue<float>() ?? n.Jitter;
                 if (Enum.TryParse<Game_Engine.Core.Noise.CellularDistanceMode>(item["distanceMode"]?.GetValue<string>(), true, out var dm))
                     n.DistanceMode = dm;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeValueNoiseNode n:
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Octaves = item["octaves"]?.GetValue<int>() ?? n.Octaves;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomePerlinNoiseNode n:
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Octaves = item["octaves"]?.GetValue<int>() ?? n.Octaves;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeWhiteNoiseNode n:
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomePeriodicNoiseNode n:
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
+                n.Period = item["period"]?.GetValue<int>() ?? n.Period;
+                n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
+            case BiomeCurlNoiseNode n:
+                n.Frequency = item["frequency"]?.GetValue<float>() ?? n.Frequency;
                 n.Seed = item["seed"]?.GetValue<int>() ?? n.Seed; break;
             case BiomeRemapNode n:
                 n.InMin = item["inMin"]?.GetValue<float>() ?? n.InMin;

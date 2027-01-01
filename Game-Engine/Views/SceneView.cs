@@ -2169,6 +2169,8 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             }
 
             var sceneLightDir = SN.Vector3.Normalize(-L);
+            GameRenderPipeline.RenderDistantCelestialPlanets(g, res, in view, in proj, camPos,
+                sceneLightDir, DiffuseK, Ambient, light, fallbackPlanetSunDir, (float)Core.Time.time);
             SceneRenderer.RenderGPU(g, res.Standard!, res.Depth!, res.Cache,
                 view, proj,
                 sceneLightDir, DiffuseK, Ambient,
@@ -2200,7 +2202,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             {
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
-                    if (planet?.Config == null) continue;
+                    if (planet?.Config == null || GameRenderPipeline.IsDistantCelestialPlanet(planet, camPos)) continue;
                     var pc = planet.GetWorldCenter();
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetAtmosphere(g, res.PlanetAtmosphere, res.Cache,
@@ -2211,7 +2213,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             {
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
-                    if (planet?.Config == null) continue;
+                    if (planet?.Config == null || GameRenderPipeline.IsDistantCelestialPlanet(planet, camPos)) continue;
                     var pc = planet.GetWorldCenter();
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetRings(g, res.PlanetRings, res.Cache,
@@ -2224,7 +2226,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             {
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
-                    if (planet?.Config == null) continue;
+                    if (planet?.Config == null || GameRenderPipeline.IsDistantCelestialPlanet(planet, camPos)) continue;
                     var pc = planet.GetWorldCenter();
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetClouds(g, res.PlanetCloud, res.Cache,
@@ -2237,7 +2239,7 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
             {
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
-                    if (planet?.Config == null) continue;
+                    if (planet?.Config == null || GameRenderPipeline.IsDistantCelestialPlanet(planet, camPos)) continue;
                     var pc = planet.GetWorldCenter();
                     var atmo = SceneRenderer.ResolvePlanetAtmosphere(planet, light, fallbackPlanetSunDir, Ambient);
                     SceneRenderer.RenderPlanetWater(g, res.PlanetWater, res.Cache,
@@ -3635,7 +3637,23 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         GetCameraAxes(out var dir, out _, out var up);
         var eye = _target - dir * _distance;
         var view = SN.Matrix4x4.CreateLookAt(eye, _target, up);
-        var proj = SN.Matrix4x4.CreatePerspectiveFieldOfView(60f * MathF.PI / 180f, aspect, 0.5f, farPlane);
+        float nearPlane = 0.5f;
+        if (PlanetTerrain.ActivePlanets.Count > 0)
+        {
+            farPlane = MathF.Max(farPlane, 250000f);
+            float minSurfaceClearance = float.PositiveInfinity;
+            foreach (var p in PlanetTerrain.ActivePlanets)
+            {
+                if (p?.Config == null || !p.IsActiveAndEnabled) continue;
+                float r = MathF.Max(1f, p.Config.EffectiveWorldRadius);
+                float surfClear = (eye - p.GetWorldCenter()).Length() - (r + p.Config.MaxSurfaceRelief() + 80f);
+                if (surfClear < minSurfaceClearance)
+                    minSurfaceClearance = surfClear;
+            }
+            if (minSurfaceClearance > 300f && !float.IsInfinity(minSurfaceClearance))
+                nearPlane = Math.Clamp(minSurfaceClearance * 0.0025f, 0.5f, 64f);
+        }
+        var proj = SN.Matrix4x4.CreatePerspectiveFieldOfView(60f * MathF.PI / 180f, aspect, nearPlane, farPlane);
         return (view, proj);
     }
     #endregion

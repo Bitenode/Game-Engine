@@ -512,6 +512,11 @@ public sealed class PlanetConfig
     public bool VoxelWaterFloodCaves { get; set; } = true;
     [JsonIgnore] public Game_Engine.Core.Noise.SimplexNoise? GeologyNoise { get; set; }
     [JsonIgnore] public Game_Engine.Core.Noise.CellularNoise? GeologyCellular { get; set; }
+    [JsonIgnore] public Game_Engine.Core.Noise.ValueNoise? ValueNoise { get; set; }
+    [JsonIgnore] public Game_Engine.Core.Noise.PerlinNoise? PerlinNoise { get; set; }
+    [JsonIgnore] public Game_Engine.Core.Noise.WhiteNoise? WhiteNoise { get; set; }
+    [JsonIgnore] public Game_Engine.Core.Noise.PeriodicNoise? PeriodicNoise { get; set; }
+    [JsonIgnore] public Game_Engine.Core.Noise.CurlNoise? CurlNoise { get; set; }
 
     /// <summary>
     /// Samples effective surface gravity (m/s^2) at the given unit sphere direction and normalized altitude [0..1].

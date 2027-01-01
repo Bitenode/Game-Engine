@@ -1826,6 +1826,29 @@ public partial class BiomeGraphPanel : UserControl
                 });
                 AddPropInt("Seed", n.Seed, v => n.Seed = v);
                 break;
+            case BiomeValueNoiseNode n:
+                AddPropFloat("Frequency", n.Frequency, v => { n.Frequency = v; n.Inputs[0].DefaultValue = new[] { v }; });
+                AddPropInt("Octaves", n.Octaves, v => { n.Octaves = v; n.Inputs[1].DefaultValue = new[] { (float)v }; });
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomePerlinNoiseNode n:
+                AddPropFloat("Frequency", n.Frequency, v => { n.Frequency = v; n.Inputs[0].DefaultValue = new[] { v }; });
+                AddPropInt("Octaves", n.Octaves, v => { n.Octaves = v; n.Inputs[1].DefaultValue = new[] { (float)v }; });
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeWhiteNoiseNode n:
+                AddPropFloat("Frequency", n.Frequency, v => { n.Frequency = v; n.Inputs[0].DefaultValue = new[] { v }; });
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomePeriodicNoiseNode n:
+                AddPropFloat("Frequency", n.Frequency, v => { n.Frequency = v; n.Inputs[0].DefaultValue = new[] { v }; });
+                AddPropInt("Period", n.Period, v => { n.Period = v; n.Inputs[1].DefaultValue = new[] { (float)v }; });
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
+            case BiomeCurlNoiseNode n:
+                AddPropFloat("Frequency", n.Frequency, v => { n.Frequency = v; n.Inputs[0].DefaultValue = new[] { v }; });
+                AddPropInt("Seed", n.Seed, v => n.Seed = v);
+                break;
             case BiomeRemapNode n:
                 AddPropFloat("In Min", n.InMin, v => { n.InMin = v; n.Inputs[1].DefaultValue = new[] { v }; });
                 AddPropFloat("In Max", n.InMax, v => { n.InMax = v; n.Inputs[2].DefaultValue = new[] { v }; });

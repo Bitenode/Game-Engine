@@ -158,13 +158,17 @@ public static class BiomeGraphSmokeChecks
             $"delta={baseH - dipped}");
 
         // ──  Registry, CellularNoise, CompiledScalarGraph, all 30 new nodes ──
-        Check("registry has 68 addable + Output = 69",
-            BiomeNodeRegistry.Addable.Count == 68 && BiomeNodeRegistry.All.Count == 69,
+        Check("registry has 73 addable + Output = 74",
+            BiomeNodeRegistry.Addable.Count == 73 && BiomeNodeRegistry.All.Count == 74,
             $"addable={BiomeNodeRegistry.Addable.Count} all={BiomeNodeRegistry.All.Count}");
         Check("registry search finds MountainRange",
             BiomeNodeRegistry.Search("mountain").Any(d => d.TypeName == "MountainRange"));
         Check("registry search finds CellularNoise by voronoi tag",
             BiomeNodeRegistry.Search("voronoi").Any(d => d.TypeName == "CellularNoise"));
+        Check("registry search finds ValueNoise",
+            BiomeNodeRegistry.Search("value").Any(d => d.TypeName == "ValueNoise"));
+        Check("registry search finds CurlNoise by flow tag",
+            BiomeNodeRegistry.Search("flow").Any(d => d.TypeName == "CurlNoise"));
 
         var cellNoise = new CellularNoise(12345);
         var (e1, e2, eh) = cellNoise.Sample3D(1.3f, -2.7f, 4.1f, 0.85f, CellularDistanceMode.Euclidean);

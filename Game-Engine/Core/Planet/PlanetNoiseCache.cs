@@ -20,6 +20,11 @@ public sealed class PlanetNoiseCache
     public SimplexNoise RiverPrimary { get; }
     public SimplexNoise RiverMeander { get; }
     public CellularNoise GeologyCellular { get; }
+    public ValueNoise Value { get; }
+    public PerlinNoise Perlin { get; }
+    public WhiteNoise White { get; }
+    public PeriodicNoise Periodic { get; }
+    public CurlNoise Curl { get; }
 
     PlanetNoiseCache(
         FractalNoise[] biomeNoises,
@@ -32,7 +37,12 @@ public sealed class PlanetNoiseCache
         FractalNoise caveDetailNoise,
         SimplexNoise riverPrimary,
         SimplexNoise riverMeander,
-        CellularNoise geologyCellular)
+        CellularNoise geologyCellular,
+        ValueNoise value,
+        PerlinNoise perlin,
+        WhiteNoise white,
+        PeriodicNoise periodic,
+        CurlNoise curl)
     {
         BiomeNoises = biomeNoises;
         ErosionNoise = erosionNoise;
@@ -45,6 +55,11 @@ public sealed class PlanetNoiseCache
         RiverPrimary = riverPrimary;
         RiverMeander = riverMeander;
         GeologyCellular = geologyCellular;
+        Value = value;
+        Perlin = perlin;
+        White = white;
+        Periodic = periodic;
+        Curl = curl;
     }
 
     public static PlanetNoiseCache Create(PlanetConfig config)
@@ -134,6 +149,13 @@ public sealed class PlanetNoiseCache
         var riverPrimary = new SimplexNoise(seed + 10000);
         var riverMeander = new SimplexNoise(seed + 11000);
         var geologyCellular = new CellularNoise(seed + 11500);
+        // Extra sources for upcoming planet work. Existing height/biome/river/cave
+        // sampling still uses the fractal, simplex, and cellular instances above.
+        var value = new ValueNoise(seed + 12000);
+        var perlin = new PerlinNoise(seed + 12100);
+        var white = new WhiteNoise(seed + 12200);
+        var periodic = new PeriodicNoise(seed + 12300);
+        var curl = new CurlNoise(seed + 12400);
 
         return new PlanetNoiseCache(
             biomeNoises,
@@ -146,7 +168,12 @@ public sealed class PlanetNoiseCache
             caveDetailNoise,
             riverPrimary,
             riverMeander,
-            geologyCellular);
+            geologyCellular,
+            value,
+            perlin,
+            white,
+            periodic,
+            curl);
     }
 
     public static FractalMode ParseMode(string mode) => mode switch

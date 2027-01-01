@@ -135,6 +135,31 @@ public static class BiomeNodeRegistry
             "#2D3D44", "#406B78", () => new BiomeCellularNoiseNode(),
             "voronoi", "worley", "cells", "cracks", "plates");
 
+        Register<BiomeValueNoiseNode>("ValueNoise", "Value Noise", CatNoise,
+            "3D value noise with optional octaves. Cheaper and blockier than simplex Noise.",
+            "#2D3640", "#4A6070", () => new BiomeValueNoiseNode(),
+            "value", "lattice", "blocky");
+
+        Register<BiomePerlinNoiseNode>("PerlinNoise", "Perlin Noise", CatNoise,
+            "3D improved Perlin gradient noise with optional octaves.",
+            "#2D3840", "#4A6878", () => new BiomePerlinNoiseNode(),
+            "perlin", "gradient", "classic");
+
+        Register<BiomeWhiteNoiseNode>("WhiteNoise", "White Noise", CatNoise,
+            "Per-cell hash noise for scatter IDs, dither, and uncorrelated masks.",
+            "#333844", "#5A6478", () => new BiomeWhiteNoiseNode(),
+            "white", "hash", "dither", "scatter");
+
+        Register<BiomePeriodicNoiseNode>("PeriodicNoise", "Periodic Noise", CatNoise,
+            "Tileable 3D value noise that wraps on an integer period.",
+            "#2D3A3A", "#4A6A68", () => new BiomePeriodicNoiseNode(),
+            "periodic", "tile", "wrap", "repeat");
+
+        Register<BiomeCurlNoiseNode>("CurlNoise", "Curl Noise", CatNoise,
+            "Divergence-free 3D curl of simplex noise for flow fields.",
+            "#343044", "#685A88", () => new BiomeCurlNoiseNode(),
+            "curl", "flow", "wind", "swirl");
+
         Register<BiomeDomainWarpNode>("DomainWarp", "Domain Warp", CatNoise,
             "Displaces sample coordinates with fractal noise to twist ridges and coastlines.",
             "#44382D", "#886644", () => new BiomeDomainWarpNode(),
