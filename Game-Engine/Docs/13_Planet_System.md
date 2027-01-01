@@ -678,6 +678,12 @@ Per-body underwater tint comes from the matching `PlanetWaterBody` deep colors w
 | `SimplexNoise.cs` | Deterministic seeded 2D/3D simplex noise source |
 | `FractalNoise.cs` | FBM/ridged/billow fractal wrapper with octaves/lacunarity/persistence/domain warp |
 | `CellularNoise.cs` | 3D Voronoi / Worley (F1, F2−F1, cell id) for `CellularNoise` graph nodes |
+| `NoiseHash.cs` | Shared deterministic 2D/3D integer hashes and [0, 1] / [-1, 1] maps |
+| `ValueNoise.cs` | Seeded 2D/3D value noise (quintic blend, ≈ [-1, 1]) |
+| `PerlinNoise.cs` | Seeded 2D/3D improved Perlin gradient noise (≈ [-1, 1]) |
+| `WhiteNoise.cs` | Seeded discontinuous per-cell hash noise for scatter IDs and dither |
+| `PeriodicNoise.cs` | Tileable 2D/3D value noise with integer wrap periods |
+| `CurlNoise.cs` | Divergence-free 2D/3D curl of simplex noise for flow fields |
 
 ### Voxel folder (`Core/Voxel/`)
 

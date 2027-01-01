@@ -197,7 +197,13 @@ Game-Engine/
 │   ├── Noise/                   # Procedural noise utilities
 │   │   ├── SimplexNoise.cs      # Base 2D/3D simplex noise
 │   │   ├── FractalNoise.cs      # FBM/ridged/billow noise wrapper
-│   │   └── CellularNoise.cs     # 3D Voronoi / Worley (biome graph CellularNoise node)
+│   │   ├── CellularNoise.cs     # 3D Voronoi / Worley (biome graph CellularNoise node)
+│   │   ├── NoiseHash.cs         # Shared deterministic 2D/3D hashes
+│   │   ├── ValueNoise.cs        # 2D/3D value noise
+│   │   ├── PerlinNoise.cs       # 2D/3D improved Perlin gradient noise
+│   │   ├── WhiteNoise.cs        # Per-cell hash noise
+│   │   ├── PeriodicNoise.cs     # Tileable value noise
+│   │   └── CurlNoise.cs         # 2D/3D simplex curl flow fields
 │   ├── Physics/                 # Collision detection and physics
 │   │   ├── CollisionWorld.cs    # Runtime collision manager
 │   │   ├── Physics.cs           # Static convenience wrapper (Unity-style)
