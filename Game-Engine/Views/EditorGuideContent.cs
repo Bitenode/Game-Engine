@@ -35,7 +35,8 @@ static class EditorGuideContent
             [
                 "Launch the editor. In the hub click Create project…, pick a parent folder and a name (or Open project… and select an existing project.json).",
                 "Check the project pill in the top bar shows your project name — Play, Build and Quick Open need an open project.",
-                "Scripts under Assets/ and Packages/ compile automatically when the project opens (only if a .cs file is newer than the last compiled DLL). Wait for the Console to report the result.",
+                "Large planet scenes: the Hierarchy and Project tree usually appear before the Scene view finishes its first frame. Scene/Game may stay gray briefly; the top bar can show surface-bake progress. If the window says Not Responding, check the Console for [MainThread] lines (scripts loading, scene instantiate, first scene render).",
+                "Scripts under Assets/ and Packages/ compile automatically when the project opens (only if a .cs file is newer than the last compiled DLL and no DLL exists yet, or a follow-up stale pass after open). Wait for the Console to report the result.",
                 "Build a scene, then press Ctrl+S (or Project → Save Scene). A scene that has never been saved opens a save dialog; save it under Scenes/ or Assets/.",
                 "Switch scenes with Project → Load Scene or Recent Scenes. With unsaved edits you get Save / Don't Save / Cancel.",
                 "Long sculpting sessions: Project → Autosave ▸ Enable Autosave and pick an interval (after the scene has been saved once).",
@@ -80,7 +81,7 @@ static class EditorGuideContent
             ]),
 
         new(false, "Project panel & assets",
-            "The Project panel shows the project's root folders Assets, Scenes, Packages and Builds (created automatically if missing). Renaming and moving files here keeps every reference working; Explorer moves are detected on Refresh.",
+            "The Project panel shows the project's root folders Assets, Scenes, Packages and Builds (created automatically if missing). Renaming and moving files here keeps every reference working; Explorer moves are detected on Refresh. At project open only one folder level loads per root — expand a folder to fetch its children (large trees stay responsive).",
             [
                 "Toolbar: filter box (\"Filter by file or folder name… (Ctrl+F)\") with a clear button, Refresh, Empty Scene, and + (Create / Import).",
                 "+ → Create ▸ New Folder, New C# Script (default NewBehaviour.cs, opens in the Script Editor), New Scene, New Material, New Data Asset…, New Localization Table; then Import Files… (copies files into the selected folder).",
@@ -88,7 +89,7 @@ static class EditorGuideContent
                 "Right-click a tree item: Open, Reveal in Explorer, Rename, Duplicate, Delete, Load Additive / Unload Additive (.scene only), Refresh.",
                 "Single-click a material, prefab, model, image, .asset, .strings.csv or localization.settings.json → Inspector asset mode. Double-click opens: .cs → Script Editor, .scene → load, .shader/.shadergraph → Shader Editor, .biomegraph → Biome Graph, .blueprint → Blueprint, .boneanim → Animation; other files open in the OS default app.",
                 "Rename and drag-move rewrite every saved path to the asset (scenes, prefabs, materials, .asset and other JSON, the open scene) and move the .import.json / .meta sidecars along — one undo step each. Sidecars (.import.json) are hidden from the tree.",
-                "Toolbar Refresh also matches files moved in Explorer (by name, size and content hash) and rewrites references. The context-menu Refresh only re-lists the tree.",
+                "Toolbar Refresh also matches files moved in Explorer (by name, size and content hash) and rewrites references. After project open the same fingerprint runs automatically in the background once the Hierarchy has painted. The context-menu Refresh only re-lists the tree.",
                 "Ctrl+O (main window) Quick Open searches project files by name. Ctrl+Shift+R reveals the selected object's prefab or model file in the Project panel.",
             ],
             [

@@ -186,8 +186,9 @@ namespace Game_Engine.Core
             }
 #if !PLAYER
             Assets.AssetDatabase.Reset();
-            // Fingerprinting tens of thousands of files must not block the UI thread at project open.
-            _ = Assets.AssetDatabase.RefreshInBackground(proj.RootPath);
+            // Fingerprinting must not compete with the editor-script DLL and scene read.
+            // MainWindow starts the scan after the hierarchy has painted.
+            s_pendingAssetRefreshRoot = proj.RootPath;
 #endif
             ProjectOpened?.Invoke();
             Changed?.Invoke();
@@ -238,9 +239,23 @@ namespace Game_Engine.Core
             Localization.Reload();
         }
 
+        static string? s_pendingAssetRefreshRoot;
+
+        /// <summary>Start the asset scan postponed by <see cref="Open"/>.</summary>
+        public static void StartPendingAssetRefresh()
+        {
+#if !PLAYER
+            var root = s_pendingAssetRefreshRoot;
+            s_pendingAssetRefreshRoot = null;
+            if (!string.IsNullOrWhiteSpace(root))
+                _ = Assets.AssetDatabase.RefreshInBackground(root);
+#endif
+        }
+
         public static void Close()
         {
             if (Current is null) return;
+            s_pendingAssetRefreshRoot = null;
             Current = null;
             ProjectClosed?.Invoke();
             Changed?.Invoke();

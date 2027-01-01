@@ -322,6 +322,10 @@ public sealed class PlanetLifeStreaming : Behavior
     {
         var terrain = GetComponent<PlanetTerrain>();
         if (terrain?.Config == null) return;
+        // FBX landmark imports on the first scene frames kept the window Not Responding
+        // after the hierarchy was already in memory.
+        if (SceneService.EditorRevealPending || terrain.SurfaceBakePending)
+            return;
         SyncRecipesFromTerrain();
         if (_landmarkPois.Length == 0) return;
 

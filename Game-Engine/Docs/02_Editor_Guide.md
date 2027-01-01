@@ -80,6 +80,20 @@ The same dialog is available anytime via **Project > Project hub…** or the com
 
 Checkboxes at the bottom persist to AppData (`editor_settings.json`): whether to show the hub on startup, and the default for including standard assets (that default also applies when you use **Project > New Project…** from the menu bar).
 
+### Opening a project (large scenes)
+
+When a project opens, the editor restores the last scene with an **editor reveal** pass so the **Hierarchy** and **Project** tree can paint before heavy planet work runs. You may see a short **Not Responding** stretch while persisted **EditorScripts** load or while the last scene instantiates; once the tree is populated, work continues in the background.
+
+| Phase | What you see | What is running |
+|-------|----------------|-----------------|
+| **Scripts & extensions** | Hub closes; window may not repaint yet | Loads the newest `Builds/EditorScripts/EditorScripts_*.dll` (memory stream, no file lock); refreshes extension menus. Recompiles only when sources are newer than the DLL **and** no DLL exists yet, or when a separate stale pass runs after open. |
+| **Scene instantiate** | Console: `[SceneLoad] Parsed` / `Instantiated` | Parses `.scene` JSON and creates the hierarchy. **PlanetTerrain** skips full init while reveal is active (`DeferPlanetHeavyInit`). |
+| **Hierarchy first** | Hierarchy lists objects; Project shows **Assets/** one level deep | Scene/Game views **clear to a flat gray** (no model import or planet draw). Material rebind is skipped until reveal ends. |
+| **Planet setup** | Top-bar bake pill may show surface progress | Each planet calls `EnsureInitializedForEditor()` with **async** surface bakes; vegetation import stays deferred until reveal ends. `.planet` files are **not** rewritten during reveal. |
+| **First Scene frame** | Planet and landmarks appear; title stops saying Not Responding | Full GPU scene render after `EditorRevealPending` clears. Large multi-planet scenes can still spend tens of seconds on the first frame (models, landmarks, chunk meshing). |
+
+**Tips:** Expand Project folders only as needed — child folders load **lazily** on expand (see **Project Panel**). After the hierarchy appears, the asset database fingerprint (`ProjectSettings/AssetDatabase.json`) refreshes on a **background** thread. If the UI feels stuck with no hierarchy yet, check the Console for `[MainThread]` lines (`scene render`, `dispatcher`, …).
+
 **Documentation split:** Press **F1** (or **Help → Guide**) for the in-editor **Guide**—short searchable **Basics** / **Advanced** topics meant to be used inside the app. **`02_Editor_Guide.md`** (this file) is the full editor reference: panels, menus, and workflows below.  developers edit copy in `Views/EditorGuideContent.cs` only.
 
 ---
@@ -87,6 +101,8 @@ Checkboxes at the bottom persist to AppData (`editor_settings.json`): whether to
 ## Scene View
 
 The Scene View is the primary 3D editing viewport. It renders the scene using the full GPU pipeline (shadows, PBR materials, terrain splatmaps, particles, water) and provides tools for manipulating objects.
+
+During **editor reveal** (project open or editor scene load), Scene View draws only a **gray clear** so Avalonia can paint the Hierarchy before the first full GPU pass. Game View uses the same gate.
 
 ### Camera Controls
 | Action          | Input                        | Notes |
@@ -544,6 +560,8 @@ Opened from **DialogueRunner → Open Dialogue Editor**. Hosts the full dialogue
 
 File browser for the project directory with asset management capabilities.
 
+- **Lazy tree:** On project open, only the top-level **Assets**, **Scenes**, **Packages**, and **Builds** entries load **one folder level** deep. Expanding a folder loads its immediate children on demand instead of walking the whole disk up front (keeps large projects responsive at open).
+
 - **Header**: Displays a folder glyph, the project name in bold, and the project root path in a dimmed, ellipsis-truncated line with a full-path tooltip.
 - **Toolbar**: Compact **Refresh** button (icon + label), **Empty Scene** (writes a new empty `.scene` in the current folder), and **+** button (`Create or Import` flyout with **Create** → Folder, C# Script, Scene, Material, and **Import Files…**).
 - **Typed icons & dimmed extensions**: Tree rows show vector icons by asset type (folder, scene, prefab, script, material, texture/image, model/mesh, audio, generic file) with dimmed file extensions and a drop-target highlight when dragging files or folders onto a folder row.
@@ -607,7 +625,7 @@ ProjectRoot/
 ### Rename-safe asset references
 Renaming or moving a file or folder in the Project panel rewrites every saved path to it in project text files (scenes, prefabs, materials, `.asset` and other JSON files — forward-slash, backslash, absolute and Assets-relative forms), in objects of the open scene, and the current scene path if the scene itself moved. Similar names (`Textures/A2`, `TexturesOld/…`, `A.png.bak`) are left alone. `.import.json` and `.meta` sidecars move with the asset and are hidden from the listing. Each rename/move is **one undo step** (undo moves it back and rewrites again).
 
-Files moved **outside** the editor are detected on project open and on **Refresh**: the asset database (`ProjectSettings/AssetDatabase.json`) matches files by name, size and content hash and rewrites references. External folder moves are tracked file by file. **Duplicate** (**Ctrl+D**) and **Delete** carry sidecars (`.import.json`, `.meta`) with the asset; Delete sends files to the Windows **Recycle Bin** after a confirmation.
+Files moved **outside** the editor are detected on **Refresh** and on a **deferred** scan after project open: once the hierarchy has painted, `AssetDatabase` fingerprints `Assets/` and `Scenes/` on a background thread and posts reference rewrites to the UI thread. The toolbar **Refresh** runs the same matching immediately. External folder moves are tracked file by file. **Duplicate** (**Ctrl+D**) and **Delete** carry sidecars (`.import.json`, `.meta`) with the asset; Delete sends files to the Windows **Recycle Bin** after a confirmation.
 
 ---
 

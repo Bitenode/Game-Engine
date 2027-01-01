@@ -103,12 +103,15 @@ public static class PlanetVegetationSceneLoader
             if (generation != Volatile.Read(ref s_hydrationGeneration)
                 || !terrainRef.TryGetTarget(out var terrain))
                 return;
-#if XBOX_UWP
-            // Wait out boot frames AND the surface-bake splat upload (that was the freeze).
+            // Applying 50k saved placements on the UI thread froze the editor after the
+            // hierarchy was ready. Wait until the reveal and the surface bake have finished.
             bool bakeBusy = terrain.SurfaceBakePending || terrain.SurfaceCubemap == null
                 || !terrain.SurfaceCubemap.HasBaseHeights;
-            if ((Time.frameCount < 90 || bakeBusy || SceneRenderer.BiomeTexturesStreaming)
-                && attempt < 240)
+            if ((SceneService.EditorRevealPending || bakeBusy
+#if XBOX_UWP
+                || Time.frameCount < 90 || SceneRenderer.BiomeTexturesStreaming
+#endif
+                ) && attempt < 240)
             {
                 _ = Task.Run(async () =>
                 {
@@ -117,7 +120,6 @@ public static class PlanetVegetationSceneLoader
                 });
                 return;
             }
-#endif
             try
             {
                 Hydrate(terrain, copy);

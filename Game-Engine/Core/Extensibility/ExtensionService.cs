@@ -21,6 +21,8 @@ namespace Game_Engine.Core.Extensibility
 
         // hot slot for editor scripts we load from disk (so we can unload them on rebuild)
         private static AssemblyLoadContext? s_editorScriptsAlc;
+        private static string? s_loadedEditorScriptsDir;
+        private static long s_loadedEditorScriptsStamp;
 
         private static readonly List<string> _scratchWarnings = new();
         private static readonly List<string> _scratchErrors = new();
@@ -175,9 +177,21 @@ namespace Game_Engine.Core.Extensibility
                 return;
             }
 
+            long stamp = EditorScriptsStamp(dir);
+            if (s_editorScriptsAlc != null
+                && string.Equals(s_loadedEditorScriptsDir, dir, StringComparison.OrdinalIgnoreCase)
+                && s_loadedEditorScriptsStamp == stamp)
+                return;
+
+            bool hadHotAssemblies = s_editorScriptsAlc != null;
             try { s_editorScriptsAlc?.Unload(); } catch { }
             s_editorScriptsAlc = null;
-            GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            s_loadedEditorScriptsDir = null;
+            // First project open has nothing to collect. A full GC here froze the UI for seconds.
+            if (hadHotAssemblies)
+            {
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            }
 
             var manifestPath = Path.Combine(dir, EditorExtensionsManifest.FileName);
             var manifest = EditorExtensionsManifest.TryLoad(manifestPath, out var manifestLoadErr);
@@ -223,7 +237,24 @@ namespace Game_Engine.Core.Extensibility
             }
 
             RefreshFromAssemblies(list, clearScratch: false, dir, manifestPath, manifest, explicitHotDllPaths: paths);
+            s_loadedEditorScriptsDir = dir;
+            s_loadedEditorScriptsStamp = stamp;
             LogExtensionSummary("EditorScripts", manifest, manifestPath, paths.Count);
+        }
+
+        static long EditorScriptsStamp(string dir)
+        {
+            long stamp = 0;
+            try
+            {
+                foreach (var dll in Directory.EnumerateFiles(dir, "EditorScripts_*.dll", SearchOption.TopDirectoryOnly))
+                {
+                    long ticks = File.GetLastWriteTimeUtc(dll).Ticks;
+                    if (ticks > stamp) stamp = ticks;
+                }
+            }
+            catch { /* unreadable folder reloads next time */ }
+            return stamp;
         }
 
         private static IReadOnlyList<string> ExtractDllPathsFromAssemblies(List<Assembly> assemblies)
@@ -511,9 +542,15 @@ namespace Game_Engine.Core.Extensibility
 
         private static void TryUnloadEditorScriptsAlc()
         {
+            bool hadHotAssemblies = s_editorScriptsAlc != null;
             try { s_editorScriptsAlc?.Unload(); } catch { }
             s_editorScriptsAlc = null;
-            GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            s_loadedEditorScriptsDir = null;
+            s_loadedEditorScriptsStamp = 0;
+            if (hadHotAssemblies)
+            {
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            }
         }
 
         private static void DisposeExtensionInstances()

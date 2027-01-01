@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using Game_Engine.Core;
+using Game_Engine.Core.Component;
 using Xunit;
 
 namespace Engine.Tests;
@@ -36,6 +37,7 @@ public sealed class SceneManagerFileLoadTests : IDisposable
         LoadingScreen.Hide();
         SceneManager.Reset();
         SceneService.Clear();
+        SceneService.EndEditorReveal();
         ProjectService.Close();
         try { if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true); } catch { }
     }
@@ -170,6 +172,32 @@ public sealed class SceneManagerFileLoadTests : IDisposable
         var op = SceneManager.LoadSceneAsync("DoesNotExist");
         Assert.True(op.IsDone);
         Assert.True(op.IsFaulted);
+    }
+
+    [Fact]
+    public void EditorReveal_LeavesPlanetTerrainUninitializedUntilAsked()
+    {
+        var go = new GameObject("RevealPlanet");
+        var terrain = new PlanetTerrain { Radius = 200f, EnableWater = false };
+        go.AddBehaviorForDeserialization(terrain);
+
+        SceneService.BeginEditorReveal();
+        try
+        {
+            terrain.PostDeserialize();
+            Assert.Null(terrain.ChunkManager);
+            Assert.True(SceneService.EditorRevealPending);
+
+            terrain.EnsureInitializedForEditor();
+            Assert.NotNull(terrain.ChunkManager);
+        }
+        finally
+        {
+            SceneService.EndEditorReveal();
+        }
+
+        Assert.False(SceneService.EditorRevealPending);
+        Assert.False(SceneService.DeferPlanetHeavyInit);
     }
 
     [Fact]

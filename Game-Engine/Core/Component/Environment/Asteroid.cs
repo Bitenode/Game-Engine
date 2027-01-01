@@ -35,6 +35,15 @@ public sealed class Asteroid : Behavior
 {
     static readonly List<Asteroid> s_active = new();
 
+    /// <summary>
+    /// While a scene is instantiating, skip mesh and composite work so a 480-rock field
+    /// does not freeze the editor. <see cref="RefreshAll"/> finishes appearance over later frames.
+    /// </summary>
+    internal static bool DeferAppearanceUntilDraw;
+
+    /// <summary>Milliseconds of mesh/composite work allowed in one <see cref="RefreshAll"/>.</summary>
+    internal static float AppearanceBudgetMs = 6f;
+
     [Persist, AssetPath(AssetPathKind.Image)] public string BaseTexture { get; set; } = "";
     [Persist] public List<AsteroidOre> Ores { get; set; } = new();
     [Persist] public float Radius { get; set; } = 2f;
@@ -70,7 +79,10 @@ public sealed class Asteroid : Behavior
         base.OnEnable();
         if (!s_active.Contains(this))
             s_active.Add(this);
-        EnsureAppearance();
+        if (DeferAppearanceUntilDraw)
+            RefreshCollider();
+        else
+            EnsureAppearance();
     }
 
     public override void OnDisable()
@@ -82,6 +94,7 @@ public sealed class Asteroid : Behavior
     /// <summary>Rebuild meshes and composites whose inspector values changed. Called before the scene draw.</summary>
     public static void RefreshAll()
     {
+        var pending = new List<Asteroid>();
         for (int i = s_active.Count - 1; i >= 0; i--)
         {
             var asteroid = s_active[i];
@@ -90,8 +103,61 @@ public sealed class Asteroid : Behavior
                 s_active.RemoveAt(i);
                 continue;
             }
-            asteroid.EnsureAppearance();
+            if (asteroid.NeedsAppearance())
+                pending.Add(asteroid);
         }
+        if (pending.Count == 0) return;
+
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        float budget = MathF.Max(0f, AppearanceBudgetMs);
+
+        // Mesh vertices are independent per rock. Build a small batch, then assign on this thread
+        // so the first scene frame is not spent meshing the whole field.
+        if (pending.Count >= 8)
+        {
+            var jobs = new List<(Asteroid Rock, float Radius, int Seed)>();
+            for (int i = 0; i < pending.Count; i++)
+            {
+                var rock = pending[i];
+                if (rock.NeedsProceduralShape(out float radius, out int seed))
+                    jobs.Add((rock, radius, seed));
+                else
+                    rock.FitCollider();
+            }
+            int built = 0;
+            while (built < jobs.Count)
+            {
+                int batch = Math.Min(8, jobs.Count - built);
+                var meshes = new Mesh[batch];
+                int offset = built;
+                System.Threading.Tasks.Parallel.For(0, batch, i =>
+                    meshes[i] = AsteroidSurface.CreateMesh(jobs[offset + i].Radius, jobs[offset + i].Seed));
+                for (int i = 0; i < batch; i++)
+                    jobs[offset + i].Rock.ApplyProceduralShape(meshes[i]);
+                built += batch;
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= budget)
+                    break;
+            }
+        }
+
+        for (int i = 0; i < pending.Count; i++)
+        {
+            pending[i].EnsureAppearance();
+            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (elapsed >= budget)
+                break;
+        }
+    }
+
+    bool NeedsAppearance()
+    {
+        if (gameObject == null) return false;
+        EnsureRequiredComponents();
+        int shape = HashCode.Combine(Seed, Radius, GenerateShape);
+        if (GenerateShape && string.IsNullOrWhiteSpace(gameObject.GetComponent<MeshFilter>()?.ModelPath)
+            && (shape != _shapeHash || gameObject.GetComponent<MeshFilter>()?.Mesh == null))
+            return true;
+        return AppearanceHash() != _appearanceHash;
     }
 
     public int GetAmount(string oreId)
@@ -194,30 +260,49 @@ public sealed class Asteroid : Behavior
 
     void EnsureShape()
     {
+        if (!NeedsProceduralShape(out float radius, out int seed))
+        {
+            FitCollider();
+            return;
+        }
+        ApplyProceduralShape(AsteroidSurface.CreateMesh(radius, seed));
+    }
+
+    bool NeedsProceduralShape(out float radius, out int seed)
+    {
+        radius = Radius;
+        seed = Seed;
+        var filter = gameObject?.GetComponent<MeshFilter>();
+        if (filter == null) return false;
+        if (!GenerateShape || !string.IsNullOrWhiteSpace(filter.ModelPath))
+            return false;
+        int hash = HashCode.Combine(Seed, Radius, GenerateShape);
+        return hash != _shapeHash || filter.Mesh == null;
+    }
+
+    void ApplyProceduralShape(Mesh mesh)
+    {
         var filter = gameObject?.GetComponent<MeshFilter>();
         if (filter == null) return;
-        if (!GenerateShape || !string.IsNullOrWhiteSpace(filter.ModelPath))
-        {
-            FitCollider();
-            return;
-        }
-
-        int hash = HashCode.Combine(Seed, Radius, GenerateShape);
-        if (hash == _shapeHash && filter.Mesh != null)
-        {
-            FitCollider();
-            return;
-        }
-        _shapeHash = hash;
-        filter.Mesh = AsteroidSurface.CreateMesh(Radius, Seed);
+        _shapeHash = HashCode.Combine(Seed, Radius, GenerateShape);
+        filter.Mesh = mesh;
         FitCollider();
     }
+
+    /// <summary>Fit the sphere to the current radius until the unique rock mesh exists.</summary>
+    internal void RefreshCollider() => FitCollider();
 
     void FitCollider()
     {
         var sphere = gameObject?.GetComponent<SphereCollider>();
         if (sphere == null) return;
-        var mesh = gameObject?.GetComponent<MeshFilter>()?.Mesh;
+        var filter = gameObject?.GetComponent<MeshFilter>();
+        var mesh = filter?.Mesh;
+        // The default cube is not the rock. Until the procedural mesh lands, collide with Radius
+        // so a deferred field is still hittable after scene load.
+        if (GenerateShape && string.IsNullOrWhiteSpace(filter?.ModelPath)
+            && _shapeHash != HashCode.Combine(Seed, Radius, GenerateShape))
+            mesh = null;
         // RefreshAll runs before every scene pass. The rock mesh only changes when the
         // shape is rebuilt, so rescanning every vertex on each pass was the play-mode cost.
         if (mesh == _fittedMesh

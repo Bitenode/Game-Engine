@@ -34,6 +34,9 @@ public sealed partial class ProjectPanel : UserControl
         public string Name { get; set; } = "";
         public string FullPath { get; set; } = "";
         public bool IsFolder { get; set; }
+        public bool IsPlaceholder { get; set; }
+        public bool ChildrenLoaded { get; set; }
+        public ProjectPanel? Owner { get; set; }
         public ProjectNode? Parent { get; set; }
         public ObservableCollection<ProjectNode> Children { get; } = new();
         public bool IsExpanded
@@ -42,6 +45,7 @@ public sealed partial class ProjectPanel : UserControl
             set
             {
                 if (_isExpanded == value) return;
+                if (value) Owner?.EnsureChildrenLoaded(this);
                 _isExpanded = value;
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsExpanded)));
             }
@@ -376,10 +380,14 @@ public sealed partial class ProjectPanel : UserControl
         foreach (var c in n.Children) CollectExpanded(c, into);
     }
 
-    private static void ApplyExpanded(ProjectNode n, HashSet<string> expanded)
+    private void ApplyExpanded(ProjectNode n, HashSet<string> expanded)
     {
         if (!n.IsFolder) return;
-        if (expanded.Contains(n.FullPath)) n.IsExpanded = true;
+        if (expanded.Contains(n.FullPath))
+        {
+            EnsureChildrenLoaded(n);
+            n.IsExpanded = true;
+        }
         foreach (var c in n.Children) ApplyExpanded(c, expanded);
     }
 
@@ -530,7 +538,78 @@ public sealed partial class ProjectPanel : UserControl
         try { Directory.CreateDirectory(dir); } catch { /* ignore */ }
     }
 
-    private ProjectNode LoadDirAsRoot(string dir, string display) => LoadDirRecursive(dir, display, parent: null);
+    private ProjectNode LoadDirAsRoot(string dir, string display) => LoadDirShallow(dir, display, parent: null);
+
+    /// <summary>One folder level only. Nested contents load when the folder is expanded, so project open does not walk Builds and Assets.</summary>
+    private ProjectNode LoadDirShallow(string dir, string? overrideName, ProjectNode? parent)
+    {
+        var node = new ProjectNode
+        {
+            Name = overrideName ?? Path.GetFileName(dir),
+            FullPath = dir,
+            IsFolder = true,
+            Parent = parent,
+            Owner = this
+        };
+        if (FolderHasVisibleChild(dir))
+        {
+            node.Children.Add(new ProjectNode
+            {
+                Name = "",
+                IsPlaceholder = true,
+                Parent = node,
+                Owner = this,
+                ChildrenLoaded = true
+            });
+        }
+        else
+            node.ChildrenLoaded = true;
+        return node;
+    }
+
+    static bool FolderHasVisibleChild(string dir)
+    {
+        if (!Directory.Exists(dir)) return false;
+        try
+        {
+            foreach (var _ in Directory.EnumerateDirectories(dir))
+                return true;
+            foreach (var f in Directory.EnumerateFiles(dir))
+            {
+                if (!IsHiddenSidecar(Path.GetFileName(f)))
+                    return true;
+            }
+        }
+        catch { /* unreadable folder stays collapsed */ }
+        return false;
+    }
+
+    internal void EnsureChildrenLoaded(ProjectNode node)
+    {
+        if (!node.IsFolder || node.IsPlaceholder || node.ChildrenLoaded) return;
+        node.ChildrenLoaded = true;
+        node.Children.Clear();
+        if (!Directory.Exists(node.FullPath)) return;
+        try
+        {
+            foreach (var d in Directory.GetDirectories(node.FullPath).OrderBy(Path.GetFileName))
+                node.Children.Add(LoadDirShallow(d, null, node));
+            foreach (var f in Directory.GetFiles(node.FullPath).OrderBy(Path.GetFileName))
+            {
+                if (IsHiddenSidecar(Path.GetFileName(f))) continue;
+                node.Children.Add(new ProjectNode
+                {
+                    Name = Path.GetFileName(f),
+                    FullPath = f,
+                    IsFolder = false,
+                    Parent = node,
+                    Owner = this,
+                    ChildrenLoaded = true
+                });
+            }
+        }
+        catch { /* leave the folder empty if it cannot be read */ }
+    }
 
     private static bool NameMatches(string name, string filterLower)
         => name.Contains(filterLower, StringComparison.OrdinalIgnoreCase);
@@ -573,36 +652,6 @@ public sealed partial class ProjectPanel : UserControl
 
         var displayName = overrideName ?? Path.GetFileName(dir);
         return NameMatches(displayName, filterLower) ? node : null;
-    }
-
-    private ProjectNode LoadDirRecursive(string dir, string? overrideName = null, ProjectNode? parent = null)
-    {
-        var node = new ProjectNode
-        {
-            Name = overrideName ?? Path.GetFileName(dir),
-            FullPath = dir,
-            IsFolder = true,
-            Parent = parent
-        };
-
-        if (!Directory.Exists(dir)) return node;
-
-        foreach (var d in Directory.GetDirectories(dir).OrderBy(Path.GetFileName))
-            node.Children.Add(LoadDirRecursive(d, null, node));
-
-        foreach (var f in Directory.GetFiles(dir).OrderBy(Path.GetFileName))
-        {
-            if (IsHiddenSidecar(Path.GetFileName(f))) continue;
-            node.Children.Add(new ProjectNode
-            {
-                Name = Path.GetFileName(f),
-                FullPath = f,
-                IsFolder = false,
-                Parent = node
-            });
-        }
-
-        return node;
     }
 
     // ---------------- Create / Import actions ----------------
@@ -1193,12 +1242,19 @@ public sealed partial class ProjectPanel : UserControl
         return false;
     }
 
-    private static bool TryFindNodeByPath(ProjectNode n, string absFull, out ProjectNode? found)
+    private bool TryFindNodeByPath(ProjectNode n, string absFull, out ProjectNode? found)
     {
-        if (string.Equals(Path.GetFullPath(n.FullPath), absFull, StringComparison.OrdinalIgnoreCase))
+        if (!n.IsPlaceholder && string.Equals(Path.GetFullPath(n.FullPath), absFull, StringComparison.OrdinalIgnoreCase))
         {
             found = n;
             return true;
+        }
+        if (n.IsFolder && !n.IsPlaceholder)
+        {
+            string prefix = Path.GetFullPath(n.FullPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            if (absFull.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                EnsureChildrenLoaded(n);
         }
         foreach (var c in n.Children)
         {

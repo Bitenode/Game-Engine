@@ -16,6 +16,8 @@ public sealed class AsteroidTests : IDisposable
     public void Dispose()
     {
         AsteroidField.ClockMs = static () => Environment.TickCount64;
+        Asteroid.DeferAppearanceUntilDraw = false;
+        Asteroid.AppearanceBudgetMs = 6f;
         for (int i = _created.Count - 1; i >= 0; i--)
             DestroyTree(_created[i]);
         _created.Clear();
@@ -272,6 +274,77 @@ public sealed class AsteroidTests : IDisposable
         {
             AsteroidField.ClockMs = previous;
         }
+    }
+
+    [Fact]
+    public void Field_WaitsToSpawnUntilRefreshWhenAppearanceIsDeferred()
+    {
+        Asteroid.DeferAppearanceUntilDraw = true;
+        var go = Create("field");
+        var field = go.AddBehavior<AsteroidField>();
+        field.Count = 3;
+        field.FieldRadius = 40f;
+        Assert.Empty(go.Children);
+
+        AsteroidField.RefreshAll();
+        Assert.Equal(3, go.Children.Count);
+    }
+
+    [Fact]
+    public void Field_DefersAppearanceUntilRefreshAll()
+    {
+        Asteroid.DeferAppearanceUntilDraw = true;
+        Asteroid.AppearanceBudgetMs = 30_000f;
+        var go = Create("field");
+        var field = go.AddBehavior<AsteroidField>();
+        field.Count = 8;
+        field.FieldRadius = 40f;
+        field.Respawn();
+
+        Assert.Equal(8, go.Children.Count);
+        var before = new Mesh?[8];
+        for (int i = 0; i < go.Children.Count; i++)
+        {
+            var child = go.Children[i];
+            var sphere = child.GetComponent<SphereCollider>();
+            var rock = child.GetComponent<Asteroid>();
+            Assert.NotNull(sphere);
+            Assert.NotNull(rock);
+            Assert.True(sphere!.Radius >= rock!.Radius);
+            before[i] = child.GetComponent<MeshFilter>()?.Mesh;
+        }
+
+        Asteroid.RefreshAll();
+        for (int i = 0; i < go.Children.Count; i++)
+        {
+            var child = go.Children[i];
+            var mesh = child.GetComponent<MeshFilter>()?.Mesh;
+            var rock = child.GetComponent<Asteroid>();
+            Assert.NotNull(mesh);
+            Assert.NotSame(before[i], mesh);
+            Assert.True(mesh!.Vertices.Length > 20);
+            Assert.Equal(MeshExtent(mesh, rock!.Radius), child.GetComponent<SphereCollider>()!.Radius, 3);
+        }
+    }
+
+    [Fact]
+    public void RefreshAll_RespectsAppearanceBudget()
+    {
+        Asteroid.DeferAppearanceUntilDraw = true;
+        var first = Create("a");
+        var second = Create("b");
+        first.AddBehavior<Asteroid>().Seed = 3;
+        second.AddBehavior<Asteroid>().Seed = 9;
+        Asteroid.AppearanceBudgetMs = 0f;
+        Asteroid.RefreshAll();
+        int ready = 0;
+        if (first.GetComponent<MeshRenderer>()?.Material?.Textures.Count > 0) ready++;
+        if (second.GetComponent<MeshRenderer>()?.Material?.Textures.Count > 0) ready++;
+        Assert.Equal(1, ready);
+        Asteroid.AppearanceBudgetMs = 30_000f;
+        Asteroid.RefreshAll();
+        Assert.True(first.GetComponent<MeshRenderer>()?.Material?.Textures.Count > 0);
+        Assert.True(second.GetComponent<MeshRenderer>()?.Material?.Textures.Count > 0);
     }
 
     [Fact]

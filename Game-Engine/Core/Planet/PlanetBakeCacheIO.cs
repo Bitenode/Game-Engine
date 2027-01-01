@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -9,7 +10,7 @@ namespace Game_Engine.Core.Planet;
 /// On-disk cache for <see cref="PlanetCubemapBaker.Bake"/> results. A full surface bake
 /// walks the biome graph for every texel of six 512² faces and takes minutes on a large
 /// recipe; the player stood on live-graph shells (and dug into a surface the coarse LOD
-/// did not show) until it landed. Loading the same bake back takes well under a second.
+/// did not show) until it landed. Independent cache files can load in parallel.
 ///
 /// Files live in <c>Library/Cache/PlanetBake</c> of the open project, keyed by the
 /// compiled recipe hash, seed, radius and bake resolution. Dig deltas are not cached;
@@ -97,7 +98,7 @@ public static class PlanetBakeCacheIO
                 reason = "no cache file";
                 return false;
             }
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
             using var r = new BinaryReader(fs);
             Span<byte> magic = stackalloc byte[4];
             if (r.Read(magic) != 4 || !magic.SequenceEqual(Magic))
@@ -165,7 +166,7 @@ public static class PlanetBakeCacheIO
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrWhiteSpace(dir))
                 Directory.CreateDirectory(dir);
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
             using (var w = new BinaryWriter(fs))
             {
                 w.Write(Magic);
@@ -351,10 +352,24 @@ public static class PlanetBakeCacheIO
         int n = r.ReadInt32();
         if (n != into.Length)
             throw new InvalidDataException($"unit block {n} != {into.Length}");
-        var buf = new byte[n];
-        ReadBytes(r, buf, n);
-        const float inv = 1f / 255f;
-        for (int i = 0; i < n; i++)
-            into[i] = buf[i] * inv;
+        var buf = ArrayPool<byte>.Shared.Rent(n);
+        try
+        {
+            int read = 0;
+            while (read < n)
+            {
+                int got = r.Read(buf, read, n - read);
+                if (got <= 0)
+                    throw new EndOfStreamException();
+                read += got;
+            }
+            const float inv = 1f / 255f;
+            for (int i = 0; i < n; i++)
+                into[i] = buf[i] * inv;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buf);
+        }
     }
 }

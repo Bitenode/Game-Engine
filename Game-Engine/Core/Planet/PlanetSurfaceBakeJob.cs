@@ -31,7 +31,6 @@ public sealed class PlanetSurfaceBakeJob
         = new(StringComparer.OrdinalIgnoreCase);
     // One bake at a time: they use all the spare cores, and each holds about 1 GB.
     static readonly SemaphoreSlim s_bakeGate = new(1, 1);
-    static readonly SemaphoreSlim s_loadGate = new(1, 1);
 
     readonly string _path;
     readonly int _resolution;
@@ -202,18 +201,16 @@ public sealed class PlanetSurfaceBakeJob
             FromCache = TryGetInMemory(_path, out loaded);
         if (!FromCache)
         {
-            // Bakes are not held up by this: another planet's file is read while one is baking.
-            await s_loadGate.WaitAsync(ct).ConfigureAwait(false);
-            try
+            // Cache files are independent, so every planet can read its bake at once.
+            var loadedFromDisk = await Task.Run(() =>
             {
-                FromCache = PlanetBakeCacheIO.TryLoad(_path, _config, _resolution, out loaded, out var reason);
-                if (!FromCache)
+                bool ok = PlanetBakeCacheIO.TryLoad(_path, _config, _resolution, out var result, out var reason);
+                if (!ok)
                     Log.Info($"[PlanetBake] {PlanetName}: saved bake not used ({reason}): {_path}");
-            }
-            finally
-            {
-                s_loadGate.Release();
-            }
+                return (ok, result);
+            }, ct).ConfigureAwait(false);
+            FromCache = loadedFromDisk.ok;
+            loaded = loadedFromDisk.result;
             if (!FromCache)
                 return false;
             PlanetBakeCacheIO.Touch(_path);

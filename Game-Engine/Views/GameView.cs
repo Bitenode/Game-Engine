@@ -391,6 +391,19 @@ namespace Game_Engine.Views
             // Flush any GL errors accumulated by the other view's rendering.
             while (g.GetError() != GLEnum.NoError) { }
 
+            // Same reveal gate as Scene View: do not import scene models before the Hierarchy paints.
+            if (SceneService.EditorRevealPending)
+            {
+                double revealScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+                int revealW = Math.Max(1, (int)(Bounds.Width * revealScale));
+                int revealH = Math.Max(1, (int)(Bounds.Height * revealScale));
+                g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
+                g.Viewport(0, 0, (uint)revealW, (uint)revealH);
+                g.ClearColor(0.08f, 0.08f, 0.10f, 1f);
+                g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+                return;
+            }
+
             // Programs the scene needs later compile in the background after load (time-budgeted per frame).
             bool prewarmPending = res.PumpShaderPrewarm(GameRenderPipeline.UseDeferred(res));
 
@@ -758,7 +771,7 @@ namespace Game_Engine.Views
             }
 
             FrameProfile.Enter(FrameProfile.Part.PlanetLod);
-            if (shouldUpdatePlanetLod)
+            if (shouldUpdatePlanetLod && !SceneService.EditorRevealPending)
             {
                 _planetLodAccumSec = 0.0;
                 _lastPlanetLodCamPos = planetLodCamPos;
@@ -778,7 +791,8 @@ namespace Game_Engine.Views
             }
 
             FrameProfile.Enter(FrameProfile.Part.PlantStreaming);
-            PlanetVegetationSystem.TickAllStreaming(planetLodCamPos, (float)dt);
+            if (!SceneService.EditorRevealPending)
+                PlanetVegetationSystem.TickAllStreaming(planetLodCamPos, (float)dt);
             FrameProfile.Enter(FrameProfile.Part.Scene);
             double streamingMs = (Stopwatch.GetTimestamp() - streamingT0) * 1000.0 / Stopwatch.Frequency;
 
@@ -1092,10 +1106,14 @@ namespace Game_Engine.Views
         #region 2D HUD overlay (after GL render)
         public override void Render(DrawingContext ctx)
         {
-            // Material warm-up runs outside GL context to avoid blocking GPU work
-            MaterialRebind.RepairScene();
-            if (MaterialRebind.NeedsMoreFrames)
-                Dispatcher.UIThread.Post(RequestNextFrameRendering, DispatcherPriority.Render);
+            // Material warm-up runs outside GL context to avoid blocking GPU work.
+            // During reveal the Hierarchy still has to paint, and RepairScene walks the new tree.
+            if (!SceneService.EditorRevealPending)
+            {
+                MaterialRebind.RepairScene();
+                if (MaterialRebind.NeedsMoreFrames)
+                    Dispatcher.UIThread.Post(RequestNextFrameRendering, DispatcherPriority.Render);
+            }
 
             base.Render(ctx);
             DrawFpsHud(ctx);

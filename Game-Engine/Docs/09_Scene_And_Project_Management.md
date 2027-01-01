@@ -69,14 +69,23 @@ MyGame/
 ### Opening a Project
 When a project is opened, the following sequence executes:
 
-1. `project.json` is read and validated
-2. The project root path is resolved
-3. Input bindings are loaded from `ProjectSettings/input.bindings.json`
-4. If any project `.cs` is newer than the newest `Builds/EditorScripts/EditorScripts_*.dll`, all scripts in `Assets/` and `Packages/` are compiled via Roslyn (async — UI stays responsive). A failed compile keeps the previous good DLL, still restores the last scene, then shows the compile error dialog
-5. Extensions are discovered and their menus are built
-6. Extension menus are appended to the editor menu bar
-7. The last active scene is restored (if available)
-8. The Inspector, Hierarchy, and Project panels are refreshed
+1. `project.json` is read and validated; project folders are ensured; rendering settings, localization, and engine-version checks run
+2. `AssetDatabase` is reset; a **deferred** full fingerprint of `Assets/` and `Scenes/` is queued (runs after the hierarchy paints — see step 8)
+3. `ProjectOpened` fires — input/physics/audio hooks, extension menus, Inspector persisted-script load, Project panel refresh (lazy tree), dock layout restore
+4. Trust prompt (if needed) for the project path
+5. **Editor scripts:** if no `EditorScripts_*.dll` exists yet and sources are stale, Roslyn compiles `Assets/` + `Packages/` first; otherwise the newest DLL is loaded from memory. After the scene is up, a second pass may compile when sources are stale (async)
+6. `ExtensionService.RefreshForCurrentProject()` — skips collectible unload/GC when no hot assemblies changed (same DLL stamp fast-path)
+7. **Last scene (editor reveal):** `LoadSceneForEditorAsync` runs:
+   - `SceneService.BeginEditorReveal()` — `DeferPlanetHeavyInit`, `EditorRevealPending`, and `DeferPlanetVegetationImport` stay true until reveal ends
+   - `LoadFromFile` parses/instantiates the scene; `PlanetTerrain` defers heavy init; vegetation hydrate is scheduled but waits until reveal and surface bakes finish
+   - **Hierarchy-first paint** (`PaintEditorUiAsync` at Background priority) — Scene/Game views **clear only** (no `RenderGPU` / material rebind) while `EditorRevealPending` is set
+   - Each `PlanetTerrain.EnsureInitializedForEditor()` runs with **async** surface bakes, with a paint between planets
+   - `EndEditorReveal()` clears defer/reveal flags and requests a Scene frame; `ApplyProjectOpenedAfterCreateOrOpen` then calls `StartPendingAssetRefresh()` to fingerprint assets in the background
+8. Hierarchy and Project panels show the new scene; Console logs `[ProjectOpen] Hierarchy objects ready` then `Hierarchy and scene ready`
+
+A failed mid-open script compile keeps the previous good DLL when possible, still attempts scene restore, then shows the compile error dialog.
+
+See also [02 — Editor Guide → Opening a project (large scenes)](02_Editor_Guide.md#opening-a-project-large-scenes).
 
 ### ProjectService API
 
@@ -88,6 +97,7 @@ When a project is opened, the following sequence executes:
 | `TouchModified()` | Update the `ModifiedUtc` timestamp |
 | `RememberLastOpenedScene(path)` | Persist the last opened `.scene` path to `project.json` |
 | `GetLastOpenedSceneAbsolutePath()` | Resolve persisted `lastOpenedScenePath` to an existing absolute path |
+| `StartPendingAssetRefresh()` | Start background `AssetDatabase` fingerprint after editor reveal (no-op if none pending) |
 | `UpdateAutosaveSettings(enabled, minutes)` | Persist per-project autosave toggle + interval |
 | `SelectAssetForInspector(path)` | Switch the Inspector to **asset** mode for `.material` / `.mat`, `.prefab`, supported model files, and image textures (preview + import/instantiate actions). Cleared when scene selection changes unless Inspector **Lock** is enabled. |
 | `MaterialsLoad(path)` | Load a material from a `.material` file |
@@ -229,6 +239,16 @@ The `SceneSerialization` class handles conversion between live `GameObject` hier
 ## SceneService
 
 The `SceneService` manages the runtime scene graph and provides change notification.
+
+### Editor reveal flags (project / editor scene open)
+
+| Flag | Purpose |
+|------|---------|
+| `DeferPlanetHeavyInit` | `PlanetTerrain` skips `Initialize()` during instantiate until the editor ends planet deferral |
+| `EditorRevealPending` | Scene/Game views clear and return; planet LOD/vegetation ticks and material rebind are skipped |
+| `DeferPlanetVegetationImport` | Synchronous `.planet` vegetation import and graph-triggered `.planet` saves are skipped until reveal ends |
+
+`BeginEditorReveal()` / `EndEditorReveal()` bracket editor loads from `MainWindow.LoadSceneForEditorAsync`. Play-mode and `SceneManager` loads leave these flags false.
 
 | Member | Type | Description |
 |--------|------|-------------|

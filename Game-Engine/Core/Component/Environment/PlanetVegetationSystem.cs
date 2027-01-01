@@ -655,6 +655,8 @@ public sealed class PlanetVegetationSystem : Behavior
     /// </summary>
     public static void TickAllStreaming(SN.Vector3 cameraPos, float deltaSeconds)
     {
+        if (SceneService.EditorRevealPending)
+            return;
         for (int i = 0; i < s_activeSystems.Count; i++)
         {
             var sys = s_activeSystems[i];
@@ -3329,12 +3331,10 @@ public sealed class PlanetVegetationSystem : Behavior
             _prebuildTreeSteps = PrebuildWholePlanetTreesSteps(cubemap, config, biomes, hv, sv, rh, dh);
         }
 
-        // Play Mode spreads the rebuild across frames so it cannot stall one frame for ~100 ms.
-        // Scene View finishes in one call, as before.
-        _prebuildSliceDeadline = SceneService.PlayMode
-            ? System.Diagnostics.Stopwatch.GetTimestamp()
-              + (long)(System.Diagnostics.Stopwatch.Frequency * PrebuildSliceSeconds)
-            : long.MaxValue;
+        // Spread the rebuild across frames in Scene View too. Finishing the whole planet
+        // in one Scene View call froze the editor after the surface bake landed.
+        _prebuildSliceDeadline = System.Diagnostics.Stopwatch.GetTimestamp()
+            + (long)(System.Diagnostics.Stopwatch.Frequency * PrebuildSliceSeconds);
         bool stillBuilding;
         try { stillBuilding = _prebuildTreeSteps.MoveNext(); }
         catch { _prebuildTreeSteps = null; throw; }

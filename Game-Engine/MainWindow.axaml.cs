@@ -1345,8 +1345,7 @@ public partial class MainWindow : Window
         if (ext.Equals(".scene", StringComparison.OrdinalIgnoreCase))
         {
             if (!await EnsureSafeToLoseUnsavedSceneAsync()) return true;
-            SceneService.LoadFromFile(absPath);
-            ProjectService.RememberLastOpenedScene(absPath);
+            await LoadSceneForEditorAsync(absPath, remember: true);
             Log.Info($"Scene loaded: {absPath}");
             return true;
         }
@@ -1634,8 +1633,7 @@ public partial class MainWindow : Window
         var path = result?.FirstOrDefault();
         if (string.IsNullOrWhiteSpace(path)) return;
         if (!await EnsureSafeToLoseUnsavedSceneAsync()) return;
-        SceneService.LoadFromFile(path);
-        ProjectService.RememberLastOpenedScene(path);
+        await LoadSceneForEditorAsync(path, remember: true);
         Log.Info($"Scene loaded: {path}");
     }
 
@@ -2019,19 +2017,42 @@ public partial class MainWindow : Window
         if (ProjectService.Current is { } opened)
             RecentProjectsStore.AddRecent(opened.ManifestPath);
         RefreshProjectUI();
-        // Compile first so a successful build matches scene Behaviour types.
-        // A failed compile must not skip or clear the Scene view — load the
-        // last scene with the previous good scripts, then show the errors.
+        var openWatch = Stopwatch.StartNew();
         bool trusted = await ProjectOpenPrompts.EnsureTrustDecisionAsync(this);
-        var (compiled, compileError) = trusted ? await TryRebuildProjectScriptsAsync() : (true, null);
+        // A previous EditorScripts DLL can instantiate the last scene immediately.
+        // Recompile first only when there is no DLL yet, so Behaviour types exist.
+        bool compileFirst = trusted
+            && ScriptCompiler.AreEditorScriptsStale()
+            && !ScriptCompiler.HasCompiledEditorScripts();
+        bool compiled = true;
+        string? compileError = null;
+        if (compileFirst)
+            (compiled, compileError) = await TryRebuildProjectScriptsAsync();
+
         ExtensionService.RefreshForCurrentProject();
         RebuildExtensionMenus();
         SceneService.SetCurrentScenePath(null);
         SceneService.SetDirty(false);
-        TryAutoLoadLastOpenedScene();
+        await LoadSceneForEditorAsync(ProjectService.GetLastOpenedSceneAbsolutePath(), remember: false);
+        Log.Info($"[ProjectOpen] Hierarchy and scene ready in {openWatch.ElapsedMilliseconds} ms.");
+        ProjectService.StartPendingAssetRefresh();
+        await PaintEditorUiAsync();
         await ProjectOpenPrompts.OfferSceneRecoveryAsync(this);
         if (ProjectService.LastVersionCheck.Kind == ProjectService.EngineVersionRelation.NewerProject)
             ProjectOpenPrompts.Notify("Newer project version", ProjectService.LastVersionCheck.Message, Avalonia.Controls.Notifications.NotificationType.Warning);
+
+        if (trusted && !compileFirst && ScriptCompiler.AreEditorScriptsStale())
+        {
+            (compiled, compileError) = await TryRebuildProjectScriptsAsync(onlyIfStale: true);
+            if (compiled)
+            {
+                Game_Engine.Views.Inspector.ComponentCatalog.InvalidateScripts();
+                if (!RuntimeLifecycle.IsPlaying)
+                    ScriptTypeReload.MigrateScene();
+                ExtensionService.RefreshForCurrentProject();
+                RebuildExtensionMenus();
+            }
+        }
         if (!compiled)
             await ShowCompileError(compileError ?? "Script compile failed.");
     }
@@ -2075,7 +2096,11 @@ public partial class MainWindow : Window
     internal async Task<(bool ok, string? error)> TryRebuildProjectScriptsAsync(bool onlyIfStale = false)
     {
         if (ProjectService.Current is null) return (true, null);
-        if (onlyIfStale && !ScriptCompiler.AreEditorScriptsStale()) return (true, null);
+        if (onlyIfStale && !ScriptCompiler.AreEditorScriptsStale())
+        {
+            Log.Info("Project scripts are up to date.");
+            return (true, null);
+        }
 
         Log.Info("Compiling project scripts…");
         var (ok, files, types, error) = await ScriptEditorWindow.TryCompileAllProjectScriptsAsync();
@@ -2135,6 +2160,50 @@ public partial class MainWindow : Window
             Log.Warning($"Failed to auto-load last scene '{lastScenePath}': {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// Load a scene so the Hierarchy can paint before planet graphs, bakes, and chunk meshes run.
+    /// </summary>
+    async Task LoadSceneForEditorAsync(string? path, bool remember)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return;
+
+        SceneService.BeginEditorReveal();
+        try
+        {
+            SceneService.LoadFromFile(path);
+            if (remember)
+                ProjectService.RememberLastOpenedScene(path);
+            if (!remember)
+                Log.Info($"Auto-loaded last scene: {path}");
+        }
+        catch (Exception ex)
+        {
+            SceneService.EndEditorReveal();
+            if (!remember)
+                Log.Warning($"Failed to auto-load last scene '{path}': {ex.Message}");
+            else
+                throw;
+            return;
+        }
+
+        Log.Info($"[ProjectOpen] Hierarchy objects ready in the scene tree.");
+        await PaintEditorUiAsync();
+
+        var planets = Game_Engine.Core.Component.PlanetTerrain.ActivePlanets.ToArray();
+        for (int i = 0; i < planets.Length; i++)
+        {
+            planets[i]?.EnsureInitializedForEditor();
+            await PaintEditorUiAsync();
+        }
+
+        SceneService.EndEditorReveal();
+        SceneService.RequestFrame();
+    }
+
+    Task PaintEditorUiAsync()
+        => Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background).GetTask();
 
     private async Task<bool> SaveSceneAsync(bool forceSaveAsDialog)
     {
@@ -2309,8 +2378,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        SceneService.LoadFromFile(absPath);
-        ProjectService.RememberLastOpenedScene(absPath);
+        await LoadSceneForEditorAsync(absPath, remember: true);
         Log.Info($"Scene loaded: {absPath}");
         RebuildRecentScenesMenu();
     }

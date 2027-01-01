@@ -417,6 +417,34 @@ public sealed class PipelineHardeningTests : IDisposable
         Assert.Equal(2, excluded.Count);
     }
 
+    [Fact]
+    public void EditorScripts_AreStaleOnlyWhenSourcesAreNewerThanTheDll()
+    {
+        var cs = Write("Assets/Game/Mover.cs", "public class Mover {}");
+        var dllDir = Path.Combine(_tempDir, "Builds", "EditorScripts");
+        Directory.CreateDirectory(dllDir);
+        ProjectService.SetRuntime(new Project { Id = Guid.NewGuid(), Name = "StaleScripts", RootPath = _tempDir });
+        try
+        {
+            Assert.False(ScriptCompiler.HasCompiledEditorScripts());
+            Assert.True(ScriptCompiler.AreEditorScriptsStale());
+
+            var dll = Path.Combine(dllDir, "EditorScripts_test.dll");
+            File.WriteAllText(dll, "dll");
+            File.SetLastWriteTimeUtc(cs, DateTime.UtcNow.AddMinutes(-10));
+            File.SetLastWriteTimeUtc(dll, DateTime.UtcNow.AddMinutes(-5));
+            Assert.True(ScriptCompiler.HasCompiledEditorScripts());
+            Assert.False(ScriptCompiler.AreEditorScriptsStale());
+
+            File.SetLastWriteTimeUtc(cs, DateTime.UtcNow);
+            Assert.True(ScriptCompiler.AreEditorScriptsStale());
+        }
+        finally
+        {
+            ProjectService.Close();
+        }
+    }
+
     // ---------------------------------------------------------------- logging
 
     [Fact]

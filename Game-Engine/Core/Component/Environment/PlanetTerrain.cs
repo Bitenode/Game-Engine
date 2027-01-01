@@ -259,15 +259,30 @@ public sealed class PlanetTerrain : Behavior
         EnsurePlanetNetworkRpcsRegistered();
         EnsurePlanetAssetPath();
         // Play calls Awake after editor load — do not rebuild/rebake an already-live planet.
-        if (_chunkManager == null)
+        if (_chunkManager == null && !SceneService.DeferPlanetHeavyInit)
             Initialize();
     }
 
     public override void PostDeserialize()
     {
         EnsurePlanetAssetPath();
+        if (SceneService.DeferPlanetHeavyInit)
+            return;
         TryLoadPlanetAsset(importVegetation: !SceneService.DeferPlanetVegetationImport);
         Initialize();
+    }
+
+    /// <summary>Editor reveal: run the terrain setup skipped while the hierarchy was painting.</summary>
+    internal void EnsureInitializedForEditor()
+    {
+        if (_chunkManager != null)
+            return;
+        // Scene load has already cleared DeferPlanetVegetationImport, which would otherwise
+        // make Initialize bake or read the surface cache on the UI thread.
+        bool prev = PreferAsyncSurfaceBake;
+        PreferAsyncSurfaceBake = true;
+        try { Initialize(); }
+        finally { PreferAsyncSurfaceBake = prev; }
     }
 
     public override void OnEnable()
@@ -277,10 +292,10 @@ public sealed class PlanetTerrain : Behavior
 
         EnsurePlanetAssetPath();
         var abs = PlanetAssetIO.ToAbsolutePath(PlanetAssetPath);
-        if (!File.Exists(abs) && !SceneService.DeferPlanetVegetationImport)
+        if (!File.Exists(abs) && !SceneService.DeferPlanetVegetationImport && !SceneService.DeferPlanetHeavyInit)
             SavePlanetAsset();
 
-        if (_chunkManager == null)
+        if (_chunkManager == null && !SceneService.DeferPlanetHeavyInit)
             Initialize();
     }
 
@@ -867,7 +882,10 @@ public sealed class PlanetTerrain : Behavior
             catch (Exception ex)
             {
                 Log.Warning($"[PlanetTerrain] Applying the surface bake failed: {ex.Message}");
+                terrain._surfaceBakeAllowLiveMesh = true;
             }
+            if (!t.IsCompletedSuccessfully)
+                terrain._surfaceBakeAllowLiveMesh = true;
             terrain.ReleaseSurfaceBake(settingsChanged: false);
         }
 
@@ -2062,7 +2080,11 @@ public sealed class PlanetTerrain : Behavior
             _chunkUpdateAccumSec = 0f;
             _lastChunkUpdateCamPos = LastCameraPosition;
             SyncLodCameraState(LastCameraPosition);
-            _chunkManager.Update(LastCameraPosition, GetWorldCenter());
+            // Live-graph lod0 meshes froze the first scene frame for tens of seconds.
+            // The water sphere can draw while the saved surface is still loading.
+            EnsureEditorSurfaceBakeStarted();
+            if (!HoldChunkMeshesForSurfaceBake())
+                _chunkManager.Update(LastCameraPosition, GetWorldCenter());
         }
     }
 
@@ -2101,8 +2123,42 @@ public sealed class PlanetTerrain : Behavior
         if (_chunkManager == null || gameObject == null) return;
 
         SyncLodCameraState(cameraPos);
-        _chunkManager.Update(cameraPos, GetWorldCenter(), allowLodChanges);
+        if (SceneService.EditorRevealPending)
+        {
+            _skipLodChunkUpdate = true;
+            return;
+        }
+        // Start the saved-surface load before the hold check. A planet whose bake had not
+        // been marked pending yet used to live-mesh lod0 on the first scene frame.
+        EnsureEditorSurfaceBakeStarted();
+        if (!HoldChunkMeshesForSurfaceBake())
+            _chunkManager.Update(cameraPos, GetWorldCenter(), allowLodChanges);
         _skipLodChunkUpdate = true;
+    }
+
+    bool _surfaceBakeAllowLiveMesh;
+
+    void EnsureEditorSurfaceBakeStarted()
+    {
+        if (SceneService.PlayMode || _biomeMap == null || _noiseCache == null)
+            return;
+        if (_surfaceCubemap != null && _surfaceCubemap.HasBaseHeights)
+            return;
+        if (SurfaceBakePending || _deferredSurfaceBake || _surfaceBakeAllowLiveMesh)
+            return;
+        ScheduleSurfaceBakeAsync();
+    }
+
+    bool HoldChunkMeshesForSurfaceBake()
+    {
+        if (_surfaceCubemap != null && _surfaceCubemap.HasBaseHeights)
+            return false;
+        if (SceneService.EditorRevealPending || SurfaceBakePending || _deferredSurfaceBake)
+            return true;
+        // Editor: wait for the saved surface instead of building live-graph lod0 shells.
+        if (!SceneService.PlayMode && !_surfaceBakeAllowLiveMesh && _biomeMap != null && _noiseCache != null)
+            return true;
+        return false;
     }
 
     bool _cameraBelowCrustLatch;
@@ -3265,12 +3321,6 @@ public sealed class PlanetTerrain : Behavior
             var result = graph.Compile();
             ApplyGraphResultInternal(result);
             Log.Info($"[PlanetTerrain] Loaded biome graph OK. Layers={result.Layers.Length}, Amp={result.HeightAmplitude}, Freq={result.NoiseFrequency}");
-
-            for (int i = 0; i < _config.Biomes.Length; i++)
-            {
-                var b = _config.Biomes[i];
-                Log.Info($"[PlanetTerrain]   Biome[{i}] {b.Name}: amp={b.HeightAmplitude:F1} freq={b.NoiseFrequency:F4} tex='{b.TopTexturePath}'");
-            }
         }
         catch (Exception ex)
         {
@@ -3514,6 +3564,7 @@ public sealed class PlanetTerrain : Behavior
                 next[i] = biome;
             }
             _config.Biomes = next;
+            SceneRenderer.PrefetchBiomeLayerTextures(next);
             if (layerCount > 8)
                 Log.Info($"[PlanetTerrain] Graph has {layerCount} layers; shader binds 8 albedo slots (index >= 7 uses uBiomeTex7).");
 
@@ -3559,7 +3610,8 @@ public sealed class PlanetTerrain : Behavior
 
         SceneRenderer.ResetBiomeTexDebug();
         // Never rewrite .planet during scene deserialize — that stalls the UI for no benefit.
-        if (!SceneService.DeferPlanetVegetationImport)
+        // Saving also asks for a surface cubemap, which used to bake a missing cache on the UI thread.
+        if (!SceneService.DeferPlanetVegetationImport && !SceneService.EditorRevealPending)
             SavePlanetAsset();
         SceneService.NotifyChanged();
     }
@@ -4403,10 +4455,7 @@ public sealed class PlanetTerrain : Behavior
         // stays false so remesh/GPU keep using live graph heights + these deltas.
         if (SurfaceBakePending)
         {
-            _surfaceCubemap = new PlanetSurfaceCubemap(
-                PlanetSurfaceCubemap.DefaultResolution, _config.RecipeHash);
-            _densitySampler?.SetSurfaceCubemap(_surfaceCubemap);
-            _chunkManager?.SetSurfaceCubemap(_surfaceCubemap);
+            BindScratchSurfaceCubemap();
             return;
         }
 
@@ -4416,13 +4465,30 @@ public sealed class PlanetTerrain : Behavior
             return;
         if (_noiseCache == null)
         {
-            _surfaceCubemap = new PlanetSurfaceCubemap(
-                PlanetSurfaceCubemap.DefaultResolution, _config.RecipeHash);
-            _densitySampler?.SetSurfaceCubemap(_surfaceCubemap);
-            _chunkManager?.SetSurfaceCubemap(_surfaceCubemap);
+            BindScratchSurfaceCubemap();
+            return;
+        }
+        // Editor digs and .planet saves must not bake a 2048 cubemap on the UI thread.
+        // A far planet with no cache leaves the bake deferred; give callers a scratch map.
+        if (!SceneService.PlayMode)
+        {
+            if (!_deferredSurfaceBake)
+                ScheduleSurfaceBakeAsync();
+            if (_surfaceCubemap == null)
+                BindScratchSurfaceCubemap();
             return;
         }
         BakeSurfaceCubemapSync();
+    }
+
+    void BindScratchSurfaceCubemap()
+    {
+        if (_config == null)
+            return;
+        _surfaceCubemap = new PlanetSurfaceCubemap(
+            PlanetSurfaceCubemap.DefaultResolution, _config.RecipeHash);
+        _densitySampler?.SetSurfaceCubemap(_surfaceCubemap);
+        _chunkManager?.SetSurfaceCubemap(_surfaceCubemap);
     }
 
     /// <summary>

@@ -370,7 +370,8 @@ namespace Game_Engine.Core
 
             gameObject?.AddBehavior(c);
             SceneService.NotifyChanged();
-            LogInfo($"Added required component: {typeof(T).Name}");
+            if (gameObject?.IsRuntimeGenerated != true)
+                LogInfo($"Added required component: {typeof(T).Name}");
             return c;
         }
 
@@ -431,7 +432,8 @@ namespace Game_Engine.Core
                     }
 
                     addedAny = true;
-                    LogInfo($"Added required component: {t.Name}");
+                    if (go.IsRuntimeGenerated != true)
+                        LogInfo($"Added required component: {t.Name}");
                 }
 
                 if (addedAny) SceneService.NotifyChanged();

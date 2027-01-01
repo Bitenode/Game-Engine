@@ -1328,9 +1328,13 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
 
     static bool SceneNeedsPlanetWarmupFrames()
     {
+        if (SceneService.EditorRevealPending)
+            return true;
         foreach (var planet in PlanetTerrain.ActivePlanets)
         {
             if (planet == null) continue;
+            if (planet.ChunkManager == null)
+                return true;
             if (planet.SurfaceBakePending)
                 return true;
             var cm = planet.ChunkManager;
@@ -1870,6 +1874,20 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
         // Both views share the same GL context; stale errors can confuse drivers.
         while (g.GetError() != GLEnum.NoError) { }
 
+        // Hierarchy objects are already in the tree, but drawing the new scene imports
+        // models and holds the UI thread before Avalonia can paint the Hierarchy.
+        if (SceneService.EditorRevealPending)
+        {
+            double revealScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+            int revealW = Math.Max(1, (int)(Bounds.Width * revealScale));
+            int revealH = Math.Max(1, (int)(Bounds.Height * revealScale));
+            g.BindFramebuffer(FramebufferTarget.Framebuffer, (uint)fb);
+            g.Viewport(0, 0, (uint)revealW, (uint)revealH);
+            g.ClearColor(0.12f, 0.12f, 0.15f, 1f);
+            g.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+            return;
+        }
+
         // Full GPU cache flush requested (e.g. after loading a new scene).
         // Must happen inside the GL context to safely dispose GPU resources.
         if (_cache.FlushRequested)
@@ -2137,9 +2155,9 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
                 UpdateTreeLOD(camPos);
                 UpdateMeshLodGroups(camPos);
             }
-            if (ShouldRefreshScenePlanetLod(camPos, sceneDt))
+            if (!SceneService.EditorRevealPending && ShouldRefreshScenePlanetLod(camPos, sceneDt))
                 UpdatePlanetLOD(camPos, force: true);
-            if (!GameView.IsAnyViewPlaying)
+            if (!GameView.IsAnyViewPlaying && !SceneService.EditorRevealPending)
             {
                 foreach (var planet in PlanetTerrain.ActivePlanets)
                 {
@@ -2404,10 +2422,14 @@ public class SceneView : OpenGlControlBase, Avalonia.Rendering.ICustomHitTest
     #region 2D Overlay (gizmos, wireframes — drawn by Avalonia after GL)
     public override void Render(DrawingContext ctx)
     {
-        // Material warm-up runs outside GL context to avoid blocking GPU work
-        MaterialRebind.RepairScene();
-        if (MaterialRebind.NeedsMoreFrames)
-            Avalonia.Threading.Dispatcher.UIThread.Post(RequestNextFrameRendering, Avalonia.Threading.DispatcherPriority.Render);
+        // Material warm-up runs outside GL context to avoid blocking GPU work.
+        // During reveal the Hierarchy still has to paint, and RepairScene walks the new tree.
+        if (!SceneService.EditorRevealPending)
+        {
+            MaterialRebind.RepairScene();
+            if (MaterialRebind.NeedsMoreFrames)
+                Avalonia.Threading.Dispatcher.UIThread.Post(RequestNextFrameRendering, Avalonia.Threading.DispatcherPriority.Render);
+        }
 
         // This calls OnOpenGlRender internally, then Avalonia reads back the FBO (glReadPixels).
         // Both GL rendering AND compositing time are included in this call.

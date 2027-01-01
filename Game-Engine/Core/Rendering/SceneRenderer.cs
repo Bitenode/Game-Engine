@@ -4139,6 +4139,31 @@ namespace Game_Engine.Core
         private static readonly ConcurrentDictionary<string, Texture2D?> s_asyncBiomeTex = new(StringComparer.OrdinalIgnoreCase);
         private static readonly ConcurrentDictionary<string, byte> s_asyncBiomeBusy = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>Start decoding planet ground textures while the surface bake is still loading.</summary>
+        public static void PrefetchBiomeLayerTextures(Game_Engine.Core.Biome.BiomeDefinition[]? biomes)
+        {
+            if (biomes == null) return;
+            int n = Math.Min(8, biomes.Length);
+            for (int i = 0; i < n; i++)
+            {
+                RequestBiomeDecode(biomes[i].TopTexturePath ?? "");
+                RequestBiomeDecode(biomes[i].UnderTexturePath ?? "");
+            }
+        }
+
+        static bool BiomeDecodesReady(Game_Engine.Core.Biome.BiomeDefinition[] biomes)
+        {
+            int n = Math.Min(8, biomes.Length);
+            for (int i = 0; i < n; i++)
+            {
+                string top = biomes[i].TopTexturePath ?? "";
+                string under = biomes[i].UnderTexturePath ?? "";
+                if (top.Length > 0 && !s_asyncBiomeTex.ContainsKey(top)) return false;
+                if (under.Length > 0 && !s_asyncBiomeTex.ContainsKey(under)) return false;
+            }
+            return true;
+        }
+
         /// <summary>Decode one ground texture off the render thread. The frame only picks up the pixels when they are ready.</summary>
         static void RequestBiomeDecode(string path)
         {
@@ -6651,8 +6676,17 @@ namespace Game_Engine.Core
             // Desktop: cache per unique biome-texture signature so multi-planet scenes with different
             // biome graphs build each GL_TEXTURE_2D_ARRAY once instead of thrashing every frame.
             string setKey = ComputeBiomeSetKey(biomes);
+            PrefetchBiomeLayerTextures(biomes);
             if (!s_biomeTexSets.TryGetValue(setKey, out var set))
             {
+                if (!BiomeDecodesReady(biomes))
+                {
+                    // Keep the planet drawable from biome colours while the 2K layers decode.
+                    _biomeTexDirty = true;
+                    BindPendingBiomeTextures(gl, shader, cache, biomes);
+                    return;
+                }
+
                 string hash = ShortStableHash(setKey);
                 set = new CachedBiomeTexSet
                 {
@@ -6666,63 +6700,48 @@ namespace Game_Engine.Core
                     if (i < biomes.Length)
                     {
                         var b = biomes[i];
-                        if (!string.IsNullOrWhiteSpace(b.TopTexturePath))
+                        if (!string.IsNullOrWhiteSpace(b.TopTexturePath)
+                            && s_asyncBiomeTex.TryGetValue(b.TopTexturePath, out var tex2d))
                         {
-                            try
-                            {
-                                var tex2d = TryLoadLayerTexture(b.TopTexturePath);
-                                if (tex2d != null)
-                                {
-                                    set.TopTex[i] = tex2d;
-                                    Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}': {tex2d.Width}x{tex2d.Height} OK");
-                                }
-                                else
-                                    Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}': file not found '{b.TopTexturePath}'");
-                            }
-                            catch (Exception ex)
-                            {
-                                Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}' EXCEPTION: {ex.Message}");
-                            }
+                            set.TopTex[i] = tex2d;
+                            if (tex2d != null)
+                                Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}': {tex2d.Width}x{tex2d.Height} OK");
+                            else
+                                Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}': file not found '{b.TopTexturePath}'");
                         }
 
                         var underCol = new SN.Vector3(
                             Math.Max(b.BaseColorR * 0.6f, 0.12f),
                             Math.Max(b.BaseColorG * 0.5f, 0.1f),
                             Math.Max(b.BaseColorB * 0.5f, 0.1f));
-                        if (!string.IsNullOrWhiteSpace(b.UnderTexturePath))
+                        if (!string.IsNullOrWhiteSpace(b.UnderTexturePath)
+                            && s_asyncBiomeTex.TryGetValue(b.UnderTexturePath, out var underTex)
+                            && underTex != null)
                         {
-                            try
+                            if (i < MaxBoundUnderBiomes)
                             {
-                                var underTex = TryLoadLayerTexture(b.UnderTexturePath);
-                                if (underTex != null)
+                                set.UnderTex[i] = underTex;
+                                set.HasUnder[i] = 1;
+                                Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}' under: {underTex.Width}x{underTex.Height} OK");
+                            }
+                            else
+                            {
+                                var pixels = underTex.Rgba;
+                                long rSum = 0, gSum = 0, bSum = 0;
+                                int step = Math.Max(1, pixels.Length / 256);
+                                int samples = 0;
+                                for (int px = 0; px < pixels.Length; px += step * 4)
                                 {
-                                    if (i < MaxBoundUnderBiomes)
+                                    if (px + 2 < pixels.Length)
                                     {
-                                        set.UnderTex[i] = underTex;
-                                        set.HasUnder[i] = 1;
-                                        Log.Info($"[BiomeTex] Biome[{i}] '{b.Name}' under: {underTex.Width}x{underTex.Height} OK");
-                                    }
-                                    else
-                                    {
-                                        var pixels = underTex.Rgba;
-                                        long rSum = 0, gSum = 0, bSum = 0;
-                                        int step = Math.Max(1, pixels.Length / 256);
-                                        int samples = 0;
-                                        for (int px = 0; px < pixels.Length; px += step * 4)
-                                        {
-                                            if (px + 2 < pixels.Length)
-                                            {
-                                                rSum += pixels[px]; gSum += pixels[px + 1]; bSum += pixels[px + 2];
-                                                samples++;
-                                            }
-                                        }
-                                        if (samples > 0)
-                                            underCol = new SN.Vector3(
-                                                rSum / (samples * 255f), gSum / (samples * 255f), bSum / (samples * 255f));
+                                        rSum += pixels[px]; gSum += pixels[px + 1]; bSum += pixels[px + 2];
+                                        samples++;
                                     }
                                 }
+                                if (samples > 0)
+                                    underCol = new SN.Vector3(
+                                        rSum / (samples * 255f), gSum / (samples * 255f), bSum / (samples * 255f));
                             }
-                            catch { /* fall back to darkened base */ }
                         }
                         set.UnderColor[i] = underCol;
                     }
@@ -6734,6 +6753,10 @@ namespace Game_Engine.Core
 
                 s_biomeTexSets[setKey] = set;
                 _biomeLoadCursor = Math.Min(8, biomes.Length);
+                _biomeTexDirty = false;
+            }
+            else
+            {
                 _biomeTexDirty = false;
             }
 
@@ -6766,6 +6789,63 @@ namespace Game_Engine.Core
                 shader.SetFloat(UniformNames.At("uBiomeHasUnder", i), set.HasUnder[i]);
             }
 #endif
+        }
+
+        static void BindPendingBiomeTextures(GL gl, ShaderProgram shader, ResourceCache cache,
+            Game_Engine.Core.Biome.BiomeDefinition[] biomes)
+        {
+            var pending = new CachedBiomeTexSet
+            {
+                TopArrayKey = "planet:biome_top:pending",
+                UnderArrayKey = "planet:biome_under:pending"
+            };
+            for (int i = 0; i < 8; i++)
+            {
+                pending.UnderColor[i] = new SN.Vector3(0.22f);
+                if (i >= biomes.Length) continue;
+                var b = biomes[i];
+                if (!string.IsNullOrWhiteSpace(b.TopTexturePath)
+                    && s_asyncBiomeTex.TryGetValue(b.TopTexturePath, out var tex2d))
+                    pending.TopTex[i] = tex2d;
+                pending.UnderColor[i] = new SN.Vector3(
+                    Math.Max(b.BaseColorR * 0.6f, 0.12f),
+                    Math.Max(b.BaseColorG * 0.5f, 0.1f),
+                    Math.Max(b.BaseColorB * 0.5f, 0.1f));
+                if (i < MaxBoundUnderBiomes
+                    && !string.IsNullOrWhiteSpace(b.UnderTexturePath)
+                    && s_asyncBiomeTex.TryGetValue(b.UnderTexturePath, out var underTex)
+                    && underTex != null)
+                {
+                    pending.UnderTex[i] = underTex;
+                    pending.HasUnder[i] = 1;
+                }
+            }
+
+            int targetSize = cache.IsESContext ? 512 : 1024;
+            var topArray = cache.GetOrCreateTexture2DArray(
+                pending.TopArrayKey, pending.TopTex, targetSize, 255, 255, 255, 255);
+            topArray.Bind(TextureUnit.Texture0);
+            shader.SetTexture("uBiomeTexArray", 0);
+
+            var underArray = cache.GetOrCreateTexture2DArray(
+                pending.UnderArrayKey, pending.UnderTex, targetSize, 255, 255, 255, 255);
+            underArray.Bind(TextureUnit.Texture1);
+            shader.SetTexture("uUnderTexArray", 1);
+
+            for (int i = 0; i < 8; i++)
+            {
+                bool has = i < biomes.Length;
+                float tiling = has ? Math.Max(0.25f, biomes[i].TopTiling) : 24f;
+                float underTiling = has ? Math.Max(0.25f, biomes[i].UnderTiling) : 10f;
+                var baseCol = has
+                    ? new SN.Vector3(biomes[i].BaseColorR, biomes[i].BaseColorG, biomes[i].BaseColorB)
+                    : new SN.Vector3(0.5f);
+                shader.SetFloat(UniformNames.At("uBiomeTiling", i), tiling);
+                shader.SetFloat(UniformNames.At("uBiomeUnderTiling", i), underTiling);
+                shader.SetVector3(UniformNames.At("uBiomeBaseColor", i), baseCol);
+                shader.SetVector3(UniformNames.At("uBiomeUnderColor", i), pending.UnderColor[i]);
+                shader.SetFloat(UniformNames.At("uBiomeHasUnder", i), pending.HasUnder[i]);
+            }
         }
 
         // ==================================================================

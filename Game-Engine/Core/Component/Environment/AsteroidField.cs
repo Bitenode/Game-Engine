@@ -35,7 +35,8 @@ public sealed class AsteroidField : Behavior
         base.OnEnable();
         if (!s_active.Contains(this))
             s_active.Add(this);
-        EnsureSpawned();
+        if (!Asteroid.DeferAppearanceUntilDraw)
+            EnsureSpawned();
     }
 
     public override void OnDisable()
@@ -130,7 +131,10 @@ public sealed class AsteroidField : Behavior
             asteroid.Seed = Seed + i * 17 + rng.Next(0, 997);
             asteroid.Radius = radius;
             asteroid.Ores = CloneOres();
-            asteroid.EnsureAppearance();
+            if (Asteroid.DeferAppearanceUntilDraw)
+                asteroid.RefreshCollider();
+            else
+                asteroid.EnsureAppearance();
         }
     }
 

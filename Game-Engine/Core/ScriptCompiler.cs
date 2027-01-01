@@ -240,6 +240,23 @@ public static class ScriptCompiler
         return newestCs > newestDll + TimeSpan.FromSeconds(1);
     }
 
+    /// <summary>True when a previous editor compile left an <c>EditorScripts_*.dll</c> for this project.</summary>
+    public static bool HasCompiledEditorScripts()
+    {
+        var proj = ProjectService.Current;
+        if (proj == null) return false;
+        var outRoot = string.IsNullOrWhiteSpace(proj.BuildsPath) ? proj.RootPath : proj.BuildsPath;
+        var dir = Path.Combine(outRoot!, "EditorScripts");
+        if (!Directory.Exists(dir)) return false;
+        try
+        {
+            foreach (var _ in Directory.EnumerateFiles(dir, "EditorScripts_*.dll"))
+                return true;
+        }
+        catch { return false; }
+        return false;
+    }
+
     /// <summary>
     /// Get the script root directories for the current project (Assets/ and Packages/).
     /// </summary>

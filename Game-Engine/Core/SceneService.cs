@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Threading;
+using Game_Engine.Core.Component;
 using Game_Engine.Core.Planet;
 
 namespace Game_Engine.Core
@@ -16,6 +17,42 @@ namespace Game_Engine.Core
         /// <see cref="PlanetVegetationSceneLoader"/> can deserialize off-thread after <see cref="LoadFromFile"/>.
         /// </summary>
         public static bool DeferPlanetVegetationImport { get; private set; }
+
+        /// <summary>
+        /// Editor project/scene open: create the hierarchy objects first and leave planet terrain
+        /// setup until after the window has painted. Tests and play-mode reloads leave this false.
+        /// </summary>
+        public static bool DeferPlanetHeavyInit { get; private set; }
+
+        /// <summary>
+        /// True from the start of an editor scene reveal until the hierarchy has painted and
+        /// deferred planets have initialized. Scene/Game views clear and return while set.
+        /// </summary>
+        public static bool EditorRevealPending { get; private set; }
+
+        internal static void BeginEditorReveal()
+        {
+            DeferPlanetHeavyInit = true;
+            EditorRevealPending = true;
+            DeferPlanetVegetationImport = true;
+        }
+
+        internal static void EndEditorPlanetDeferral() => DeferPlanetHeavyInit = false;
+
+        internal static void EndEditorReveal()
+        {
+            DeferPlanetHeavyInit = false;
+            EditorRevealPending = false;
+            DeferPlanetVegetationImport = false;
+        }
+
+        /// <summary>Finish planet setup that <see cref="DeferPlanetHeavyInit"/> skipped during instantiate.</summary>
+        internal static void InitializeDeferredPlanets()
+        {
+            var planets = Component.PlanetTerrain.ActivePlanets.ToArray();
+            for (int i = 0; i < planets.Length; i++)
+                planets[i]?.EnsureInitializedForEditor();
+        }
 
         private static string? _currentScenePath;
         private static bool _isDirty;
@@ -257,7 +294,9 @@ namespace Game_Engine.Core
         public static void LoadFromFile(string path)
         {
             // Parse before touching the open scene: a corrupt file must leave it intact.
+            var parseWatch = System.Diagnostics.Stopwatch.StartNew();
             var dto = SceneSerialization.ReadAndParseScene(path);
+            Log.Info($"[SceneLoad] Parsed '{System.IO.Path.GetFileName(path)}' in {parseWatch.ElapsedMilliseconds} ms.");
             LoadFromParsedDto(dto, path);
         }
 
@@ -272,18 +311,27 @@ namespace Game_Engine.Core
             BeforeSceneLoad?.Invoke();
             _suppressDirtyTracking = true;
             DeferPlanetVegetationImport = true;
+            Component.Asteroid.DeferAppearanceUntilDraw = true;
+            var loadWatch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 SceneManager.ClearAdditiveTracking();
                 var loaded = SceneSerialization.InstantiateScene(dto);
+                long instantiated = loadWatch.ElapsedMilliseconds;
                 SceneService.ReplaceAll(loaded);
                 MaterialRebind.RepairScene();
                 RebuildVegetation();
                 PlanetVegetationSceneLoader.ScheduleHydrateAfterSceneReplace();
+                Log.Info($"[SceneLoad] Instantiated '{System.IO.Path.GetFileName(path)}' in {instantiated} ms ({loadWatch.ElapsedMilliseconds} ms with rebind).");
             }
             finally
             {
-                DeferPlanetVegetationImport = false;
+                // Editor reveal keeps vegetation deferred until the hierarchy has painted
+                // and deferred planets have initialized. Clearing it here made graph apply
+                // save the .planet and bake a missing surface on the UI thread.
+                if (!EditorRevealPending)
+                    DeferPlanetVegetationImport = false;
+                Component.Asteroid.DeferAppearanceUntilDraw = false;
             }
             _currentScenePath = path;
             _suppressDirtyTracking = false;
@@ -303,6 +351,7 @@ namespace Game_Engine.Core
         {
             _suppressDirtyTracking = true;
             DeferPlanetVegetationImport = true;
+            Component.Asteroid.DeferAppearanceUntilDraw = true;
             List<GameObject> loaded;
             try
             {
@@ -330,6 +379,7 @@ namespace Game_Engine.Core
             finally
             {
                 DeferPlanetVegetationImport = false;
+                Component.Asteroid.DeferAppearanceUntilDraw = false;
                 _suppressDirtyTracking = false;
             }
             RaiseChanged(markDirty: false);

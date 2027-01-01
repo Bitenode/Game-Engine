@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Editor — project open responsiveness
+- **Editor reveal pass** — Opening a project or loading a scene in the editor keeps `EditorRevealPending` set until the Hierarchy paints and deferred planets initialize. Scene/Game views clear to gray instead of running a full GPU pass; material rebind is skipped during reveal.
+- **Deferred planet init** — `PlanetTerrain` instantiates hierarchy objects first (`DeferPlanetHeavyInit`), then `EnsureInitializedForEditor()` runs async surface bakes with UI paints between planets. Vegetation import and `.planet` saves stay deferred until reveal ends; editor `EnsureSurfaceCubemap()` no longer starts sync cubemap bakes on missing cache files.
+- **Project panel** — Lazy one-level project tree at open; `AssetDatabase` fingerprint runs after hierarchy paint (`StartPendingAssetRefresh`).
+- **Extensions** — `ExtensionService` skips collectible GC when no hot assemblies are loaded; same EditorScripts DLL stamp fast-path.
+
+### Docs
+- **02 Editor Guide**, **09 Scene & Project Management**, **13 Planet System**, F1 **Guide** (`EditorGuideContent.cs`): document reveal timing, lazy Project tree, and deferred asset scan.
+
 ## 1.0.3 — Engine 1.0.3 Orrery (2026-12-31)
 
 Mega-planet scale & hydrology release alongside playable solar-system travel, Play-mode base building, interior & planetary volumetric lighting, planet-aware fauna AI/navigation, resumable surface bakes, and editor workflow upgrades.
